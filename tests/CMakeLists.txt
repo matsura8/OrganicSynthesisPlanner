@@ -1,0 +1,13 @@
+add_executable(osp_tests
+  test_main.cpp
+  test_molecule.cpp
+  test_ranking.cpp
+  test_fixtures.cpp
+)
+target_link_libraries(osp_tests PRIVATE osp_core)
+if(MSVC)
+  target_compile_options(osp_tests PRIVATE /W4 /utf-8)
+else()
+  target_compile_options(osp_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME osp_tests COMMAND osp_tests)

@@ -1,0 +1,7 @@
+add_executable(osp_cli main.cpp)
+target_link_libraries(osp_cli PRIVATE osp_core)
+if(MSVC)
+  target_compile_options(osp_cli PRIVATE /W4 /utf-8)
+else()
+  target_compile_options(osp_cli PRIVATE -Wall -Wextra)
+endif()

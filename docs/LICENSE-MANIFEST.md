@@ -1,0 +1,36 @@
+# Dependency and Data License Manifest
+
+First-draft milestone. Status codes: **built** = compiled/linked in the
+exercised build; **optional** = configure-time optional, not present on the
+validation host; **planned** = later milestone, not linked yet.
+
+## Project
+
+| Item | License | Notes |
+|---|---|---|
+| Organic Synthesis Planner source | Apache-2.0 | `LICENSE`, SPDX headers |
+| `synthetic-fixture-v1` dataset | Apache-2.0 (authored for this project) | entirely synthetic; no third-party chemistry data was copied |
+
+## Toolchain used to build (not redistributed)
+
+| Dependency | Version exercised | License | Status |
+|---|---|---|---|
+| CMake | 4.4.4 | BSD-3-Clause (tool, not linked) | built |
+| Ninja | 1.12.1 | Apache-2.0 (tool, not linked) | built |
+| MSVC (VS 2022 BuildTools) | 14.44.35207 | Microsoft license (tool, not linked) | built |
+| Windows SDK | 10.0.26100 | Microsoft license (headers/libs) | built |
+| C++ standard library | MSVC STL | Apache-2.0-with-LLVM-exception | built |
+
+## Optional dependencies (not present on validation host)
+
+| Dependency | License | Status |
+|---|---|---|
+| Qt 6 Widgets | LGPL-3.0 / commercial (dual) | optional - GUI shell guarded by `OSP_BUILD_GUI`; distribution implications documented before shipping GUI |
+| RDKit C++ | BSD-3-Clause (with its own third-party notices) | optional/planned - parsing adapter is milestone 1 |
+| CAS Common Chemistry API | terms of use respected, opt-in | planned (milestone 1 lookup) |
+| DSSTox / PubChem | source-aware provenance required | planned (milestone 1) |
+| ORD / Lowe / open literature corpora | per-dataset permissions, operation-specific | planned (milestone 2 local RAG) |
+| ether0 via llama.cpp (Q6_K) | MIT (llama.cpp); model license per release | planned (milestone 5, opt-in, private endpoint) |
+
+No GPL/AGPL dependency is currently linked. The Qt LGPL obligation is
+satisfied by dynamic linking when the GUI is enabled.

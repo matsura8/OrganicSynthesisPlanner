@@ -1,0 +1,157 @@
+// Organic Synthesis Planner - command-line demo (first draft).
+// SPDX-License-Identifier: Apache-2.0
+//
+// Demonstrates route comparison over the synthetic fixture dataset only.
+// No network, no live chemistry, no model. All numbers are illustrative.
+// Uses only <iostream>/<string> so the project builds under strict C++20
+// on MSVC, clang and gcc without format-library availability differences.
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <string_view>
+
+#include "core/osp/fixtures.hpp"
+#include "core/osp/ranking.hpp"
+
+namespace {
+
+void print_usage() {
+    std::cout <<
+        "osp_cli - synthetic route-comparison demo (fixture data only)\n"
+        "usage: osp_cli [--target <molecule-id>] [--objective <name>]\n"
+        "               [--prefer-safer-reagents] [--list-targets]\n"
+        "objectives: reagent-cost | energy | step-count | safer-reagents\n"
+        "All cost/energy/hazard values are SYNTHETIC fixtures, not predictions.\n";
+}
+
+std::string fmt_money(const osp::TriValue<double>& v) {
+    if (!v.known()) return "<unknown>";
+    std::ostringstream os;
+    os.setf(std::ios::fixed);
+    os.precision(2);
+    os << *v.value << " USD";
+    return os.str();
+}
+
+std::string fmt_energy(const osp::TriValue<double>& v) {
+    if (!v.known()) return "<unknown>";
+    std::ostringstream os;
+    os.setf(std::ios::fixed);
+    os.precision(1);
+    os << *v.value << " kJ/mol";
+    return os.str();
+}
+
+std::string num(int n) { std::ostringstream os; os << n; return os.str(); }
+
+void print_route(const osp::RankedRoute& r, const osp::Dataset& ds, int rank) {
+    std::cout << "#" << rank << " " << r.route_name << " [" << r.route_id
+              << "]  steps=" << r.facts.step_count
+              << "  cost=" << fmt_money(r.facts.total_cost_usd)
+              << "  energy=" << fmt_energy(r.facts.total_energy_kj) << "\n";
+    if (r.facts.unknown_cost_fields > 0)
+        std::cout << "     unknown cost fields: " << r.facts.unknown_cost_fields
+                  << " (kept explicit, not zero-filled)\n";
+    if (r.facts.unknown_energy_fields > 0)
+        std::cout << "     unknown energy fields: " << r.facts.unknown_energy_fields
+                  << " (kept explicit, not zero-filled)\n";
+    for (const auto& rid : r.facts.reagent_ids) {
+        const osp::Reagent* re = ds.find_reagent(rid);
+        if (!re) continue;
+        std::cout << "     reagent " << re->name << "  hazard="
+                  << osp::to_string(re->hazard);
+        if (re->hazard == osp::HazardStatus::Unknown)
+            std::cout << " (no hazard record - not assumed safe)";
+        std::cout << "\n";
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const osp::Dataset ds = osp::make_synthetic_dataset();
+    std::string target = "mol-target";
+    std::string objective = "reagent-cost";
+    bool prefer_safer = false;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view a = argv[i];
+        auto next = [&](std::string& out) {
+            if (i + 1 >= argc) {
+                std::cerr << "missing value for " << a << "\n";
+                return false;
+            }
+            out = argv[++i];
+            return true;
+        };
+        if (a == "--help" || a == "-h") { print_usage(); return 0; }
+        if (a == "--target") { if (!next(target)) return 2; continue; }
+        if (a == "--objective") { if (!next(objective)) return 2; continue; }
+        if (a == "--prefer-safer-reagents") { prefer_safer = true; continue; }
+        if (a == "--list-targets") {
+            for (const auto& m : ds.molecules)
+                std::cout << m.id << " (" << m.name << ")\n";
+            return 0;
+        }
+        std::cerr << "unknown argument: " << a << "\n";
+        print_usage();
+        return 2;
+    }
+
+    const auto obj = osp::parse_objective(objective);
+    if (!obj) {
+        std::cerr << "unknown objective: " << objective << "\n";
+        print_usage();
+        return 2;
+    }
+
+    // Validate the fixture world before using it; issues go to stderr so the
+    // ranked table on stdout stays clean.
+    for (const auto& issue : osp::validate_molecules(ds.molecules))
+        std::cerr << "[validate:molecule] " << issue.molecule_id << ": "
+                  << issue.message << "\n";
+    for (const auto& issue : osp::validate_dataset(ds))
+        std::cerr << "[validate:dataset] " << issue.molecule_id << ": "
+                  << issue.message << "\n";
+
+    osp::RankingRequest req;
+    req.primary = *obj;
+    req.prefer_safer_reagents = prefer_safer;
+
+    const osp::RankingResult res = osp::rank_routes(ds, target, req);
+
+    std::cout << "=== Organic Synthesis Planner (first draft) ===\n";
+    std::cout << "dataset:    " << ds.name << "\n";
+    std::cout << "provenance: " << ds.provenance << "\n";
+    std::cout << "target:     " << target << "\n";
+    std::cout << "objective:  " << objective << "\n";
+    std::cout << "safer-reagents filter: "
+              << (prefer_safer ? "ON (unknown hazard stays visible)" : "OFF")
+              << "\n\n";
+
+    if (res.ranked.empty()) {
+        switch (res.empty_reason) {
+            case osp::NoRouteReason::FilteredOut:
+                std::cout << "No eligible routes: the safer-reagents filter removed "
+                          << res.filtered_out_count << " candidate route(s).\n";
+                break;
+            case osp::NoRouteReason::NoCandidateRoutes:
+                std::cout << "No routes found for target '" << target << "'.\n";
+                break;
+            default:
+                std::cout << "No routes.\n";
+        }
+        return 0;
+    }
+
+    int rank = 0;
+    for (const auto& r : res.ranked) print_route(r, ds, ++rank);
+
+    if (res.ties_present)
+        std::cout << "\nnote: at least two routes tie on every objective; "
+                     "ordering between them is by route id (stable).\n";
+    if (res.filtered_out_count > 0)
+        std::cout << "\nfiltered out by safer-reagents toggle: "
+                  << res.filtered_out_count << " route(s).\n";
+    return 0;
+}

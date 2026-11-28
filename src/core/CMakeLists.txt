@@ -12,6 +12,13 @@ add_library(osp_core
 )
 target_include_directories(osp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_features(osp_core PUBLIC cxx_std_20)
+# The RDKit adapter source is always compiled, but the real RDKit code path
+# inside it is enabled only when the option is ON AND RDKit was actually
+# found, so a core-only build stays dependency-free and reports the gap.
+if(OSP_WITH_RDKIT AND RDKit_FOUND)
+  target_compile_definitions(osp_core PRIVATE OSP_WITH_RDKIT)
+  target_link_libraries(osp_core PUBLIC RDKit::SmilesParse)
+endif()
 if(MSVC)
   target_compile_options(osp_core PRIVATE /W4 /utf-8)
 else()

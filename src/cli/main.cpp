@@ -16,7 +16,9 @@
 #include "core/osp/cas.hpp"
 #include "core/osp/cas_fixtures.hpp"
 #include "core/osp/fixtures.hpp"
+#include "core/osp/evidence.hpp"
 #include "core/osp/ranking.hpp"
+#include "core/osp/search_fixtures.hpp"
 #include "core/osp/sources.hpp"
 #include "core/osp/workbench.hpp"
 #include "core/rdkit_adapter.hpp"
@@ -28,9 +30,14 @@ void print_usage() {
         "osp_cli - synthetic route-comparison demo (fixture data only)\n"
         "usage: osp_cli [--target <molecule-id>] [--objective <name>]\n"
         "               [--prefer-safer-reagents] [--list-targets]\n"
-        "               [--list-workbench]\n"
+        "               [--list-workbench] [--search-routes] [--retrieve <query>]\n"
         "       osp_cli --cas-lookup <query>   (CAS number or substance name;\n"
         "               offline lookup over explicitly synthetic fixtures)\n"
+        "       osp_cli --search-routes        (bounded search over the curated\n"
+        "               demo template corpus + inventory, with evidence and\n"
+        "               uncertainty; --objective and --prefer-safer-reagents apply)\n"
+        "       osp_cli --retrieve <query>     (local demo retrieval index with\n"
+        "               source/operation permission metadata)\n"
         "objectives: reagent-cost | energy | step-count | safer-reagents\n"
         "All cost/energy/hazard values are SYNTHETIC fixtures, not predictions.\n";
 }
@@ -75,6 +82,124 @@ void print_route(const osp::RankedRoute& r, const osp::Dataset& ds, int rank) {
             std::cout << " (no hazard record - not assumed safe)";
         std::cout << "\n";
     }
+}
+
+// Bounded route search demo over the curated demo corpus (OSP-BUILD-03).
+// Prints every distinct route with all four objective values, evidence and
+// uncertainty. All corpus/inventory values are synthetic demo fixtures.
+int run_search_routes(const osp::Dataset& ds, const std::string& target,
+                      const std::string& objective, bool prefer_safer) {
+    const auto obj = osp::parse_objective(objective);
+    if (!obj) {
+        std::cerr << "unknown objective: " << objective << "\n";
+        return 2;
+    }
+    const osp::TemplateCorpus corpus = osp::make_demo_corpus();
+    const osp::Inventory inv = osp::make_demo_inventory();
+    const osp::RetrievalIndex idx = osp::make_demo_retrieval_index();
+    for (const auto& issue : osp::validate_corpus(corpus, ds, &inv))
+        std::cerr << "[validate:corpus] " << issue.molecule_id << ": "
+                  << issue.message << "\n";
+
+    osp::SearchOptions opt;
+    opt.primary = *obj;
+    opt.prefer_safer_reagents = prefer_safer;
+    const osp::SearchReport rep = osp::search_routes(
+        ds, corpus, inv, target, osp::SearchBounds{}, opt);
+
+    std::cout << "=== bounded route search (demo corpus, synthetic data) ===\n";
+    std::cout << "target:     " << target << "\n";
+    std::cout << "objective:  " << objective << "\n";
+    std::cout << "safer-reagents guard: " << (prefer_safer ? "ON" : "OFF") << "\n";
+    std::cout << "provenance: " << rep.provenance << "\n";
+    std::cout << "expansions: " << rep.expansions_used
+              << "  templates considered: " << rep.templates_considered
+              << "  bounds hit: " << (rep.bounds_hit ? "yes" : "no") << "\n";
+    if (!rep.stop_reasons.empty()) {
+        std::cout << "stop reasons:";
+        for (auto s : rep.stop_reasons) std::cout << " " << osp::to_string(s);
+        std::cout << "\n";
+    }
+    if (rep.routes.empty()) {
+        std::cout << "no routes ("
+                  << (rep.empty_reason == osp::NoRouteReason::FilteredOut
+                          ? "safer-reagents guard removed " +
+                                std::to_string(rep.filtered_out_count) + " route(s)"
+                          : "no candidate routes for this target")
+                  << ")\n";
+        return 0;
+    }
+    int rank = 0;
+    for (const auto& r : rep.routes) {
+        std::cout << "\n#" << ++rank << " " << r.id << "  steps="
+                  << r.facts.step_count
+                  << "  cost=" << fmt_money(r.facts.total_cost_usd)
+                  << "  energy=" << fmt_energy(r.facts.total_energy_kj)
+                  << "  complete=" << (r.complete ? "yes" : "no") << "\n";
+        for (const auto& s : r.steps)
+            std::cout << "     step d" << s.depth << " " << s.template_name
+                      << " [" << s.template_id << "] scope=" << s.scope
+                      << " review=" << s.review_ref << "\n";
+        std::cout << "     leaves:";
+        for (const auto& l : r.leaf_molecule_ids) std::cout << " " << l;
+        std::cout << "\n";
+        for (const auto& u : r.unresolved)
+            std::cout << "     UNRESOLVED " << u.molecule_id << " ("
+                      << osp::to_string(u.reason) << ", depth " << u.depth << ")\n";
+        const osp::UncertaintyReport unc = osp::build_uncertainty(rep, r);
+        std::cout << "     confidence: " << osp::to_string(unc.overall) << "\n";
+        for (const auto& note : unc.notes)
+            std::cout << "     uncertainty: " << note << "\n";
+    }
+    const auto ev = osp::build_evidence(rep, corpus, idx);
+    std::cout << "\n--- evidence records ---\n";
+    for (const auto& e : ev) {
+        std::cout << "[" << e.id << "] " << osp::to_string(e.kind)
+                  << " conf=" << osp::to_string(e.confidence)
+                  << " subject=" << e.subject_type << ":" << e.subject_id
+                  << " display=" << osp::to_string(e.display) << "\n";
+        std::cout << "    cite: " << e.citation << "\n";
+        if (e.display == osp::PermissionDecision::Permitted)
+            std::cout << "    note: " << e.note << "\n";
+        else
+            std::cout << "    note: (display denied by source permission)\n";
+    }
+    if (rep.ties_present)
+        std::cout << "\nnote: ties present; ordering between tied routes is stable by id.\n";
+    if (rep.filtered_out_count > 0)
+        std::cout << "filtered out by safer-reagents guard: "
+                  << rep.filtered_out_count << " route(s).\n";
+    return 0;
+}
+
+// Local retrieval demo: prints hits with per-source permission decisions.
+int run_retrieve(const std::string& query) {
+    const osp::RetrievalIndex idx = osp::make_demo_retrieval_index();
+    const osp::RetrievalResult res = osp::retrieve(idx, query);
+    std::cout << "=== local retrieval index (synthetic demo records) ===\n";
+    std::cout << "query: " << query << "\n";
+    std::cout << "provenance: " << res.provenance << "\n";
+    std::cout << "indexed docs: " << res.indexed_docs
+              << "  skipped (permission/unknown): " << res.skipped_unpermitted << "\n";
+    if (res.hits.empty()) {
+        std::cout << "no permitted hits for this query.\n";
+        return 0;
+    }
+    int rank = 0;
+    for (const auto& h : res.hits) {
+        std::cout << "\n#" << ++rank << " " << h.doc_id << "  source=" << h.source
+                  << "  score=" << h.score << "\n";
+        std::cout << "    title: "
+                  << (h.display == osp::PermissionDecision::Permitted
+                          ? h.title : std::string("(display denied by permission)"))
+                  << "\n";
+        std::cout << "    citation: " << h.citation << "\n";
+        std::cout << "    quote: "
+                  << (h.quote_permission == osp::PermissionDecision::Permitted
+                          ? h.quote : std::string("(quoting denied by source permission)"))
+                  << "\n";
+    }
+    return 0;
 }
 
 // Offline CAS lookup demo. Prints every candidate with its source label and
@@ -156,6 +281,14 @@ int main(int argc, char** argv) {
             for (const auto& m : ds.molecules)
                 std::cout << m.id << " (" << m.name << ")\n";
             return 0;
+        }
+        if (a == "--search-routes") {
+            return run_search_routes(ds, target, objective, prefer_safer);
+        }
+        if (a == "--retrieve") {
+            std::string query;
+            if (!next(query)) return 2;
+            return run_retrieve(query);
         }
         if (a == "--list-workbench") {
             for (const auto& e : osp::make_synthetic_workbench_entries())

@@ -9,6 +9,10 @@ add_library(osp_core
   workbench.cpp
   sources.cpp
   rdkit_adapter.cpp
+  search.cpp
+  search_fixtures.cpp
+  retrieval.cpp
+  evidence.cpp
 )
 target_include_directories(osp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_features(osp_core PUBLIC cxx_std_20)

@@ -70,7 +70,7 @@ RouteFacts compute_route_facts(const Dataset& ds, const Route& route) {
     for (const auto& sid : route.step_ids) {
         const Step* s = ds.find_step(sid);
         if (!s) continue;  // already reported by validate_dataset
-        ++f.step_count;
+        if (!s->reactant_ids.empty()) ++f.step_count;
 
         if (s->energy_kj_per_mol.known()) energy += *s->energy_kj_per_mol.value;
         else { energy_ok = false; ++f.unknown_energy_fields; }

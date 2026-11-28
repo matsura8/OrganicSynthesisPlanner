@@ -1,3 +1,15 @@
+# Integrated Windows verification
+
+Steps 03 through 07 were recovered and verified together on Windows using MSVC and Ninja in Release mode. CTest passed and the suite reported 123 checks with zero failures. The synthetic search and loopback compute demos exited successfully. Two runs of the CMake-built route exporter produced identical CSV files.
+
+For a resumed milestone, verify the predecessor commit and test receipt before changing the shared branch. If execution ends early, preserve the draft and complete or explicitly disposition that milestone before advancing. Verify the actual commit and build receipt rather than relying on an agent's terminal status.
+
+Qt 6, RDKit C++ linking, live ether0, native CUDA and platform packaging remain outside this verification.
+
+## Historical isolated verification
+
+The following record captures the earlier isolated run before integration.
+
 # OSP-BUILD-07 release verification (2026-11-28)
 
 Local-only verification record. Nothing published externally.

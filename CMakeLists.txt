@@ -34,3 +34,6 @@ if(OSP_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
 endif()
+
+add_executable(osp_export_routes tools/export_routes.cpp)
+target_link_libraries(osp_export_routes PRIVATE osp_core)

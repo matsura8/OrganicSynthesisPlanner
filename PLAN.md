@@ -1,0 +1,17 @@
+# Organic Synthesis Planner
+
+## Project and first draft
+
+Build a cross-platform, local-first C++20/CMake application under Windows's C:/osp/OrganicSynthesisPlanner. Keep all project source in this new Git repository. Use Qt 6 Widgets and RDKit C++ for the desktop workbench. Plan Apache-2.0 source licensing and publish a dependency and data license manifest. Keep the core buildable with no network and make GUI/scientific dependencies optional at configure time. Only use curated low-risk educational examples throughout development.
+
+Implement this first draft end to end: a dependency-light C++ core and command-line demo showing route comparison using explicitly synthetic fixtures, a native Qt shell if Qt is locally available, and CTest checks. Represent stereochemistry explicitly in the molecule input contract and leave real parsing to an RDKit adapter. Implement user-selectable reagent cost, energy, and step-count ranking with unknown values kept explicit. Implement the safer-reagents toggle as a data-driven filter with unknown hazard status visible. Keep all chemistry and real-world property values in this milestone as illustrative synthetic fixture data, never present placeholders as predictions. Include sensible handling of ties, missing values and no eligible routes. Document how to build on Windows, Linux, and macOS and exactly what was exercised. Commit the completed scaffold to the local repo.
+
+## Full application roadmap
+
+1. Qt editor with stereo-aware drawing, editing and round-trips for SMILES and MOL/SDF. RDKit C++ molecular representation, CAS checksum and source-aware DSSTox/PubChem lookup with offline cache. CAS Common Chemistry is optional and must respect the API terms. Account for salts, mixtures, unknown stereo and ambiguous matches.
+2. C++ multistep route graph for a curated supported chemistry scope, review-based evidence and bounded search. Show distinct routes and all four user objectives, evidence gaps, stage counts, and inventory/price provenance. Add local RAG with source and operation-specific permissions for ORD, Lowe and permitted open literature.
+3. Per-step chemoselectivity, competing-site flags, solvent/impurity evidence and LC/distillation feasibility. Keep experimental, computed and predicted data distinct. Separate molecular enthalpy/barriers from batch-dependent heat added, heat removed, peak cooling demand and purchased utility energy including purification.
+4. Typed isolated adapters for RDKit, tblite/xTB and CP2K. Multicore scheduling and optional CUDA. Plan the independent opt-in C++ compute worker with typed jobs, authenticated transport, resource limits, retry and result-validation semantics. Keep private inputs local by default.
+5. Optional local evidence assistant and chemistry specialist via configurable inference adapter. The workstation where Codex is being used will host ether0 Q6_K, llama.cpp GPU offload auto, 16,384 context, one slot, Flash Attention and Q8_0 K/V cache, with 32,768 context as a measured secondary profile. Keep the first draft deterministic and use a test double for adapter tests. Before requesting live inference, notify the operator that model integration is ready. Keep the endpoint private and configurable. No training or public publishing in this task.
+
+Use Windows's programming terminal for source changes and validation. Report final paths, local Git commit, tests, and next milestone.

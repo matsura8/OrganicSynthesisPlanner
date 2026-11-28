@@ -10,10 +10,10 @@
 #ifdef OSP_WITH_RDKIT
 #include <GraphMol/SmilesParse/SmilesParse.h>
 #include <GraphMol/SmilesParse/SmilesWrite.h>
-#include <GraphMol/SmilesParse/SmartsWrite.h>
 #include <GraphMol/RWMol.h>
 #include <GraphMol/Atom.h>
 #include <GraphMol/ROMol.h>
+#include <GraphMol/PeriodicTable.h>
 #include <RDGeneral/versions.h>
 #include <memory>
 #endif
@@ -50,12 +50,13 @@ std::optional<StructureCodec> make_rdkit_codec() {
 
             Molecule out;
             out.smiles_hint = RDKit::MolToSmiles(*mol);
-            for (const auto atom_idx : mol->getAtoms()) {
-                const RDKit::Atom* atom = mol->getAtomWithIdx(atom_idx);
+            const RDKit::PeriodicTable* table =
+                RDKit::PeriodicTable::getTable();
+            int next_index = 0;
+            for (const RDKit::Atom* atom : mol->getAtoms()) {
                 Atom a;
-                a.index = static_cast<int>(atom_idx);
-                a.element = RDKit::SMILES::getPeriodicTable()->getElementSymbol(
-                    atom->getAtomicNum());
+                a.index = next_index++;
+                a.element = table->GetElementSymbol(atom->getAtomicNum());
                 if (atom->getChiralTag() != RDKit::Atom::CHI_UNSPECIFIED) {
                     a.is_stereocentre = true;
                     a.configuration =

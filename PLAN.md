@@ -15,3 +15,14 @@ Implement this first draft end to end: a dependency-light C++ core and command-l
 5. Optional local evidence assistant and chemistry specialist via configurable inference adapter. The workstation where Codex is being used will host ether0 Q6_K, llama.cpp GPU offload auto, 16,384 context, one slot, Flash Attention and Q8_0 K/V cache, with 32,768 context as a measured secondary profile. Keep the first draft deterministic and use a test double for adapter tests. Before requesting live inference, notify the operator that model integration is ready. Keep the endpoint private and configurable. No training or public publishing in this task.
 
 Use Windows's programming terminal for source changes and validation. Report final paths, local Git commit, tests, and next milestone.
+
+## ORD-validated computational chemistry calibration
+
+Place this milestone after the calculation adapters and before learned route ranking. Use reviewed low-risk reaction families and versioned open-source engines.
+
+- **Evidence.** Read the pinned Linux host ORD snapshot using its DATASETS.jsonl and SNAPSHOT.json manifests. Treat reported product, conversion, selectivity, and yield as outcome evidence with assay and citation. Separate experimental, patent-derived, missing, and computed observations. Validate barriers and energies against matched kinetics, thermochemistry, or high-level references such as suitable GMTKN55 cases. Do not infer barriers from yields or treat a proposed mechanism as measured.
+- **Recipe search.** Compare tblite/xTB screening, CP2K/Psi4 DFT and available wavefunction reference methods. Record engine, functional, basis, dispersion, solvent, charge/spin, conformers, numerical convergence and thermal corrections. Match species, conditions and standard states. Record failures, error and wall time.
+- **Pattern recognition.** Implement an interpretable C++ method ranker using molecular and reaction descriptors, SCF convergence, spin diagnostics where applicable and reference applicability. Learn when to rerank, escalate or abstain. Compare against fixed screening, DFT and wavefunction baselines. Tune selector settings first. Keep upstream engines as controls; isolate any justified engine patches and test them for regressions.
+- **Evaluation.** Deduplicate and hold out papers, patent families and related scaffolds as groups. Score outcome/selectivity ranking on curated experimental records and numerical barrier/energy error on matched reference data. Report runtime, convergence, uncertainty and abstention. Promote only on held-out gains or lower cost at comparable accuracy. Expose confidence and fall back to a validated recipe where coverage is insufficient.
+
+Sources: https://docs.open-reaction-database.org/en/latest/data.html and https://goerigk.chemistry.unimelb.edu.au/research/the-gmtkn55-database/

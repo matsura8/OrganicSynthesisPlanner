@@ -21,11 +21,13 @@ namespace osp {
 // Provenance class of one evidence record. Kept distinct: an experimental
 // observation is not a computed value is not a prediction.
 enum class EvidenceKind : std::uint8_t {
-    Experimental,     // measured observation (here: synthetic demo record)
-    Computed,         // produced by a calculation engine
-    Predicted,        // model output
-    ReviewedTemplate, // human review of a curated template
-    SyntheticFixture, // explicit demo/fixture data (this milestone's default)
+    Experimental,        // measured observation (here: synthetic demo record)
+    Computed,            // produced by a calculation engine
+    Predicted,           // model output
+    ReviewedTemplate,    // human review of a curated template
+    SyntheticFixture,    // explicit demo/fixture data (this milestone's default)
+    PatentDerived,       // value derivable from a patent record (ORD class)
+    NumericalReference,  // high-level numerical reference (GMTKN55-style)
 };
 
 [[nodiscard]] constexpr std::string_view to_string(EvidenceKind k) noexcept {
@@ -35,6 +37,8 @@ enum class EvidenceKind : std::uint8_t {
         case EvidenceKind::Predicted:        return "predicted";
         case EvidenceKind::ReviewedTemplate: return "reviewed-template";
         case EvidenceKind::SyntheticFixture: return "synthetic-fixture";
+        case EvidenceKind::PatentDerived:    return "patent-derived";
+        case EvidenceKind::NumericalReference: return "numerical-reference";
     }
     return "invalid";
 }

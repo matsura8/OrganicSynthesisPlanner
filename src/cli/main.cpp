@@ -28,6 +28,7 @@ void print_usage() {
         "osp_cli - synthetic route-comparison demo (fixture data only)\n"
         "usage: osp_cli [--target <molecule-id>] [--objective <name>]\n"
         "               [--prefer-safer-reagents] [--list-targets]\n"
+        "               [--list-workbench]\n"
         "       osp_cli --cas-lookup <query>   (CAS number or substance name;\n"
         "               offline lookup over explicitly synthetic fixtures)\n"
         "objectives: reagent-cost | energy | step-count | safer-reagents\n"
@@ -154,6 +155,15 @@ int main(int argc, char** argv) {
         if (a == "--list-targets") {
             for (const auto& m : ds.molecules)
                 std::cout << m.id << " (" << m.name << ")\n";
+            return 0;
+        }
+        if (a == "--list-workbench") {
+            for (const auto& e : osp::make_synthetic_workbench_entries())
+                std::cout << e.molecule.id << " stereo="
+                          << osp::to_string(e.molecule.stereo)
+                          << " source=" << e.source << "\n";
+            std::cout << "provenance: "
+                      << osp::synthetic_workbench_provenance() << "\n";
             return 0;
         }
         std::cerr << "unknown argument: " << a << "\n";

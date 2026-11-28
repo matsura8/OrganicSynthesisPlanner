@@ -1,8 +1,9 @@
-// Organic Synthesis Planner - command-line demo (first draft).
+// Organic Synthesis Planner - command-line demo (first draft + CAS lookup).
 // SPDX-License-Identifier: Apache-2.0
 //
-// Demonstrates route comparison over the synthetic fixture dataset only.
-// No network, no live chemistry, no model. All numbers are illustrative.
+// Demonstrates route comparison and the offline CAS Registry Number lookup
+// over the synthetic fixture datasets only. No network, no live chemistry,
+// no model. All numbers and substance labels are illustrative.
 // Uses only <iostream>/<string> so the project builds under strict C++20
 // on MSVC, clang and gcc without format-library availability differences.
 #include <iostream>
@@ -10,6 +11,8 @@
 #include <string>
 #include <string_view>
 
+#include "core/osp/cas.hpp"
+#include "core/osp/cas_fixtures.hpp"
 #include "core/osp/fixtures.hpp"
 #include "core/osp/ranking.hpp"
 
@@ -20,6 +23,8 @@ void print_usage() {
         "osp_cli - synthetic route-comparison demo (fixture data only)\n"
         "usage: osp_cli [--target <molecule-id>] [--objective <name>]\n"
         "               [--prefer-safer-reagents] [--list-targets]\n"
+        "       osp_cli --cas-lookup <query>   (CAS number or substance name;\n"
+        "               offline lookup over explicitly synthetic fixtures)\n"
         "objectives: reagent-cost | energy | step-count | safer-reagents\n"
         "All cost/energy/hazard values are SYNTHETIC fixtures, not predictions.\n";
 }
@@ -66,6 +71,54 @@ void print_route(const osp::RankedRoute& r, const osp::Dataset& ds, int rank) {
     }
 }
 
+// Offline CAS lookup demo. Prints every candidate with its source label and
+// confidence; ambiguity is reported explicitly, never resolved silently.
+int run_cas_lookup(std::string_view query) {
+    const osp::LookupTable table = osp::make_synthetic_cas_lookup_table();
+    const osp::LookupResult res = table.lookup(query);
+
+    std::cout << "=== CAS lookup (offline, synthetic fixtures only) ===\n";
+    std::cout << "query:      " << res.query << "\n";
+    std::cout << "provenance: " << osp::synthetic_cas_provenance() << "\n";
+
+    if (res.query_was_cas) {
+        std::cout << "query parsed as a valid CAS Registry Number: "
+                  << res.normalized_query << "\n";
+    } else if (res.query_looked_cas) {
+        std::cout << "query looked CAS-like (" << res.normalized_query
+                  << ") but was rejected: " << osp::to_string(res.cas_reject)
+                  << "\n";
+    }
+
+    if (res.candidates.empty()) {
+        std::cout << "no candidates found (no match in the synthetic table)\n";
+        return 0;
+    }
+    if (res.ambiguous)
+        std::cout << "note: several equally-good candidates - review them, "
+                     "the first one is not silently assumed correct.\n";
+
+    int rank = 0;
+    for (const auto& hit : res.candidates) {
+        const auto& rec = hit.record;
+        std::cout << "#" << ++rank << " " << rec.preferred_name << "  "
+                  << rec.cas.dotted() << "  match="
+                  << osp::to_string(hit.kind)
+                  << "  confidence=" << osp::to_string(rec.confidence)
+                  << "  source=" << osp::to_string(rec.source) << "\n";
+        std::cout << "     ref: " << rec.source_ref << "\n";
+        if (!rec.synonyms.empty()) {
+            std::cout << "     synonyms:";
+            for (const auto& s : rec.synonyms) std::cout << " '" << s << "'";
+            std::cout << " (synthetic labels)\n";
+        }
+        if (!rec.smiles_hint.empty())
+            std::cout << "     smiles hint: " << rec.smiles_hint
+                      << " (human label only; core does not parse)\n";
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -85,6 +138,11 @@ int main(int argc, char** argv) {
             return true;
         };
         if (a == "--help" || a == "-h") { print_usage(); return 0; }
+        if (a == "--cas-lookup") {
+            std::string query;
+            if (!next(query)) return 2;
+            return run_cas_lookup(query);
+        }
         if (a == "--target") { if (!next(target)) return 2; continue; }
         if (a == "--objective") { if (!next(objective)) return 2; continue; }
         if (a == "--prefer-safer-reagents") { prefer_safer = true; continue; }

@@ -3,6 +3,7 @@ add_executable(osp_tests
   test_molecule.cpp
   test_ranking.cpp
   test_fixtures.cpp
+  test_cas.cpp
 )
 target_link_libraries(osp_tests PRIVATE osp_core)
 if(MSVC)

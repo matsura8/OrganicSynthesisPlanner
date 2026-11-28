@@ -5,3 +5,6 @@ out/
 *.pdb
 *.ilk
 .cache/
+
+# editor-tool backups left by agent file edits
+*.strata-backup-*

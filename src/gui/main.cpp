@@ -111,7 +111,7 @@ int main(int argc, char** argv) {
     layout->addWidget(new QLabel(QStringLiteral(
         "Molecule workbench (synthetic fixtures only)")));
 
-    osp::Workbench wb(osp::make_rdkit_codec());
+    osp::Workbench wb(osp::make_rdkit_codec().value_or(osp::StructureCodec{}));
     for (const auto& e : osp::make_synthetic_workbench_entries())
         wb.add_curated(e.molecule, std::string(e.source));
 
@@ -148,7 +148,7 @@ int main(int argc, char** argv) {
             wbList->addItem(QStringLiteral("%1  [%2]  stereo=%3  src=%4")
                                 .arg(e.molecule.id.c_str(),
                                      e.molecule.name.c_str(),
-                                     osp::to_string(e.molecule.stereo).c_str(),
+                                     QString::fromStdString(std::string(osp::to_string(e.molecule.stereo))),
                                      e.source.c_str()));
         }
         const auto issues = wb.validate();

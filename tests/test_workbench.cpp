@@ -128,6 +128,13 @@ TEST_CASE(rdkit_adapter_reports_build_state_explicitly) {
     const bool built = rdkit_adapter_built();
     const auto codec = make_rdkit_codec();
     CHECK_EQ(built, static_cast<bool>(codec));
+    if (codec) {
+        Workbench native(*codec);
+        CHECK(native.add_from_structure("CCO", StructureFormat::Smiles, "test:rdkit") ==
+              DecodeStatus::Ok);
+        CHECK_EQ(native.entries().size(), 1u);
+        CHECK_EQ(native.entries()[0].molecule.atoms.size(), 3u);
+    }
     const auto prov = rdkit_adapter_provenance();
     if (!built) {
         CHECK(prov.find("not-compiled") != std::string_view::npos);

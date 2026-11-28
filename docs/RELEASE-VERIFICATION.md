@@ -4,7 +4,7 @@ Steps 03 through 07 were recovered and verified together on Windows using MSVC a
 
 For a resumed milestone, verify the predecessor commit and test receipt before changing the shared branch. If execution ends early, preserve the draft and complete or explicitly disposition that milestone before advancing. Verify the actual commit and build receipt rather than relying on an agent's terminal status.
 
-Qt 6, RDKit C++ linking, live ether0, native CUDA and platform packaging remain outside this verification.
+A second Windows build enabled Qt 6.12.1 and RDKit 2026.09.3 and passed CTest, including native SMILES decoding. The Qt executable passed an offscreen startup smoke test. The isolated conda-forge SDK is at C:/osp/osp-deps/sdk/Library. Configure with OSP_BUILD_GUI=ON, OSP_WITH_RDKIT=ON and that SDK as CMAKE_PREFIX_PATH. Put its bin directory on PATH to run. Live ether0, native CUDA and platform packaging remain outside this verification.
 
 ## Historical isolated verification
 

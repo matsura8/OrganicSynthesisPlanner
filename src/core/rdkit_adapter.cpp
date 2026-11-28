@@ -41,8 +41,7 @@ std::optional<StructureCodec> make_rdkit_codec() {
                 return std::nullopt;
             }
             status = DecodeStatus::Ok;
-            std::unique_ptr<RDKit::RWMol> mol(
-                RDKit::SmilesToMol(std::string(structure)));
+            auto mol = RDKit::v2::SmilesParse::MolFromSmiles(std::string(structure));
             if (!mol) {
                 status = DecodeStatus::Unparsable;
                 return std::nullopt;
@@ -53,10 +52,10 @@ std::optional<StructureCodec> make_rdkit_codec() {
             const RDKit::PeriodicTable* table =
                 RDKit::PeriodicTable::getTable();
             int next_index = 0;
-            for (const RDKit::Atom* atom : mol->getAtoms()) {
+            for (const RDKit::Atom* atom : mol->atoms()) {
                 Atom a;
                 a.index = next_index++;
-                a.element = table->GetElementSymbol(atom->getAtomicNum());
+                a.element = table->getElementSymbol(atom->getAtomicNum());
                 if (atom->getChiralTag() != RDKit::Atom::CHI_UNSPECIFIED) {
                     a.is_stereocentre = true;
                     a.configuration =

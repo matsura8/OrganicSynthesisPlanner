@@ -20,6 +20,8 @@
 #include "core/osp/sources.hpp"
 #include "core/osp/workbench.hpp"
 #include "core/rdkit_adapter.hpp"
+#include "core/osp/scheduler.hpp"
+#include "core/osp/worker.hpp"
 
 namespace {
 
@@ -28,7 +30,7 @@ void print_usage() {
         "osp_cli - synthetic route-comparison demo (fixture data only)\n"
         "usage: osp_cli [--target <molecule-id>] [--objective <name>]\n"
         "               [--prefer-safer-reagents] [--list-targets]\n"
-        "               [--list-workbench]\n"
+        "               [--list-workbench] [--compute-demo]\n"
         "       osp_cli --cas-lookup <query>   (CAS number or substance name;\n"
         "               offline lookup over explicitly synthetic fixtures)\n"
         "objectives: reagent-cost | energy | step-count | safer-reagents\n"
@@ -155,6 +157,62 @@ int main(int argc, char** argv) {
         if (a == "--list-targets") {
             for (const auto& m : ds.molecules)
                 std::cout << m.id << " (" << m.name << ")\n";
+            return 0;
+        }
+        if (a == "--compute-demo") {
+            // OSP-BUILD-05: multicore scheduler + CUDA capability receipt
+            // + opt-in loopback worker, all over injected hooks and
+            // synthetic demo payloads. No engine I/O, no sockets opened.
+            std::cout << "compute demo (synthetic payloads, offline)\n";
+            std::cout << "  workers: " << osp::default_worker_count() << " ("
+                      << osp::worker_count_policy() << ")\n";
+            osp::ComputeScheduler sched(osp::default_worker_count());
+            for (int j = 0; j < 4; ++j) {
+                osp::ComputeJob job;
+                job.request.engine = osp::EngineKind::Tblite;
+                job.request.method = "gfn2";
+                job.request.charge_spin = "0 / singlet";
+                job.request.solvent_model = "gas";
+                job.request.species_ids = {"demo-mol-a", "demo-mol-b"};
+                job.request.request_id = "demo-" + std::to_string(j);
+                job.body = [](const osp::CalcRequest& r,
+                              const osp::JobContext&) {
+                    osp::CalcResult res;
+                    res.request_id = r.request_id;
+                    res.engine = r.engine;
+                    res.status = osp::CalcStatus::Completed;
+                    res.engine_version = "canned-1.0";
+                    osp::CalcEnergy e;
+                    e.species_id = r.species_ids[0];
+                    e.energy_kj_per_mol =
+                        osp::TriValue<double>{-100.0, "fixture:synthetic"};
+                    e.convergence = "scf-converged";
+                    res.energies.push_back(e);
+                    return res;
+                };
+                sched.submit(std::move(job));
+            }
+            sched.wait_idle();
+            for (const auto& o : sched.outcomes())
+                std::cout << "  job " << o.request_id << ": "
+                          << osp::to_string(o.status) << "\n";
+            std::cout << "  cuda build: " << osp::cuda_support_detail()
+                      << "\n";
+            auto cuda = osp::probe_cuda(osp::CudaProbe{});
+            std::cout << "  cuda probe: " << osp::to_string(cuda.availability)
+                      << " - " << cuda.detail << "\n";
+            auto xtb = osp::decide_acceleration(osp::EngineKind::Xtb, cuda);
+            std::cout << "  xtb mode: " << xtb.mode << " (" << xtb.reason
+                      << ")\n";
+            osp::PayloadVault vault;
+            osp::WorkerService::Config cfg;
+            cfg.auth_token = "demo-token";
+            osp::WorkerService svc(cfg, vault);
+            osp::LoopbackTransport transport(svc);
+            osp::WorkerClient client(transport, "demo-token", "cli-demo");
+            std::cout << "  worker hello: "
+                      << (client.hello() ? "ok" : "rejected") << "\n";
+            std::cout << "  " << osp::worker_protocol_provenance() << "\n";
             return 0;
         }
         if (a == "--list-workbench") {

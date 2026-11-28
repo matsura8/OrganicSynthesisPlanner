@@ -7,14 +7,19 @@
 // Uses only <iostream>/<string> so the project builds under strict C++20
 // on MSVC, clang and gcc without format-library availability differences.
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "core/osp/cas.hpp"
 #include "core/osp/cas_fixtures.hpp"
 #include "core/osp/fixtures.hpp"
 #include "core/osp/ranking.hpp"
+#include "core/osp/sources.hpp"
+#include "core/osp/workbench.hpp"
+#include "core/rdkit_adapter.hpp"
 
 namespace {
 

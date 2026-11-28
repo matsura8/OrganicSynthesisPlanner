@@ -31,7 +31,19 @@ configure-optional Qt 6 shell.
   records remain visible for review.
 - **Empty cases handled explicitly:** no routes for a target vs. every route
   filtered out (`NoRouteReason`).
-- **CLI demo** (`src/cli/main.cpp`) and **CTest checks** (`tests/`).
+- **Molecule workbench** (`src/core/osp/workbench.hpp`): an editing
+  session tying the molecule contract to structure sources. The core never
+  parses SMILES/MOL/SDF itself; a structure string is accepted only when an
+  injected `StructureCodec` (the optional RDKit adapter, or a test fixture
+  codec) decodes it, and without a codec every attempt reports
+  `codec-unavailable` explicitly. Every entry carries a non-empty provenance
+  label; the starter set is synthetic (`synthetic-workbench-v1`).
+- **CAS lookup** (`src/core/cas_lookup.cpp`) and **structure sources**
+  (`src/core/sources.cpp`): offline fixture lookups with explicit
+  unreachable/ambiguous states; live DSSTox/PubChem HTTP adapters stay
+  offline by default.
+- **CLI demo** (`src/cli/main.cpp`, incl. `--list-workbench`) and **CTest
+  checks** (`tests/`).
 - **Qt 6 Widgets shell** (`src/gui/`) built only when Qt 6 is found locally
   and `OSP_BUILD_GUI=ON`.
 
@@ -96,9 +108,18 @@ Built and tested on **Windows** (Windows 11, MSVC 14.44.35207 x64, CMake
 - `osp_cli` demo runs: default ranking, `--objective energy`,
   `--prefer-safer-reagents`, `--list-targets`, unknown-objective error path.
 
-Qt 6 and RDKit are **not installed on Windows**, so the GUI shell and RDKit
-adapter were not compiled there; they are written, configure-guarded and
-documented, and their build instructions above are untested on this host.
+Qt 6 and RDKit are **not installed on Windows**, so the GUI shell and the
+real-RDKit code path were not compiled there; they are written,
+configure-guarded and documented, and their build instructions above are
+untested on this host. Verified fallback instead: configuring with
+`-DOSP_WITH_RDKIT=ON` on Windows emits the documented
+"RDKit was not found - core-only build" warning, builds clean, and the
+adapter reports `not-compiled` with all 43 checks still passing
+(`rdkit_adapter_reports_build_state_explicitly`). The molecule-workbench
+CLI verb was exercised on Windows:
+`build\src\cli\osp_cli.exe --list-workbench` prints the four
+`wb-*` synthetic entries with stereo status and source labels plus the
+synthetic provenance line.
 
 ## Licensing
 

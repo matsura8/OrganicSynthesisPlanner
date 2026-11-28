@@ -14,6 +14,7 @@ add_executable(osp_tests
   test_baselines.cpp
   test_scheduler.cpp
   test_worker.cpp
+  test_inference.cpp
 )
 target_link_libraries(osp_tests PRIVATE osp_core)
 if(MSVC)

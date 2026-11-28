@@ -18,6 +18,7 @@ add_library(osp_core
   evidence.cpp
   scheduler.cpp
   worker.cpp
+  inference.cpp
 )
 target_include_directories(osp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_features(osp_core PUBLIC cxx_std_20)

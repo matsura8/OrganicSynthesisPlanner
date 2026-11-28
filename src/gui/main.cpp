@@ -7,6 +7,9 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPushButton>
 #include <QTableWidget>
 #include <QCheckBox>
 #include <QVBoxLayout>
@@ -15,6 +18,8 @@
 
 #include "core/osp/fixtures.hpp"
 #include "core/osp/ranking.hpp"
+#include "core/osp/workbench.hpp"
+#include "core/rdkit_adapter.hpp"
 
 namespace {
 
@@ -97,6 +102,97 @@ int main(int argc, char** argv) {
     QObject::connect(objective, &QComboBox::currentTextChanged, refresh);
     QObject::connect(safer, &QCheckBox::toggled, refresh);
     refresh();
+
+    // --- Molecule workbench (OSP-BUILD-02) -------------------------------
+    // Offline editing session over curated synthetic fixtures. Structure
+    // strings decode only through the injected RDKit adapter; without it
+    // (core-only build) every attempt reports CodecUnavailable and the
+    // gap is shown explicitly - never silently ignored.
+    layout->addWidget(new QLabel(QStringLiteral(
+        "Molecule workbench (synthetic fixtures only)")));
+
+    osp::Workbench wb(osp::make_rdkit_codec());
+    for (const auto& e : osp::make_synthetic_workbench_entries())
+        wb.add_curated(e.molecule, std::string(e.source));
+
+    auto* wbList = new QListWidget();
+    layout->addWidget(wbList);
+
+    auto* wbControls = new QHBoxLayout();
+    auto* structEdit = new QLineEdit();
+    structEdit->setPlaceholderText(QStringLiteral("structure string"));
+    auto* formatBox = new QComboBox();
+    for (auto name : {"smiles", "mol", "sdf"})
+        formatBox->addItem(QString::fromLatin1(name));
+    auto* addBtn = new QPushButton(QStringLiteral("Add from structure"));
+    wbControls->addWidget(structEdit);
+    wbControls->addWidget(formatBox);
+    wbControls->addWidget(addBtn);
+    layout->addLayout(wbControls);
+
+    auto* wbStatus = new QLabel();
+    layout->addWidget(wbStatus);
+
+    // Single source for the codec label; re-evaluated on every refresh so
+    // no dangling reference to a temporary string_view is ever held.
+    auto codec_note = [] {
+        return QStringLiteral("codec: %1")
+            .arg(QString::fromUtf8(osp::rdkit_adapter_provenance().data(),
+                                   static_cast<int>(
+                                       osp::rdkit_adapter_provenance().size())));
+    };
+
+    auto wbRefresh = [&] {
+        wbList->clear();
+        for (const auto& e : wb.entries()) {
+            wbList->addItem(QStringLiteral("%1  [%2]  stereo=%3  src=%4")
+                                .arg(e.molecule.id.c_str(),
+                                     e.molecule.name.c_str(),
+                                     osp::to_string(e.molecule.stereo).c_str(),
+                                     e.source.c_str()));
+        }
+        const auto issues = wb.validate();
+        QString status = codec_note();
+        if (issues.empty()) {
+            status += QStringLiteral("  |  validation: ok (%1 entries)")
+                          .arg(wb.size());
+        } else {
+            status += QStringLiteral("  |  validation issues:");
+            for (const auto& issue : issues)
+                status += QStringLiteral(" [%1: %2]")
+                              .arg(issue.molecule_id.c_str(),
+                                   issue.message.c_str());
+        }
+        wbStatus->setText(status);
+    };
+
+    QObject::connect(addBtn, &QPushButton::clicked, [&] {
+        const std::string text = structEdit->text().toStdString();
+        if (text.empty()) {
+            wbStatus->setText(codec_note() + QStringLiteral(
+                "  |  add: empty structure string (nothing added)"));
+            return;
+        }
+        const osp::StructureFormat format =
+            formatBox->currentText() == QStringLiteral("mol")
+                ? osp::StructureFormat::Mol
+                : (formatBox->currentText() == QStringLiteral("sdf")
+                       ? osp::StructureFormat::Sdf
+                       : osp::StructureFormat::Smiles);
+        const osp::DecodeStatus st = wb.add_from_structure(
+            text, format, "gui:manual-entry");
+        if (st == osp::DecodeStatus::Ok) {
+            structEdit->clear();
+            wbRefresh();
+        } else {
+            wbStatus->setText(codec_note() + QStringLiteral(
+                "  |  add failed: %1").arg(
+                QString::fromUtf8(osp::to_string(st).data(),
+                                  static_cast<int>(
+                                      osp::to_string(st).size()))));
+        }
+    });
+    wbRefresh();
 
     window.resize(900, 480);
     window.show();

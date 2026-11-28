@@ -6,9 +6,14 @@ add_executable(osp_tests
   test_cas.cpp
   test_workbench.cpp
   test_sources.cpp
+  test_assessments.cpp
+  test_thermal.cpp
+  test_engine_adapters.cpp
   test_search.cpp
   test_retrieval.cpp
   test_baselines.cpp
+  test_scheduler.cpp
+  test_worker.cpp
 )
 target_link_libraries(osp_tests PRIVATE osp_core)
 if(MSVC)

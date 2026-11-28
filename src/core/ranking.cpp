@@ -89,9 +89,10 @@ RankingResult rank_routes(const Dataset& ds, std::string_view target,
     for (const auto& route : ds.routes) {
         if (route.target_molecule_id != target) continue;
         RouteFacts facts = compute_route_facts(ds, route);
-        if (req.prefer_safer_reagents && facts.any_caution_hazard) {
+        if (req.prefer_safer_reagents &&
+            (facts.any_caution_hazard || facts.unknown_hazard_reagents > 0)) {
             ++filtered;
-            continue;  // data-driven filter: curated caution reagent present
+            continue;
         }
         RankedRoute rr;
         rr.route_id = route.id;

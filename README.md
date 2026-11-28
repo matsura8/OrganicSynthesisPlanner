@@ -26,11 +26,9 @@ configure-optional Qt 6 shell.
   are always computed and shown; the selection only picks the primary sort
   key. Unknown primary values sort last. Ties break deterministically on the
   remaining objectives, then route id, and `ties_present` is reported.
-- **Safer-reagents toggle** as a *data-driven filter*: routes containing a
-  reagent curated `ScreenedCaution` are excluded and the exclusion count is
-  reported. Reagents with `Unknown` hazard are **not** excluded - absence of
-  a hazard record is not evidence of safety - and stay visible with their
-  status.
+- **Safer-reagents toggle** excludes routes with caution or unknown hazards
+  and reports the exclusion count. With the filter off, unknown hazard
+  records remain visible for review.
 - **Empty cases handled explicitly:** no routes for a target vs. every route
   filtered out (`NoRouteReason`).
 - **CLI demo** (`src/cli/main.cpp`) and **CTest checks** (`tests/`).
@@ -93,8 +91,7 @@ Built and tested on **Windows** (Windows 11, MSVC 14.44.35207 x64, CMake
   id / bad atom index validation, dataset referential integrity, cost and
   energy objectives with unknowns sorted last and kept explicit, step-count
   scoping to the right target, tie detection with deterministic route-id
-  break, data-driven safer-reagents filter (caution removed, unknown hazard
-  kept visible), explicit filtered-out empty result, objective parsing, and
+  break, data-driven safer-reagents filter (caution and unknown hazards excluded when enabled), explicit filtered-out empty result, objective parsing, and
   fixture provenance declaring synthetic data.
 - `osp_cli` demo runs: default ranking, `--objective energy`,
   `--prefer-safer-reagents`, `--list-targets`, unknown-objective error path.

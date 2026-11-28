@@ -79,14 +79,23 @@ TEST_CASE(ties_are_detected_and_broken_by_route_id) {
 
 TEST_CASE(safer_reagents_filter_is_data_driven_and_reports_no_eligible) {
     const Dataset ds = make_synthetic_dataset();
-    // Filter ON removes route-b (caution solvent) only; unknown hazard stays.
-    const auto res = rank_routes(ds, "mol-target", req(Objective::ReagentCost, true));
-    CHECK_EQ(res.filtered_out_count, 1);
-    for (const auto& r : res.ranked) CHECK(r.route_id != "route-b");
-    bool unknown_hazard_visible = false;
-    for (const auto& r : res.ranked)
-        if (r.facts.unknown_hazard_reagents > 0) unknown_hazard_visible = true;
-    CHECK(unknown_hazard_visible);  // unknown hazard is not silently filtered
+    const auto unfiltered = rank_routes(ds, "mol-target", req(Objective::ReagentCost));
+    const auto filtered = rank_routes(ds, "mol-target", req(Objective::ReagentCost, true));
+    bool has_unknown = false;
+    int expected_exclusions = 0;
+    for (const auto& route : unfiltered.ranked) {
+        const auto& facts = route.facts;
+        if (facts.unknown_hazard_reagents > 0) has_unknown = true;
+        if (facts.any_caution_hazard || facts.unknown_hazard_reagents > 0)
+            ++expected_exclusions;
+    }
+    CHECK(has_unknown);
+    CHECK_EQ(filtered.filtered_out_count, expected_exclusions);
+    CHECK_EQ(filtered.ranked.size() + expected_exclusions, unfiltered.ranked.size());
+    for (const auto& route : filtered.ranked) {
+        CHECK(!route.facts.any_caution_hazard);
+        CHECK_EQ(route.facts.unknown_hazard_reagents, 0);
+    }
 
     // A target whose only route uses a caution reagent -> explicit empty case.
     Dataset ds2 = make_synthetic_dataset();

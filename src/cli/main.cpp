@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
     std::cout << "target:     " << target << "\n";
     std::cout << "objective:  " << objective << "\n";
     std::cout << "safer-reagents filter: "
-              << (prefer_safer ? "ON (unknown hazard stays visible)" : "OFF")
+              << (prefer_safer ? "ON (caution and unknown hazards excluded)" : "OFF")
               << "\n\n";
 
     if (res.ranked.empty()) {

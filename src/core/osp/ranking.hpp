@@ -33,11 +33,8 @@ enum class Objective : std::uint8_t {
 // Parses an objective name; returns nullopt for unknown input.
 [[nodiscard]] std::optional<Objective> parse_objective(std::string_view name) noexcept;
 
-// Ranking request. `prefer_safer_reagents` is a data-driven filter: when set,
-// routes containing any reagent whose hazard status is ScreenedCaution are
-// excluded. Reagents with Unknown hazard are NOT excluded by the filter -
-// they stay visible with their unknown status reported, because absence of a
-// hazard record is not evidence of safety.
+// When the filter is on, routes with caution or unknown hazards are excluded.
+// Turn it off to inspect candidates with incomplete hazard records.
 struct RankingRequest {
     Objective primary{Objective::ReagentCost};
     bool prefer_safer_reagents{false};

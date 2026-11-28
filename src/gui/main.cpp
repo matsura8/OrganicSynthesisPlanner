@@ -46,7 +46,7 @@ int main(int argc, char** argv) {
     for (auto name : {"reagent-cost", "energy", "step-count", "safer-reagents"})
         objective->addItem(QString::fromLatin1(name));
     auto* safer = new QCheckBox(
-        QStringLiteral("Prefer safer reagents (unknown hazard stays visible)"));
+        QStringLiteral("Prefer safer reagents (exclude unknown hazards)"));
     controls->addWidget(new QLabel(QStringLiteral("Objective:")));
     controls->addWidget(objective);
     controls->addStretch();

@@ -1,11 +1,13 @@
-// Organic Synthesis Planner - Qt 6 molecule workbench (OSP-APP-01).
+// Organic Synthesis Planner - Qt 6 molecule workbench (OSP-APP-02).
 // SPDX-License-Identifier: Apache-2.0
 //
 // Configure-optional: built only when OSP_BUILD_GUI=ON and a local Qt 6 is
 // found. Shows synthetic fixture routes plus the full molecule workbench:
 // structure editor (SMILES/MOL/SDF), validated round trips, schematic drawing
-// canvas and manual atom/bond editing. All values are synthetic fixtures or
-// codec results over user-supplied structures; offline and CPU-only.
+// canvas, manual atom/bond editing and cache-first CAS lookup with explicit
+// cached/source choice and provenance. All values are synthetic fixtures,
+// cache records or codec results over user-supplied structures; offline and
+// CPU-only (transports disabled, no network).
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -27,9 +29,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "core/osp/cas_cache.hpp"
+#include "core/osp/cas_fixtures.hpp"
+#include "core/osp/cas_resolver.hpp"
 #include "core/osp/fixtures.hpp"
 #include "core/osp/ranking.hpp"
 #include "core/osp/workbench.hpp"
@@ -256,12 +263,15 @@ int main(int argc, char** argv) {
     QObject::connect(safer, &QCheckBox::toggled, refresh_ranking);
     refresh_ranking();
 
-    // --- Molecule workbench (OSP-APP-01) -------------------------------
+    // --- Molecule workbench (OSP-APP-02) -------------------------------
     // Offline editing session: curated starters plus codec-decoded entries.
     // Every GUI action below drives the same Workbench methods the CLI verbs
     // and CTest checks use, so all editing paths are exercised without a
     // display. Codecs: RDKit when compiled, else the dependency-free fixture
     // allowlist for educational examples; the RDKit gap stays explicit.
+    // CAS annotations attach via the cache-first resolver (fixtures + local
+    // cache, transports disabled offline); cached/source choice and
+    // provenance stay visible per entry.
     layout->addWidget(new QLabel(QStringLiteral(
         "Molecule workbench (synthetic fixtures + codec results only)")));
 
@@ -276,11 +286,35 @@ int main(int argc, char** argv) {
     for (const auto& e : osp::make_synthetic_workbench_entries())
         wb.add_curated(e.molecule, std::string(e.source));
 
+    // Offline CAS resolver state (fixtures + persistent cache when present;
+    // transports disabled, no network). Shared by the CAS panel below.
+    const osp::LookupTable cas_fixtures =
+        osp::make_synthetic_cas_lookup_table();
+    const std::string cas_cache_path = osp::cas_cache_default_path();
+    std::vector<osp::CasCacheIssue> cas_cache_issues;
+    const osp::CasCache cas_cache =
+        osp::CasCache::load_file(cas_cache_path, cas_cache_issues);
+    const osp::CasResolver cas_resolver(cas_fixtures, cas_cache);
+
     auto* codecLabel = new QLabel();
     codecLabel->setWordWrap(true);
-    codecLabel->setText(QStringLiteral("rdkit: %1\nactive: %2")
+    QString cache_note =
+        QStringLiteral("cas cache: %1 (%2 records)")
+            .arg(QString::fromStdString(cas_cache_path),
+                 QString::number(cas_cache.size()));
+    if (!cas_cache_issues.empty()) {
+        int corrupt = 0;
+        for (const auto& i : cas_cache_issues)
+            if (i.field != "file") ++corrupt;
+        if (corrupt > 0)
+            cache_note += QStringLiteral(" (%1 corrupt lines skipped)")
+                              .arg(corrupt);
+    }
+    cache_note += QStringLiteral("\ntransports: offline (no network)");
+    codecLabel->setText(QStringLiteral("rdkit: %1\nactive: %2\n%3")
                             .arg(rdkit_note,
-                                 QString::fromStdString(wb.codec_provenance())));
+                                 QString::fromStdString(wb.codec_provenance()),
+                                 cache_note));
     layout->addWidget(codecLabel);
 
     auto* splitter = new QSplitter(Qt::Horizontal);
@@ -467,6 +501,38 @@ int main(int argc, char** argv) {
     rightLayout->addWidget(drawBox);
     splitter->addWidget(right);
 
+    // CAS lookup panel (OSP-APP-02): cache-first offline resolution with
+    // explicit selection. Transports disabled (no network); cached/source
+    // choice and provenance attach to the selected entry and stay visible.
+    auto* casBox = new QGroupBox(QStringLiteral(
+        "CAS lookup (offline: fixtures + local cache, explicit selection)"));
+    auto* casLayout = new QVBoxLayout(casBox);
+    auto* casQueryRow = new QHBoxLayout();
+    auto* casQueryEdit = new QLineEdit();
+    casQueryEdit->setPlaceholderText(
+        QStringLiteral("CAS number or substance name"));
+    auto* casLookupBtn = new QPushButton(QStringLiteral("Resolve"));
+    casQueryRow->addWidget(casQueryEdit);
+    casQueryRow->addWidget(casLookupBtn);
+    casLayout->addLayout(casQueryRow);
+    auto* casResultList = new QListWidget();
+    casResultList->setMaximumHeight(90);
+    casLayout->addWidget(casResultList);
+    auto* casAttachRow = new QHBoxLayout();
+    auto* casAttachBtn = new QPushButton(QStringLiteral("Attach selected"));
+    auto* casClearBtn = new QPushButton(QStringLiteral("Clear CAS"));
+    casAttachRow->addWidget(casAttachBtn);
+    casAttachRow->addWidget(casClearBtn);
+    casAttachRow->addStretch();
+    casLayout->addLayout(casAttachRow);
+    auto* casStatus = new QLabel();
+    casStatus->setWordWrap(true);
+    casStatus->setText(QStringLiteral(
+        "resolve a query, then attach an explicit candidate to the selected "
+        "entry (ambiguous matches are never auto-picked)"));
+    casLayout->addWidget(casStatus);
+    layout->addWidget(casBox);
+
     auto* wbStatus = new QLabel();
     wbStatus->setWordWrap(true);
     layout->addWidget(wbStatus);
@@ -505,7 +571,8 @@ int main(int argc, char** argv) {
             detailLabel->setText(
                 QStringLiteral("id=%1 name=%2\nstereo=%3 atoms=%4 bonds=%5 "
                                "centres=%6\nmixture: known=%7 is_mix=%8 "
-                               "fragments=%9\nsource=%10 format=%11\ncodec=%12")
+                               "fragments=%9\nsource=%10 format=%11\ncodec=%12\n"
+                               "cas=%13")
                     .arg(m.id.c_str(), m.name.c_str(),
                          qstr(osp::to_string(m.stereo)),
                          QString::number(m.atoms.size()),
@@ -522,7 +589,9 @@ int main(int argc, char** argv) {
                              : QStringLiteral("(curated/manual)"),
                          m.codec_provenance.empty()
                              ? QStringLiteral("(none)")
-                             : QString::fromStdString(m.codec_provenance)));
+                             : QString::fromStdString(m.codec_provenance),
+                         QString::fromStdString(wb.cas_summary(
+                             static_cast<std::size_t>(sel)))));
             canvas->set_molecule(m);
         } else {
             detailLabel->setText(QStringLiteral("(no entry selected)"));
@@ -844,6 +913,95 @@ int main(int argc, char** argv) {
             static_cast<std::size_t>(fragSpin->value()));
         drawStatus->setText(ok ? QStringLiteral("mixture: ok")
                                : QStringLiteral("mixture failed"));
+        wbRefresh();
+    });
+    // Last resolution kept for explicit attach (never auto-picked).
+    auto cas_last = std::make_shared<osp::CasResolution>();
+    QObject::connect(casLookupBtn, &QPushButton::clicked, [&] {
+        const std::string q = casQueryEdit->text().toStdString();
+        if (q.empty() ||
+            q.find_first_not_of(" \t\r\n") == std::string::npos) {
+            casStatus->setText(
+                QStringLiteral("resolve: empty query (nothing resolved)"));
+            return;
+        }
+        *cas_last = cas_resolver.resolve(q);
+        casResultList->clear();
+        int rank = 0;
+        for (const auto& hit : cas_last->merged.candidates) {
+            const auto& rec = hit.record;
+            casResultList->addItem(
+                QStringLiteral("#%1 %2 %3 [%4, %5] %6")
+                    .arg(rank++)
+                    .arg(QString::fromStdString(rec.preferred_name),
+                         QString::fromStdString(rec.cas.dotted()),
+                         qstr(osp::to_string(rec.confidence)),
+                         qstr(osp::to_string(hit.kind)),
+                         QString::fromStdString(
+                             osp::substance_summary(rec))));
+        }
+        QString note = QStringLiteral("chosen=%1%2 candidates=%3 ambiguous=%4")
+                           .arg(qstr(osp::to_string(cas_last->chosen_source)),
+                                cas_last->from_cache
+                                    ? QStringLiteral(" (cached)")
+                                    : QStringLiteral(" (not cached)"),
+                                QString::number(
+                                    cas_last->merged.candidates.size()),
+                                cas_last->merged.ambiguous
+                                    ? QStringLiteral("yes")
+                                    : QStringLiteral("no"));
+        note += QStringLiteral("\n%1").arg(
+            QString::fromStdString(cas_last->provenance));
+        casStatus->setText(note);
+        if (!cas_last->merged.candidates.empty())
+            casResultList->setCurrentRow(0);
+    });
+    QObject::connect(casAttachBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        if (sel < 0) {
+            casStatus->setText(
+                QStringLiteral("attach: no entry selected"));
+            return;
+        }
+        if (cas_last->merged.candidates.empty()) {
+            casStatus->setText(QStringLiteral(
+                "attach: no resolution yet (resolve a query first)"));
+            return;
+        }
+        const int row = casResultList->currentRow();
+        if (row < 0 || static_cast<std::size_t>(row) >=
+                           cas_last->merged.candidates.size()) {
+            casStatus->setText(QStringLiteral(
+                "attach: no candidate selected (explicit choice required)"));
+            return;
+        }
+        std::string prov;
+        const std::optional<osp::LookupRecord> rec =
+            cas_resolver.select(*cas_last, static_cast<std::size_t>(row),
+                                prov);
+        if (!rec) {
+            casStatus->setText(QString::fromStdString(prov));
+            return;
+        }
+        const bool ok = wb.attach_cas_record(
+            static_cast<std::size_t>(sel), *rec, cas_last->chosen_source,
+            cas_last->from_cache, cas_last->merged.ambiguous,
+            cas_last->merged.candidates.size(), prov, cas_last->query);
+        casStatus->setText(ok ? QStringLiteral("attach: ok (%1)")
+                                   .arg(QString::fromStdString(
+                                       wb.cas_source_label(
+                                           static_cast<std::size_t>(sel))))
+                             : QStringLiteral("attach failed"));
+        wbRefresh();
+    });
+    QObject::connect(casClearBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        if (sel < 0 || !wb.clear_cas_annotation(static_cast<std::size_t>(sel))) {
+            casStatus->setText(
+                QStringLiteral("clear: no entry selected"));
+            return;
+        }
+        casStatus->setText(QStringLiteral("clear: ok"));
         wbRefresh();
     });
 

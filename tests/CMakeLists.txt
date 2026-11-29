@@ -4,6 +4,8 @@ add_executable(osp_tests
   test_ranking.cpp
   test_fixtures.cpp
   test_cas.cpp
+  test_cas_cache.cpp
+  test_cas_transport.cpp
   test_workbench.cpp
   test_sources.cpp
   test_assessments.cpp

@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <sstream>
 #include <string>
+#include <unordered_set>
 
 namespace osp {
 namespace {
@@ -129,6 +131,106 @@ LookupResult LookupTable::lookup(std::string_view query) const {
         res.ambiguous = res.candidates.size() > 1;
     }
     return res;
+}
+
+std::string substance_summary(const LookupRecord& rec) {
+    std::ostringstream os;
+    if (!rec.mixture_known) {
+        os << "mixture unknown (fragment count not determined)";
+    } else if (rec.is_mixture) {
+        os << "mixture with " << rec.fragment_count << " fragments";
+        if (!rec.component_cas.empty()) {
+            os << " (components ";
+            for (std::size_t i = 0; i < rec.component_cas.size(); ++i) {
+                if (i > 0) os << ", ";
+                os << rec.component_cas[i];
+            }
+            os << "; not flattened)";
+        } else {
+            os << " (components unknown; not flattened)";
+        }
+    } else {
+        os << "single-component";
+    }
+    if (!rec.salt_known) {
+        os << ", salt unknown";
+    } else {
+        os << ", salt " << (rec.is_salt ? "yes" : "no");
+    }
+    os << ", stereo " << to_string(rec.stereo);
+    return os.str();
+}
+
+bool lookup_record_mixture_contract_ok(const LookupRecord& rec) noexcept {
+    if (!rec.mixture_known) {
+        if (rec.is_mixture) return false;
+        if (rec.fragment_count != 0) return false;
+    } else {
+        if (rec.fragment_count < 1) return false;
+        if (rec.is_mixture != (rec.fragment_count > 1)) return false;
+    }
+    if (!rec.is_mixture && !rec.component_cas.empty()) return false;
+    if (!rec.salt_known && rec.is_salt) return false;
+    return true;
+}
+
+std::vector<std::string> validate_lookup_record(const LookupRecord& rec) {
+    std::vector<std::string> issues;
+    if (rec.record_id.empty())
+        issues.push_back("record_id is empty (must name the record)");
+    if (rec.source_ref.empty())
+        issues.push_back("source_ref is empty (provenance is never implied)");
+    if (rec.provenance.empty())
+        issues.push_back("provenance is empty (must name the source + data status)");
+    if (!is_valid_cas_number(rec.cas.dotted()))
+        issues.push_back("cas '" + rec.cas.dotted() +
+                         "' fails checksum validation");
+    if (!lookup_record_mixture_contract_ok(rec))
+        issues.push_back(
+            "mixture/salt contract violated: mixture_known=" +
+            std::string(rec.mixture_known ? "yes" : "no") + " is_mixture=" +
+            std::string(rec.is_mixture ? "yes" : "no") + " fragments=" +
+            std::to_string(rec.fragment_count) + " components=" +
+            std::to_string(rec.component_cas.size()) + " salt_known=" +
+            std::string(rec.salt_known ? "yes" : "no") + " is_salt=" +
+            std::string(rec.is_salt ? "yes" : "no"));
+    for (const auto& comp : rec.component_cas) {
+        if (!is_valid_cas_number(comp))
+            issues.push_back("component_cas '" + comp +
+                             "' fails checksum validation");
+    }
+    return issues;
+}
+
+std::vector<LookupTableIssue> validate_lookup_table(const LookupTable& table) {
+    std::vector<LookupTableIssue> issues;
+    std::unordered_set<std::string> seen;
+    for (const auto& rec : table.records()) {
+        if (rec.record_id.empty()) {
+            issues.push_back({"", "record_id",
+                              "record id is empty (must be non-empty)"});
+        } else if (!seen.insert(rec.record_id).second) {
+            issues.push_back({rec.record_id, "record_id",
+                              "duplicate record id in lookup table"});
+        }
+        for (const auto& msg : validate_lookup_record(rec)) {
+            std::string field = "record";
+            if (msg.rfind("record_id", 0) == 0)
+                field = "record_id";
+            else if (msg.rfind("source_ref", 0) == 0)
+                field = "source_ref";
+            else if (msg.rfind("provenance", 0) == 0)
+                field = "provenance";
+            else if (msg.rfind("cas ", 0) == 0 || msg.rfind("cas '", 0) == 0)
+                field = "cas";
+            else if (msg.rfind("mixture", 0) == 0)
+                field = "mixture";
+            else if (msg.rfind("component_cas", 0) == 0)
+                field = "component_cas";
+            issues.push_back({rec.record_id, field, msg});
+        }
+    }
+    return issues;
 }
 
 }  // namespace osp

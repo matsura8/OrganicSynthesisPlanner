@@ -6,6 +6,8 @@ add_library(osp_core
   cas.cpp
   cas_lookup.cpp
   cas_fixtures.cpp
+  cas_cache.cpp
+  cas_resolver.cpp
   workbench.cpp
   sources.cpp
   rdkit_adapter.cpp

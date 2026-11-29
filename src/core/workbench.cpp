@@ -853,6 +853,69 @@ bool Workbench::set_entry_mixture(std::size_t index,
     return true;
 }
 
+bool Workbench::attach_cas_record(std::size_t index, LookupRecord record,
+                                     LookupSource chosen_source, bool from_cache,
+                                     bool ambiguous,
+                                     std::size_t candidate_count,
+                                     std::string resolution_provenance,
+                                     std::string query) {
+    if (index >= entries_.size()) return false;
+    CasAnnotation ann;
+    ann.record = std::move(record);
+    ann.chosen_source = chosen_source;
+    ann.from_cache = from_cache;
+    ann.ambiguous = ambiguous;
+    ann.candidate_count =
+        candidate_count == 0 ? 1 : candidate_count;
+    ann.resolution_provenance = std::move(resolution_provenance);
+    ann.query = std::move(query);
+    entries_[index].cas = std::move(ann);
+    return true;
+}
+
+bool Workbench::clear_cas_annotation(std::size_t index) {
+    if (index >= entries_.size()) return false;
+    entries_[index].cas.reset();
+    return true;
+}
+
+std::string Workbench::cas_source_label(std::size_t index) const {
+    if (index >= entries_.size()) return "(none)";
+    const auto& opt = entries_[index].cas;
+    if (!opt) return "(none)";
+    std::string out = std::string(to_string(opt->chosen_source));
+    if (opt->chosen_source == LookupSource::LocalCache || opt->from_cache) {
+        out += " (cached)";
+    } else if (opt->chosen_source == LookupSource::SyntheticFixture) {
+        out += " (fixture)";
+    } else if (opt->chosen_source == LookupSource::UserEntered) {
+        out += " (user)";
+    } else {
+        out += " (transport)";
+    }
+    return out;
+}
+
+std::string Workbench::cas_summary(std::size_t index) const {
+    if (index >= entries_.size()) return "no CAS annotation (bad index)";
+    const auto& opt = entries_[index].cas;
+    if (!opt) return "no CAS annotation";
+    const CasAnnotation& ann = *opt;
+    std::string out = "CAS " + ann.record.cas.dotted() + " '" +
+                      ann.record.preferred_name + "' via " +
+                      cas_source_label(index) + ", confidence=" +
+                      std::string(to_string(ann.record.confidence)) + ", " +
+                      substance_summary(ann.record);
+    if (ann.ambiguous) {
+        out += ", ambiguous (" + std::to_string(ann.candidate_count) +
+               " candidates, explicit choice)";
+    }
+    if (!ann.query.empty()) out += ", query='" + ann.query + "'";
+    if (!ann.record.source_ref.empty())
+        out += ", ref=" + ann.record.source_ref;
+    return out;
+}
+
 std::vector<ValidationIssue> Workbench::validate() const {
     std::vector<ValidationIssue> issues;
 
@@ -872,6 +935,59 @@ std::vector<ValidationIssue> Workbench::validate() const {
             !seen_entry_ids.insert(e.molecule.id).second)
             issues.push_back({e.molecule.id,
                               "duplicate molecule id in workbench session"});
+        if (!e.cas) continue;
+        const CasAnnotation& ann = *e.cas;
+        for (const auto& msg : validate_lookup_record(ann.record)) {
+            issues.push_back({e.molecule.id,
+                              "CAS annotation invalid: " + msg});
+        }
+        if (ann.resolution_provenance.empty()) {
+            issues.push_back({e.molecule.id,
+                              "CAS annotation has no resolution provenance "
+                              "(cached/source choice is never implied)"});
+        }
+        if (ann.ambiguous && ann.candidate_count < 2) {
+            issues.push_back(
+                {e.molecule.id,
+                 "CAS annotation marked ambiguous but candidate_count=" +
+                     std::to_string(ann.candidate_count) +
+                     " (ambiguous choices must record >1)"});
+        }
+        if (!ann.ambiguous && ann.candidate_count > 1) {
+            issues.push_back(
+                {e.molecule.id,
+                 "CAS annotation has candidate_count=" +
+                     std::to_string(ann.candidate_count) +
+                     " but ambiguous=false (counts must agree)"});
+        }
+        if (ann.record.is_mixture) {
+            issues.push_back(
+                {e.molecule.id,
+                 "CAS annotation is a mixture with " +
+                     std::to_string(ann.record.fragment_count) +
+                     " fragments (not flattened; " +
+                     substance_summary(ann.record) + ")"});
+        } else if (!ann.record.mixture_known) {
+            issues.push_back({e.molecule.id,
+                              "CAS annotation mixture state is unknown "
+                              "(fragment count not determined)"});
+        }
+        if (ann.record.is_salt) {
+            issues.push_back({e.molecule.id,
+                              "CAS annotation is a salt (kept explicit)"});
+        }
+        if (ann.record.stereo == StereoStatus::Unknown) {
+            issues.push_back({e.molecule.id,
+                              "CAS annotation stereo is unknown (kept "
+                              "explicit, never coerced)"});
+        }
+        if (ann.ambiguous) {
+            issues.push_back(
+                {e.molecule.id,
+                 "CAS resolution was ambiguous (" +
+                     std::to_string(ann.candidate_count) +
+                     " candidates, explicit choice recorded)"});
+        }
     }
     return issues;
 }

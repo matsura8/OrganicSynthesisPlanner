@@ -1,5 +1,5 @@
 // Organic Synthesis Planner - CAS Registry Number validation and source-aware
-// lookup contract (milestone 2 increment).
+// lookup contract (OSP-APP-02).
 // SPDX-License-Identifier: Apache-2.0
 //
 // Pure C++20, dependency-free and offline. This file provides:
@@ -8,21 +8,30 @@
 //     optional leading 'CAS'/'CASRN'/'CAS No.' labels);
 //   * source-aware lookup data types: every record carries an explicit
 //     source label, source reference and provenance string, and match
-//     confidence is a first-class value - never silently defaulted.
+//     confidence is a first-class value - never silently defaulted;
+//   * explicit substance details: mixture / salt / stereo state travels
+//     with every record, mixtures are never flattened, unknown stays
+//     unknown (see validate_lookup_record).
 //
-// All lookup data in this milestone comes from explicitly labeled SYNTHETIC
-// fixtures (see cas_fixtures.cpp). Nothing here queries CAS Common Chemistry,
-// PubChem or DSSTox; live adapters land in a later milestone. The CAS
-// *numbers* used in the fixtures are real, well-known registry numbers so
-// the checksum code is exercised against genuine check digits; the substance
-// labels attached to them are synthetic educational examples.
+// Fixture data in this milestone comes from explicitly labeled SYNTHETIC
+// records (see cas_fixtures.cpp). DSSTox / PubChem / CAS Common Chemistry
+// transports live in sources.hpp behind injected HttpGet doubles and stay
+// offline by default; the persistent offline cache lives in cas_cache.hpp
+// and the cache-first resolver in cas_resolver.hpp. The CAS *numbers* used
+// in the fixtures are real, well-known registry numbers (plus a few
+// checksum-valid synthetic keys) so the checksum code is exercised against
+// genuine check digits; the substance labels attached to them are synthetic
+// educational examples.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "core/osp/molecule.hpp"
 
 namespace osp {
 
@@ -140,15 +149,17 @@ struct CasParseResult {
 // Source-aware lookup data types
 // ---------------------------------------------------------------------------
 
-// Where a lookup record came from. Only SyntheticFixture is populated in
-// this milestone; the real sources are enumerated now so the type contract
-// does not change when adapters land.
+// Where a lookup record came from. Fixtures and the persistent local cache
+// are populated offline; DSSTox / PubChem transports are optional behind
+// injected HttpGet doubles (see sources.hpp) and CAS Common Chemistry stays
+// opt-in pending API terms + credentials, never called without explicit
+// opt-in.
 enum class LookupSource : std::uint8_t {
-    SyntheticFixture,     // explicitly labeled fixture data (this milestone)
-    CasCommonChemistry,   // future adapter (optional, API-terms-gated)
-    PubChem,              // future adapter
-    Dsstox,               // future adapter
-    LocalCache,           // future offline cache written by an adapter
+    SyntheticFixture,     // explicitly labeled fixture data (offline)
+    CasCommonChemistry,   // opt-in adapter (terms + API key required)
+    PubChem,              // optional transport (offline by default)
+    Dsstox,               // optional transport (offline by default)
+    LocalCache,           // persistent offline cache (see cas_cache.hpp)
     UserEntered,          // curated by the user in this session
 };
 
@@ -202,9 +213,12 @@ enum class LookupMatchKind : std::uint8_t {
 }
 
 // One substance record in the offline lookup table. Every field is either
-// populated from an explicitly labeled source or left unknown.
+// populated from an explicitly labeled source or left unknown. Mixtures and
+// salts are never flattened: a mixture keeps its fragment count and (when
+// known) component CAS list, a salt keeps its salt flag, and unknown stereo
+// stays Unknown (see validate_lookup_record).
 struct LookupRecord {
-    std::string record_id;              // local fixture id, e.g. "syn-cas-001"
+    std::string record_id;              // local id, e.g. "syn-cas-001"
     CasNumber cas;                      // validated registry number
     std::string preferred_name;         // synthetic educational label
     std::vector<std::string> synonyms;  // synthetic labels
@@ -213,8 +227,75 @@ struct LookupRecord {
     MatchConfidence confidence{MatchConfidence::Unknown};
     LookupSource source{LookupSource::SyntheticFixture};
     std::string source_ref;             // e.g. "fixture:synthetic-cas-v1#syn-cas-001"
-    std::string provenance;             // always states: synthetic data
+    std::string provenance;             // always names the source + data status
+
+    // Mixture / multi-component state. Mirrors the molecule contract:
+    // mixture_known == false means the fragment count could not be
+    // determined (fragment_count is 0 and is_mixture is false in that
+    // case). Otherwise fragment_count >= 1 and
+    // is_mixture == (fragment_count > 1). component_cas holds dotted CAS
+    // numbers of known components (empty when not a mixture, or when the
+    // components are unknown, e.g. salt ions without separate CAS).
+    bool mixture_known{true};
+    bool is_mixture{false};
+    std::size_t fragment_count{1};
+    std::vector<std::string> component_cas;
+
+    // Salt state. salt_known == false means the record cannot say whether
+    // the substance is a salt (is_salt is false in that case).
+    bool salt_known{true};
+    bool is_salt{false};
+
+    // Stereo summary for the substance as recorded by the source. Unknown
+    // is a first-class value: it is never coerced to Absent.
+    StereoStatus stereo{StereoStatus::Unknown};
+
+    // Human-readable substance-kind note, e.g. "single-component",
+    // "salt: cation/anion fragments, no separate CAS",
+    // "mixture: 2 components (not flattened)" or "substance kind unknown".
+    // May be empty on records built before OSP-APP-02; new records should
+    // always set it via substance_summary().
+    std::string substance_note;
 };
+
+// Short human-readable substance summary, e.g.
+// "single-component, salt no, stereo absent" or
+// "mixture with 2 fragments (components 64-17-5, 67-56-1; not flattened), salt no, stereo unknown".
+[[nodiscard]] std::string substance_summary(const LookupRecord& rec);
+
+// Mixture/salt contract check (no string allocation):
+//  * mixture_known == false  ==>  !is_mixture && fragment_count == 0;
+//  * mixture_known == true   ==>  fragment_count >= 1 and
+//    is_mixture == (fragment_count > 1);
+//  * component_cas must be empty unless is_mixture (mixtures may still
+//    have an empty list when components are unknown);
+//  * salt_known == false  ==>  !is_salt.
+[[nodiscard]] bool lookup_record_mixture_contract_ok(const LookupRecord& rec) noexcept;
+
+// Full structural validation for one record. Returns one message per
+// problem (empty == valid). Rules:
+//  * record_id, source_ref and provenance must be non-empty;
+//  * cas.dotted() must itself parse (CasNumber is always valid by
+//    construction, but cache/transport records are re-checked);
+//  * mixture/salt contract must hold (see above);
+//  * every component_cas entry must be a valid CAS number;
+//  * stereo is always allowed (Unknown is valid, never an error).
+[[nodiscard]] std::vector<std::string> validate_lookup_record(const LookupRecord& rec);
+
+// Forward declaration: the full table is defined below.
+class LookupTable;
+
+// One structural problem in a lookup table.
+struct LookupTableIssue {
+    std::string record_id;
+    std::string field;
+    std::string message;
+};
+
+// Validates every record plus table-level rules (record ids non-empty and
+// unique). Ambiguity (shared synonyms, prefix overlaps) is expected lookup
+// behaviour, never a validation issue. Empty result == valid.
+[[nodiscard]] std::vector<LookupTableIssue> validate_lookup_table(const LookupTable& table);
 
 // One result row: the record plus how it matched the query.
 struct LookupHit {
@@ -237,6 +318,8 @@ struct LookupResult {
 
 // The offline lookup table: an ordered collection of source-labeled records.
 // Lookup is pure and deterministic (fixed tier order, fixed tie-breaks).
+// Mixture/salt/stereo details travel with each candidate and are never
+// flattened: callers display substance_summary() alongside the CAS number.
 class LookupTable {
 public:
     LookupTable() = default;

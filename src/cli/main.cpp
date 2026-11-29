@@ -6,16 +6,20 @@
 // no model. All numbers and substance labels are illustrative.
 // Uses only <iostream>/<string> so the project builds under strict C++20
 // on MSVC, clang and gcc without format-library availability differences.
+#include <cstddef>
 #include <fstream>
 #include <iostream>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "core/osp/cas.hpp"
+#include "core/osp/cas_cache.hpp"
 #include "core/osp/cas_fixtures.hpp"
+#include "core/osp/cas_resolver.hpp"
 #include "core/osp/fixtures.hpp"
 #include "core/osp/evidence.hpp"
 #include "core/osp/ranking.hpp"
@@ -40,7 +44,18 @@ void print_usage() {
         "               [--list-workbench] [--search-routes] [--retrieve <query>]\n"
         "               [--compute-demo] [--recipe-ladder [--holdout <dim>]]\n"
         "       osp_cli --cas-lookup <query>   (CAS number or substance name;\n"
-        "               offline lookup over explicitly synthetic fixtures)\n"
+        "               cache-first offline resolution over fixtures + local\n"
+        "               cache; shows cached/source choice, provenance,\n"
+        "               ambiguity and mixture/salt/stereo explicitly)\n"
+        "       osp_cli --cas-resolve <query> --select <N> [--cache <path>]\n"
+        "               (explicitly selects candidate N, never auto-picks\n"
+        "               when ambiguous; --cache loads a persistent TSV cache)\n"
+        "       osp_cli --cas-cache-path       (prints $OSP_CAS_CACHE_PATH or\n"
+        "               the default osp-cas-cache.tsv path)\n"
+        "       osp_cli --cas-cache-init <path>  (writes the synthetic fixture\n"
+        "               table into a persistent cache file for offline demos)\n"
+        "       osp_cli --cas-cache-stats <path> (loads a cache file and prints\n"
+        "               record/mixture/salt/unknown-stereo counts + issues)\n"
         "       osp_cli --search-routes        (bounded search over the curated\n"
         "               demo template corpus + inventory, with evidence and\n"
         "               uncertainty; --objective and --prefer-safer-reagents apply)\n"
@@ -223,50 +238,182 @@ int run_retrieve(const std::string& query) {
     return 0;
 }
 
-// Offline CAS lookup demo. Prints every candidate with its source label and
-// confidence; ambiguity is reported explicitly, never resolved silently.
+// Offline CAS lookup demo (OSP-APP-02): cache-first resolution over the
+// synthetic fixtures plus the persistent local cache when present. Prints
+// every candidate with cached/source choice, provenance, confidence and
+// mixture/salt/stereo; ambiguity is reported explicitly, never resolved
+// silently. Transports stay offline (no HttpGet injected).
+void print_cas_candidate(int rank, const osp::LookupHit& hit) {
+    const auto& rec = hit.record;
+    std::cout << "#" << rank << " " << rec.preferred_name << "  "
+              << rec.cas.dotted() << "  match="
+              << osp::to_string(hit.kind)
+              << "  confidence=" << osp::to_string(rec.confidence)
+              << "  source=" << osp::to_string(rec.source) << "\n";
+    std::cout << "     substance: " << osp::substance_summary(rec) << "\n";
+    if (rec.is_mixture && !rec.component_cas.empty()) {
+        std::cout << "     components:";
+        for (const auto& c : rec.component_cas) std::cout << " " << c;
+        std::cout << " (not flattened)\n";
+    }
+    if (!rec.substance_note.empty() &&
+        rec.substance_note != osp::substance_summary(rec))
+        std::cout << "     note: " << rec.substance_note << "\n";
+    std::cout << "     ref: " << rec.source_ref << "\n";
+    std::cout << "     provenance: " << rec.provenance << "\n";
+    if (!rec.synonyms.empty()) {
+        std::cout << "     synonyms:";
+        for (const auto& s : rec.synonyms) std::cout << " '" << s << "'";
+        std::cout << " (synthetic labels)\n";
+    }
+    if (!rec.smiles_hint.empty())
+        std::cout << "     smiles hint: " << rec.smiles_hint
+                  << " (human label only; core does not parse)\n";
+}
+
+osp::CasCache load_cli_cache(const std::string& path, bool quiet) {
+    std::vector<osp::CasCacheIssue> issues;
+    osp::CasCache cache = osp::CasCache::load_file(path, issues);
+    if (!quiet) {
+        for (const auto& i : issues)
+            std::cerr << "[cache:" << path << ":" << i.line << "] "
+                      << i.field << ": " << i.message << "\n";
+    }
+    return cache;
+}
+
 int run_cas_lookup(std::string_view query) {
     const osp::LookupTable table = osp::make_synthetic_cas_lookup_table();
-    const osp::LookupResult res = table.lookup(query);
+    const std::string cache_path = osp::cas_cache_default_path();
+    std::vector<osp::CasCacheIssue> cache_issues;
+    const osp::CasCache cache =
+        osp::CasCache::load_file(cache_path, cache_issues);
+    // Missing cache file is the normal offline case: stay quiet unless the
+    // file exists but is corrupt.
+    for (const auto& i : cache_issues) {
+        if (i.field != "file")
+            std::cerr << "[cache:" << cache_path << ":" << i.line << "] "
+                      << i.field << ": " << i.message << "\n";
+    }
+    const osp::CasResolver resolver(table, cache);
+    const osp::CasResolution res = resolver.resolve(query);
 
-    std::cout << "=== CAS lookup (offline, synthetic fixtures only) ===\n";
+    std::cout << "=== CAS lookup (offline, fixtures + local cache) ===\n";
     std::cout << "query:      " << res.query << "\n";
-    std::cout << "provenance: " << osp::synthetic_cas_provenance() << "\n";
+    std::cout << "cache path: " << cache_path << " (" << cache.size()
+              << " records)\n";
+    std::cout << "resolver:   " << res.provenance << "\n";
+    std::cout << "chosen:     " << osp::to_string(res.chosen_source)
+              << (res.from_cache ? " (cached)" : " (not cached)") << "\n";
+    std::cout << "fixture provenance: " << osp::synthetic_cas_provenance()
+              << "\n";
 
-    if (res.query_was_cas) {
+    if (res.merged.query_was_cas) {
         std::cout << "query parsed as a valid CAS Registry Number: "
-                  << res.normalized_query << "\n";
-    } else if (res.query_looked_cas) {
-        std::cout << "query looked CAS-like (" << res.normalized_query
-                  << ") but was rejected: " << osp::to_string(res.cas_reject)
-                  << "\n";
+                  << res.merged.normalized_query << "\n";
+    } else if (res.merged.query_looked_cas) {
+        std::cout << "query looked CAS-like (" << res.merged.normalized_query
+                  << ") but was rejected: "
+                  << osp::to_string(res.merged.cas_reject) << "\n";
     }
 
-    if (res.candidates.empty()) {
-        std::cout << "no candidates found (no match in the synthetic table)\n";
+    if (res.merged.candidates.empty()) {
+        std::cout << "no candidates found (miss in fixtures + cache)\n";
         return 0;
     }
-    if (res.ambiguous)
+    if (res.merged.ambiguous)
         std::cout << "note: several equally-good candidates - review them, "
-                     "the first one is not silently assumed correct.\n";
+                     "the first one is not silently assumed correct. Use "
+                     "--cas-resolve '<query>' --select N to pick explicitly.\n";
+    if (res.truncated)
+        std::cout << "note: candidate list truncated to policy limit.\n";
 
     int rank = 0;
-    for (const auto& hit : res.candidates) {
-        const auto& rec = hit.record;
-        std::cout << "#" << ++rank << " " << rec.preferred_name << "  "
-                  << rec.cas.dotted() << "  match="
-                  << osp::to_string(hit.kind)
-                  << "  confidence=" << osp::to_string(rec.confidence)
-                  << "  source=" << osp::to_string(rec.source) << "\n";
-        std::cout << "     ref: " << rec.source_ref << "\n";
-        if (!rec.synonyms.empty()) {
-            std::cout << "     synonyms:";
-            for (const auto& s : rec.synonyms) std::cout << " '" << s << "'";
-            std::cout << " (synthetic labels)\n";
-        }
-        if (!rec.smiles_hint.empty())
-            std::cout << "     smiles hint: " << rec.smiles_hint
-                      << " (human label only; core does not parse)\n";
+    for (const auto& hit : res.merged.candidates)
+        print_cas_candidate(++rank, hit);
+    return 0;
+}
+
+int run_cas_resolve(const std::string& query, const std::string& select_text,
+                    const std::string& cache_path) {
+    std::size_t sel = 0;
+    try {
+        std::size_t pos = 0;
+        const unsigned long v = std::stoul(select_text, &pos);
+        if (pos != select_text.size()) throw std::invalid_argument("trailing");
+        sel = static_cast<std::size_t>(v);
+    } catch (...) {
+        std::cerr << "invalid --select value: '" << select_text
+                  << "' (expected a 0-based candidate index)\n";
+        return 2;
+    }
+    const osp::LookupTable table = osp::make_synthetic_cas_lookup_table();
+    osp::CasCache cache;
+    if (!cache_path.empty()) {
+        cache = load_cli_cache(cache_path, false);
+    } else {
+        const std::string def = osp::cas_cache_default_path();
+        std::vector<osp::CasCacheIssue> issues;
+        cache = osp::CasCache::load_file(def, issues);
+    }
+    const osp::CasResolver resolver(table, cache);
+    const osp::CasResolution res = resolver.resolve(query);
+    std::cout << "resolver: " << res.provenance << "\n";
+    if (res.merged.candidates.empty()) {
+        std::cout << "no candidates for query '" << query << "'\n";
+        return 0;
+    }
+    std::string prov;
+    const std::optional<osp::LookupRecord> rec =
+        resolver.select(res, sel, prov);
+    if (!rec) {
+        std::cerr << prov << "\n";
+        std::cout << "candidates:\n";
+        int rank = 0;
+        for (const auto& hit : res.merged.candidates)
+            print_cas_candidate(++rank, hit);
+        return 2;
+    }
+    std::cout << "selected: " << prov << "\n";
+    std::cout << "substance: " << osp::substance_summary(*rec) << "\n";
+    std::cout << "record provenance: " << rec->provenance << "\n";
+    return 0;
+}
+
+int run_cas_cache_init(const std::string& path) {
+    const osp::LookupTable table = osp::make_synthetic_cas_lookup_table();
+    osp::CasCache cache;
+    for (const auto& rec : table.records()) cache.upsert(rec);
+    std::string err;
+    if (!cache.save_file(path, err)) {
+        std::cerr << "cannot write cache: " << err << "\n";
+        return 2;
+    }
+    const osp::CasCacheStats st = cache.stats();
+    std::cout << "wrote " << st.records << " records to " << path << "\n";
+    std::cout << "provenance: " << cache.provenance() << "\n";
+    std::cout << "mixtures=" << st.mixtures << " salts=" << st.salts
+              << " unknown_stereo=" << st.unknown_stereo << "\n";
+    std::cout << "keep this file outside Git (see .gitignore).\n";
+    return 0;
+}
+
+int run_cas_cache_stats(const std::string& path) {
+    std::vector<osp::CasCacheIssue> issues;
+    const osp::CasCache cache = osp::CasCache::load_file(path, issues);
+    const osp::CasCacheStats st = cache.stats();
+    std::cout << "cache: " << path << "\n";
+    std::cout << "provenance: " << cache.provenance() << "\n";
+    std::cout << "records=" << st.records << " mixtures=" << st.mixtures
+              << " salts=" << st.salts
+              << " unknown_stereo=" << st.unknown_stereo << "\n";
+    if (issues.empty()) {
+        std::cout << "issues: none\n";
+    } else {
+        std::cout << "issues: " << issues.size() << "\n";
+        for (const auto& i : issues)
+            std::cout << "  [line " << i.line << "] " << i.field << ": "
+                      << i.message << "\n";
     }
     return 0;
 }
@@ -477,6 +624,39 @@ int main(int argc, char** argv) {
             if (!next(query)) return 2;
             return run_cas_lookup(query);
         }
+        if (a == "--cas-resolve") {
+            std::string query, sel, cache_path;
+            if (!next(query)) return 2;
+            // --select N is required (never auto-picks when ambiguous).
+            if (i + 1 >= argc ||
+                std::string_view(argv[i + 1]) != "--select") {
+                std::cerr << "missing --select N for --cas-resolve (explicit "
+                             "candidate index required)\n";
+                return 2;
+            }
+            ++i;  // consume --select
+            if (!next(sel)) return 2;
+            if (i + 1 < argc &&
+                std::string_view(argv[i + 1]) == "--cache") {
+                ++i;
+                if (!next(cache_path)) return 2;
+            }
+            return run_cas_resolve(query, sel, cache_path);
+        }
+        if (a == "--cas-cache-path") {
+            std::cout << osp::cas_cache_default_path() << "\n";
+            return 0;
+        }
+        if (a == "--cas-cache-init") {
+            std::string path;
+            if (!next(path)) return 2;
+            return run_cas_cache_init(path);
+        }
+        if (a == "--cas-cache-stats") {
+            std::string path;
+            if (!next(path)) return 2;
+            return run_cas_cache_stats(path);
+        }
         if (a == "--target") { if (!next(target)) return 2; continue; }
         if (a == "--objective") { if (!next(objective)) return 2; continue; }
         if (a == "--prefer-safer-reagents") { prefer_safer = true; continue; }
@@ -550,12 +730,20 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (a == "--list-workbench") {
+            osp::Workbench wb(osp::make_fixture_codec_set());
             for (const auto& e : osp::make_synthetic_workbench_entries())
+                wb.add_curated(e.molecule, std::string(e.source));
+            for (std::size_t i = 0; i < wb.size(); ++i) {
+                const auto& e = wb.entries()[i];
                 std::cout << e.molecule.id << " stereo="
                           << osp::to_string(e.molecule.stereo)
-                          << " source=" << e.source << "\n";
+                          << " source=" << e.source
+                          << " cas=[" << wb.cas_summary(i) << "]\n";
+            }
             std::cout << "provenance: "
                       << osp::synthetic_workbench_provenance() << "\n";
+            std::cout << "cas cache path: " << osp::cas_cache_default_path()
+                      << " (offline; use --cas-lookup / --cas-resolve)\n";
             return 0;
         }
         if (a == "--decode") {

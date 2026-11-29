@@ -20,3 +20,13 @@ DATASETS.jsonl
 # "build/osp-scratch" leaf is already covered by build/).
 osp-scratch/
 osp-ext-*
+
+# OSP-APP-02: persistent CAS cache, transport credentials and generated
+# artifacts stay outside Git. Cache files are local scratch (run from
+# build/, ignored); API keys come from env/private files, never committed.
+osp-cas-cache.tsv
+*-cas-cache.tsv
+*.cas-cache.tsv
+.env
+OSP_*_API_KEY
+*_API_KEY.txt

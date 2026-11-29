@@ -27,8 +27,8 @@ validation host; **planned** = later milestone, not linked yet.
 |---|---|---|
 | Qt 6 Widgets | LGPL-3.0 / commercial (dual) | optional - GUI shell guarded by `OSP_BUILD_GUI`; distribution implications documented before shipping GUI |
 | RDKit C++ | BSD-3-Clause (with its own third-party notices) | optional/planned - parsing adapter is milestone 1 |
-| CAS Common Chemistry API | terms of use respected, opt-in | planned (milestone 1 lookup) |
-| DSSTox / PubChem | source-aware provenance required | planned (milestone 1) |
+| CAS Common Chemistry API | terms of use respected, opt-in (terms + API key, never called without opt-in) | OSP-APP-02 transport (offline by default, doubles in tests; live mapping future) |
+| DSSTox / PubChem | source-aware provenance required, keys outside Git | OSP-APP-02 transports (offline by default, doubles in tests; live mapping future) |
 | ORD / Lowe / open literature corpora | per-dataset permissions, operation-specific | planned (milestone 2 local RAG) |
 | ether0 via llama.cpp (Q6_K) | MIT (llama.cpp); model license per release | planned (milestone 5, opt-in, private endpoint) |
 
@@ -66,3 +66,19 @@ terms before installing, especially CP2K), and no engine binaries,
 parameter data, live logs or real computed numbers are committed.
 Benchmark XYZ (H2/H2O/CH4) and captured-output fixtures are in-code
 illustrative synthetic records (Apache-2.0).
+
+## CAS lookup increment (OSP-APP-02, offline cache + transports)
+
+The cache (`src/core/osp/cas_cache.hpp`, `src/core/cas_cache.cpp`), the
+resolver (`src/core/osp/cas_resolver.hpp`, `src/core/cas_resolver.cpp`),
+the transport extensions (`src/core/osp/sources.hpp`,
+`src/core/sources.cpp`), the workbench CAS annotations
+(`src/core/osp/workbench.hpp`, `src/core/workbench.cpp`) and the new checks
+(`tests/test_cas_cache.cpp`, `tests/test_cas_transport.cpp`,
+`docs/CAS-LOOKUP.md`) are project source (Apache-2.0). Fixture substance
+labels and canned transport payloads are in-code illustrative synthetic
+records (Apache-2.0, no registry data copied); CAS *numbers* are
+checksum-valid keys used to exercise validation. No live DSSTox/PubChem/CAS
+requests are made by the build or tests, no API keys or cache files are
+committed (see `.gitignore`), and CAS Common Chemistry stays opt-in pending
+its API terms.

@@ -165,6 +165,37 @@ on Linux host (Linux) and Windows (Windows):
 - Fixture allowlist, stereo/mixture semantics and limitations: see
   `docs/WORKBENCH.md`.
 
+## What was exercised (OSP-APP-02 receipt - pending supervisor runs)
+
+OSP-APP-02 (source-aware CAS lookup + persistent offline cache + DSSTox /
+PubChem transports behind doubles + CAS Common Chemistry opt-in +
+workbench provenance) was implemented on branch `muse/osp-roadmap` with
+edits left in the working tree. The author's host still has **Muse's Bash
+tool disabled** (Bubblewrap cannot start it), so **no compiler, CMake,
+CTest or Git command was run in this session**; all checks below are
+pending the supervising runner on Linux host (Linux) and Windows (Windows CMD
+with drive-letter paths):
+
+- Core-only offline build + `ctest` (no Qt/RDKit, no network): `cmake -S .
+  -B build`, `cmake --build build`, `ctest --test-dir build` - must pass
+  incl. the new `test_cas_cache` (fixtures/mixture/salt/stereo, TSV round
+  trip, corrupt handling, resolver cache-first/ambiguity/truncation,
+  workbench annotations) and `test_cas_transport` (URL shapes, canned
+  PubChem/DSSTox/CC payloads, offline/malformed/disabled, 3-way CC opt-in
+  gating) plus the unchanged `test_cas` / `test_sources` /
+  `test_workbench` suites.
+- CLI (offline, synthetic only): `osp_cli --cas-lookup "64-17-5"`,
+  `osp_cli --cas-lookup "synthetic solvent isomer mix"` (ambiguous),
+  `osp_cli --cas-resolve "synthetic solvent isomer mix" --select 1`,
+  `osp_cli --cas-cache-init build/osp-cas-cache.tsv` (ignored, outside
+  Git) + `--cas-cache-stats` + `--cas-lookup` (cache-first hit),
+  `osp_cli --list-workbench` (now shows `cas=[summary]` per entry).
+- Qt 6 GUI (when enabled): offscreen `osp_gui` smoke start; CAS panel
+  resolves via fixtures + cache (transports show `offline`), attaches only
+  explicitly selected candidates, and entry details show `cas=[summary]`.
+- Details, file format, URL/payload shapes, opt-in rules and limitations:
+  see `docs/CAS-LOOKUP.md`.
+
 ## Licensing
 
 - Source: Apache-2.0 (`LICENSE`, SPDX headers on every file).

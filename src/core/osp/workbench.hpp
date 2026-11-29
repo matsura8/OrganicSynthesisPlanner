@@ -1,4 +1,4 @@
-// Organic Synthesis Planner - molecule workbench contract (OSP-APP-01).
+// Organic Synthesis Planner - molecule workbench contract (OSP-APP-02).
 // SPDX-License-Identifier: Apache-2.0
 //
 // The workbench is the editing surface that ties the molecule contract
@@ -12,6 +12,11 @@
 //    CodecUnavailable rather than guessing;
 //  * validation reuses validate_molecules() so unknown stereo, mixtures and
 //    unknown fragment counts stay visible;
+//  * CAS annotations (OSP-APP-02) attach an explicitly selected LookupRecord
+//    to an entry with its cached/source choice and full resolution
+//    provenance visible (see CasAnnotation); ambiguity, mixtures, salts and
+//    unknown stereo in the annotation stay visible via cas_summary() and
+//    validate();
 //  * the Qt GUI, the CLI verbs and the CTest checks all drive the same
 //    Workbench methods below, so GUI actions are exercised through normal
 //    app paths without requiring a display.
@@ -24,6 +29,7 @@
 #include <string_view>
 #include <vector>
 
+#include "core/osp/cas.hpp"
 #include "core/osp/molecule.hpp"
 
 namespace osp {
@@ -151,15 +157,30 @@ struct RoundTripReport {
     }
 };
 
+// One CAS annotation attached to a workbench entry (OSP-APP-02). The record
+// is always an explicitly selected candidate (never auto-picked when the
+// resolution was ambiguous); chosen_source/from_cache/candidate_count and
+// the full resolution provenance keep the cached/source choice visible.
+struct CasAnnotation {
+    LookupRecord record;
+    LookupSource chosen_source{LookupSource::SyntheticFixture};
+    bool from_cache{false};
+    bool ambiguous{false};
+    std::size_t candidate_count{1};
+    std::string resolution_provenance;
+    std::string query;
+};
+
 // One workbench entry: a molecule under edit plus its provenance label.
 // `source` states where the structure came from (e.g.
 // "fixture:synthetic-workbench-v1" or "codec:rdkit-adapter"); it is never
-// implied.
+// implied. `cas` is empty until the user explicitly attaches a CAS record.
 struct WorkbenchEntry {
     Molecule molecule;
     std::string source;
     std::string structure_text;      // last raw input, kept for display
     std::optional<StructureFormat> format;  // nullopt == curated, not decoded
+    std::optional<CasAnnotation> cas;
 };
 
 // A workbench session: the entries under edit and the codecs in force.
@@ -268,10 +289,34 @@ class Workbench {
     // single-fragment.
     bool set_entry_mixture(std::size_t index, std::size_t fragment_count);
 
+    // CAS annotation workflow (OSP-APP-02, same methods in GUI/CLI/tests).
+    // Attaches an explicitly selected record; out-of-range indices return
+    // false and change nothing. candidate_count is the total the resolver
+    // returned (1 when unambiguous); ambiguous resolutions must pass
+    // candidate_count > 1 so the explicit choice stays visible.
+    bool attach_cas_record(std::size_t index, LookupRecord record,
+                           LookupSource chosen_source, bool from_cache,
+                           bool ambiguous, std::size_t candidate_count,
+                           std::string resolution_provenance,
+                           std::string query);
+    bool clear_cas_annotation(std::size_t index);
+    // Human-readable one-line summary for display: "no CAS annotation" when
+    // empty, else the CAS, name, cached/source choice, confidence,
+    // substance summary, ambiguity and query. Full provenance lives in the
+    // annotation itself (see validate() for provenance gaps).
+    [[nodiscard]] std::string cas_summary(std::size_t index) const;
+    // Short source label for display: e.g. "synthetic-fixture (fixture)",
+    // "local-cache (cached)", "dsstox (transport)", or "(none)".
+    [[nodiscard]] std::string cas_source_label(std::size_t index) const;
+
     // Workbench-level validation: every molecule must pass the molecule
     // contract (validate_molecules), sources must be labelled, and ids must
     // be unique across the session. Issues keep the molecule contract's
-    // unknown-stereo and mixture reporting intact.
+    // unknown-stereo and mixture reporting intact. CAS annotations add:
+    // every attached record must pass validate_lookup_record, the
+    // resolution provenance must be non-empty, ambiguous annotations must
+    // record candidate_count > 1, and mixture/salt/unknown-stereo in the
+    // annotation is reported so it stays visible (never flattened).
     [[nodiscard]] std::vector<ValidationIssue> validate() const;
 
   private:

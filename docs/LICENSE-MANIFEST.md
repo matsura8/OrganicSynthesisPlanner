@@ -42,3 +42,13 @@ expected under license `CC BY-SA 4.0` (snapshot lock, enforced by the
 reader) and are supplied out-of-tree - never committed. The repository
 contains only synthetic manifest-shaped fixtures (in-code, Apache-2.0, no
 ORD records), so no third-party data is redistributed by this increment.
+
+## Evaluation-extract increment (OSP-CALIB-03, ingest contract only)
+
+The ingest contract (`src/core/osp/eval_extract.hpp`,
+`src/core/eval_extract.cpp`, `tests/test_eval_extract.cpp`) carries only
+synthetic pre-reviewed-style extracts (in-code, Apache-2.0): illustrative
+low-risk educational outcome/kinetics records pinned to the synthetic
+manifest digests, plus a separately sourced synthetic numerical suite. No
+real ORD records are opened, copied or redistributed; no sources are
+downloaded.

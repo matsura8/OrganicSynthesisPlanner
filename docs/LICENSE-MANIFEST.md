@@ -34,3 +34,11 @@ validation host; **planned** = later milestone, not linked yet.
 
 No GPL/AGPL dependency is currently linked. The Qt LGPL obligation is
 satisfied by dynamic linking when the GUI is enabled.
+
+## ORD snapshot reader increment (metadata only)
+
+The pinned ORD snapshot manifests (`SNAPSHOT.json`, `DATASETS.jsonl`) are
+expected under license `CC BY-SA 4.0` (snapshot lock, enforced by the
+reader) and are supplied out-of-tree - never committed. The repository
+contains only synthetic manifest-shaped fixtures (in-code, Apache-2.0, no
+ORD records), so no third-party data is redistributed by this increment.

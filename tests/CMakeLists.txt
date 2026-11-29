@@ -16,6 +16,7 @@ add_executable(osp_tests
   test_worker.cpp
   test_inference.cpp
   test_calibration.cpp
+  test_ord_snapshot.cpp
 )
 target_link_libraries(osp_tests PRIVATE osp_core)
 if(MSVC)

@@ -9,3 +9,8 @@ out/
 
 # editor-tool backups left by agent file edits
 *.strata-backup-*
+
+# Keep local ORD metadata and staged snapshot files out of Git.
+ord-snapshot/
+SNAPSHOT.json
+DATASETS.jsonl

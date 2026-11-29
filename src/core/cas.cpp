@@ -140,8 +140,8 @@ int cas_check_digit(std::string_view digits_without_check) {
     //                    105 % 10 = 5)                              7732-18-5
     //   "5000"   -> 0   (0*1 + 0*2 + 0*3 + 5*4 = 20,  20 % 10 = 0)  50-00-0
     //   "6756"   -> 1   (6*1 + 5*2 + 7*3 + 6*4 = 61,  61 % 10 = 1)  67-56-1
-    //   "12345678" -> 9 (8*1 + 7*2 + 6*3 + 5*4 + 4*5 + 3*6 + 2*7 +
-    //                    1*8 = 109, 109 % 10 = 9)                   1234567-80-9
+    //   "12345678" -> 0 (8*1 + 7*2 + 6*3 + 5*4 + 4*5 + 3*6 + 2*7 +
+    //                    1*8 = 120, 120 % 10 = 0)                   123456-78-0
     // Returns -1 for empty input or non-digits (input cannot be a CAS body).
     if (digits_without_check.empty()) return -1;
     int sum = 0;
@@ -224,8 +224,10 @@ CasParseResult parse_cas_number(std::string_view raw) {
         return res;
     }
 
+    // View into res.normalized itself: std::string::substr would return a
+    // temporary and leave the view dangling.
     const std::string_view body_digits =
-        res.normalized.substr(0, res.normalized.size() - 1);
+        std::string_view(res.normalized).substr(0, res.normalized.size() - 1);
     const int expected = cas_check_digit(body_digits);
     const int actual = res.normalized.back() - '0';
     if (expected < 0 || expected != actual) {

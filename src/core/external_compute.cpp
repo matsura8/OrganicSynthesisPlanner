@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "core/osp/external_compute.hpp"
 
+#include <cmath>
 #include <sstream>
 
 namespace osp {
@@ -53,7 +54,8 @@ std::optional<double> parse_double_token(std::string_view token) {
     try {
         std::size_t used = 0;
         const double v = std::stod(t, &used);
-        if (used == 0) return std::nullopt;
+        // stod also accepts "nan"/"inf"; engine output must give a real number.
+        if (used == 0 || !std::isfinite(v)) return std::nullopt;
         return v;
     } catch (...) {
         return std::nullopt;

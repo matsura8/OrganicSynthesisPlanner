@@ -173,8 +173,9 @@ std::vector<ExternalDispatchOutcome> dispatch_external_batch(
     }
     if (valid_indices.empty()) return out;
 
-    ComputeScheduler sched(worker_count == 0 ? 1u : worker_count);
+    // slots outlives sched: job bodies write into it until the pool is joined.
     ExternalSlots slots(tasks.size());
+    ComputeScheduler sched(worker_count == 0 ? 1u : worker_count);
 
     for (std::size_t vi = 0; vi < valid_indices.size(); ++vi) {
         const std::size_t i = valid_indices[vi];

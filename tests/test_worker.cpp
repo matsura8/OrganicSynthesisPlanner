@@ -4,6 +4,7 @@
 #include "test_framework.hpp"
 
 #include <chrono>
+#include <limits>
 #include <string>
 #include <thread>
 
@@ -320,4 +321,42 @@ TEST_CASE(worker_duplicate_job_ids_rejected) {
 TEST_CASE(worker_protocol_provenance_is_stated) {
     CHECK(std::string(worker_protocol_provenance()).find("loopback") !=
           std::string::npos);
+}
+
+// Code review 2026-11-29: non-finite or partly-garbage numbers must not pass
+// the "known energy" trust gate, and base64url must be canonical.
+TEST_CASE(worker_codec_rejects_non_finite_and_junk_numbers) {
+    auto wire_with_energy = [](double v) {
+        WorkerMessage m;
+        m.type = MessageType::Submit;
+        m.token = "t";
+        m.client_id = "w";
+        m.result = CalcResult{};
+        m.result->request_id = "r";
+        m.result->engine = EngineKind::Xtb;
+        m.result->status = CalcStatus::Completed;
+        CalcEnergy e;
+        e.species_id = "s";
+        e.energy_kj_per_mol = TriValue<double>{v, "src"};
+        e.convergence = "scf-converged";
+        m.result->energies.push_back(e);
+        return encode_message(m);
+    };
+    CHECK(decode_message(wire_with_energy(-1.5)).has_value());
+    CHECK(!decode_message(wire_with_energy(std::numeric_limits<double>::quiet_NaN())).has_value());
+    CHECK(!decode_message(wire_with_energy(std::numeric_limits<double>::infinity())).has_value());
+    CHECK(!decode_message(wire_with_energy(-std::numeric_limits<double>::infinity())).has_value());
+
+    WorkerMessage m;
+    m.type = MessageType::Submit;
+    m.token = "A";  // base64url "QQ"
+    m.client_id = "w";
+    const std::string wire = encode_message(m);
+    CHECK(decode_message(wire).has_value());
+    const auto at = wire.find("|QQ|");
+    CHECK(at != std::string::npos);
+    if (at == std::string::npos) return;
+    std::string bad = wire;
+    bad[at + 2] = 'R';  // "QR": same leading bits, non-zero padding bits
+    CHECK(!decode_message(bad).has_value());
 }

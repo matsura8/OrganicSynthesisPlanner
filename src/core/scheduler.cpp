@@ -42,6 +42,20 @@ ComputeScheduler::~ComputeScheduler() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         stop_ = true;
+        // Shutting down abandons queued work instead of running it all:
+        // destruction must not block for the whole queue, and job bodies may
+        // capture caller state that is already being torn down. Running jobs
+        // are asked to stop and joined below.
+        while (!queue_.empty()) {
+            auto e = queue_.front();
+            queue_.pop_front();
+            e->cancel->store(true, std::memory_order_release);
+            finish_locked(e, JobStatus::RejectedLimits, CalcResult{},
+                          "scheduler shut down - not executed");
+        }
+        for (auto& e : all_)
+            if (e->state == EntryState::Running)
+                e->cancel->store(true, std::memory_order_release);
     }
     cv_work_.notify_all();
     for (auto& t : workers_)

@@ -3,6 +3,7 @@
 #include "core/osp/ranking.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <optional>
 #include <tuple>
 
@@ -26,6 +27,14 @@ namespace {
 
 // Safety score: lower is better. Caution reagents count 2, unknown hazard
 // counts 1 (visible uncertainty, not proven safe).
+// A non-finite value (NaN, inf) is treated as unknown so every comparison
+// below stays a strict weak ordering, as std::stable_sort requires.
+[[nodiscard]] std::optional<double> finite_or_unknown(
+    const TriValue<double>& t) noexcept {
+    if (!t.known() || !std::isfinite(*t.value)) return std::nullopt;
+    return t.value;
+}
+
 [[nodiscard]] int safety_score(const RouteFacts& f) noexcept {
     return 2 * (f.any_caution_hazard ? 1 : 0) + f.unknown_hazard_reagents;
 }
@@ -37,9 +46,9 @@ namespace {
     auto val = [&](const RouteFacts& f) -> std::optional<double> {
         switch (obj) {
             case Objective::ReagentCost:
-                return f.total_cost_usd.value;
+                return finite_or_unknown(f.total_cost_usd);
             case Objective::Energy:
-                return f.total_energy_kj.value;
+                return finite_or_unknown(f.total_energy_kj);
             case Objective::StepCount:
                 return static_cast<double>(f.step_count);
             case Objective::SaferReagents:
@@ -61,7 +70,8 @@ using FactsKey = std::tuple<std::pair<bool, double>, std::pair<bool, double>,
 
 [[nodiscard]] FactsKey facts_key(const RouteFacts& f) {
     auto wrap = [](const TriValue<double>& t) {
-        return std::pair<bool, double>{!t.known(), t.value_or(0.0)};
+        const auto v = finite_or_unknown(t);
+        return std::pair<bool, double>{!v, v.value_or(0.0)};
     };
     return {wrap(f.total_cost_usd), wrap(f.total_energy_kj), f.step_count,
             safety_score(f)};

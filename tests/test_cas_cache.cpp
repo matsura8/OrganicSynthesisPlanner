@@ -5,6 +5,7 @@
 // Cache files stay in the working directory (build/tests, ignored) and are
 // removed after each file test.
 #include <cstdio>
+#include <fstream>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -200,6 +201,9 @@ TEST_CASE(cas_cache_save_load_file_round_trip) {
     for (const auto& rec : fixtures.records()) cache.upsert(rec);
     std::string err;
     CHECK(cache.save_file(path, err));
+    // Saved atomically: no temp file is left next to the cache.
+    CHECK(!std::ifstream(path + ".tmp").good());
+    CHECK(cache.save_file(path, err));  // overwriting an existing cache works
     std::vector<CasCacheIssue> issues;
     const CasCache back = CasCache::load_file(path, issues);
     CHECK(issues.empty());

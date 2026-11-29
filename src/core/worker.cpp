@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <sstream>
 #include <utility>
@@ -52,6 +53,22 @@ std::string b64_encode(std::string_view in) {
     return out;
 }
 
+// Whole-token, finite double parse for wire fields. std::stod alone accepts
+// "nan", "inf" and trailing junk ("1.5xyz"), which would let a worker smuggle
+// non-finite values past the "known energy" trust gate.
+std::optional<double> parse_finite_double(std::string_view s) {
+    if (s.empty()) return std::nullopt;
+    try {
+        const std::string t(s);
+        std::size_t used = 0;
+        const double v = std::stod(t, &used);
+        if (used != t.size() || !std::isfinite(v)) return std::nullopt;
+        return v;
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
 int b64_value(char c) {
     if (c >= 'A' && c <= 'Z') return c - 'A';
     if (c >= 'a' && c <= 'z') return c - 'a' + 26;
@@ -77,10 +94,11 @@ std::optional<std::string> b64_decode(std::string_view in) {
             out.push_back(static_cast<char>((acc >> bits) & 0xFF));
         }
     }
-    // A well-formed unpadded base64 stream leaves 0, 2 or 4 bits consumed
-    // as trailing zero padding of the last partial group; 4+ leftover bits
-    // would mean non-zero garbage bits -> malformed.
+    // A well-formed unpadded base64 stream leaves 0, 2 or 4 bits of trailing
+    // padding in the last partial group, and those bits must be zero:
+    // otherwise several encodings would decode to the same bytes.
     if (bits > 4) return std::nullopt;
+    if (bits > 0 && (acc & ((1u << bits) - 1u)) != 0u) return std::nullopt;
     return out;
 }
 
@@ -117,15 +135,11 @@ std::optional<TriValue<double>> tri_from_str(std::string_view s) {
     }
     const auto bar2 = rest.find('|');
     if (bar2 == std::string_view::npos) return std::nullopt;
-    double v = 0.0;
-    try {
-        v = std::stod(std::string(rest.substr(0, bar2)));
-    } catch (const std::exception&) {
-        return std::nullopt;
-    }
+    const auto v = parse_finite_double(rest.substr(0, bar2));
+    if (!v) return std::nullopt;
     auto src = b64_decode(rest.substr(bar2 + 1));
     if (!src) return std::nullopt;
-    t.value = v;
+    t.value = *v;
     t.source = std::move(*src);
     return t;
 }
@@ -172,11 +186,9 @@ std::optional<CalcResult> calc_from_str(std::string_view s) {
     r.status = *status;
     r.engine_version = std::move(*ver);
     r.detail = std::move(*det);
-    try {
-        r.wall_seconds = std::stod(std::string(parts[5]));
-    } catch (const std::exception&) {
-        return std::nullopt;
-    }
+    const auto wall = parse_finite_double(parts[5]);
+    if (!wall || *wall < 0.0) return std::nullopt;
+    r.wall_seconds = *wall;
     constexpr std::string_view kPrefix = "energies:";
     if (parts[6].substr(0, kPrefix.size()) != kPrefix) return std::nullopt;
     std::string_view energies = parts[6].substr(kPrefix.size());

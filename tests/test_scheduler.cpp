@@ -351,3 +351,33 @@ TEST_CASE(cpu_cuda_decisions_are_explicit_per_engine) {
     CHECK(!x3.cuda_allowed);
     CHECK(x3.reason.find("minimum compute capability") != std::string::npos);
 }
+
+// Code review 2026-11-29: destroying the scheduler abandons queued jobs
+// instead of running the whole queue.
+TEST_CASE(scheduler_destructor_abandons_queued_jobs) {
+    std::atomic<int> ran{0};
+    std::atomic<bool> release{false};
+    {
+        ComputeScheduler sched(1);
+        ComputeJob first;
+        first.request = make_req("first");
+        first.body = [&](const CalcRequest& r, const JobContext& ctx) {
+            while (!release.load() && !ctx.cancel_requested())
+                std::this_thread::sleep_for(1ms);
+            ++ran;
+            return good_result(r);
+        };
+        sched.submit(std::move(first));
+        for (int i = 0; i < 5; ++i) {
+            ComputeJob j;
+            j.request = make_req("queued-" + std::to_string(i));
+            j.body = [&](const CalcRequest& r, const JobContext&) {
+                ++ran;
+                return good_result(r);
+            };
+            sched.submit(std::move(j));
+        }
+        while (sched.active_count() == 0) std::this_thread::sleep_for(1ms);
+    }  // destructor: cancels the running job, abandons the five queued ones
+    CHECK_EQ(ran.load(), 1);
+}

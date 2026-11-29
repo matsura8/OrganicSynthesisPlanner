@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 #include "core/osp/fixtures.hpp"
 #include "core/osp/ranking.hpp"
@@ -121,4 +123,24 @@ TEST_CASE(parse_objective_accepts_all_names_and_rejects_garbage) {
     CHECK(parse_objective("step-count") == Objective::StepCount);
     CHECK(parse_objective("safer-reagents") == Objective::SaferReagents);
     CHECK(!parse_objective("nonsense").has_value());
+}
+
+// Code review 2026-11-29: a NaN cost must rank as unknown (last), never
+// break the sort's strict weak ordering.
+TEST_CASE(nan_cost_ranks_as_unknown) {
+    Dataset ds = make_synthetic_dataset();
+    for (auto& r : ds.reagents)
+        if (r.cost_usd_per_mol.known()) {
+            r.cost_usd_per_mol.value = std::numeric_limits<double>::quiet_NaN();
+            break;
+        }
+    const auto res = rank_routes(ds, "mol-target", req(Objective::ReagentCost));
+    CHECK(!res.ranked.empty());
+    bool seen_unknown = false;
+    for (const auto& r : res.ranked) {
+        const bool unknown = !r.facts.total_cost_usd.known() ||
+                             !std::isfinite(*r.facts.total_cost_usd.value);
+        if (unknown) seen_unknown = true;
+        else CHECK(!seen_unknown);  // every known, finite cost comes first
+    }
 }

@@ -9,7 +9,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <system_error>
 #include <sstream>
 
 namespace osp {
@@ -532,15 +534,31 @@ CasCache CasCache::load_file(const std::string& path,
 
 bool CasCache::save_file(const std::string& path,
                          std::string& error_out) const {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        error_out = "cannot open cache file '" + path + "' for writing";
-        return false;
+    // Write a sibling temp file, then rename it over the cache, so a crash or
+    // full disk mid-write never leaves a truncated cache behind.
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            error_out = "cannot open cache file '" + tmp + "' for writing";
+            return false;
+        }
+        out << serialize();
+        out.flush();
+        if (!out) {
+            out.close();
+            std::error_code ignore;
+            std::filesystem::remove(tmp, ignore);
+            error_out = "failed writing cache file '" + tmp + "'";
+            return false;
+        }
     }
-    out << serialize();
-    out.flush();
-    if (!out) {
-        error_out = "failed writing cache file '" + path + "'";
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);  // replaces an existing cache
+    if (ec) {
+        std::error_code ignore;
+        std::filesystem::remove(tmp, ignore);
+        error_out = "cannot replace cache file '" + path + "': " + ec.message();
         return false;
     }
     return true;

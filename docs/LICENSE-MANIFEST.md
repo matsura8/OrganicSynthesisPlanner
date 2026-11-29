@@ -213,3 +213,27 @@ are an optional operator install under NVIDIA's own license, used only
 when `OSP_WITH_CUDA=ON` is configured explicitly: the default build links
 no CUDA, and no Toolkit, driver, GPU, engine binary, live log, credential,
 cache file or generated artifact is staged or committed.
+
+## Cross-platform release readiness increment (OSP-RELEASE-01, synthetic only)
+
+The release layer (`src/core/osp/release.hpp`, `src/core/release.cpp`),
+the CLI verbs (`--version`, `--release-check` in `src/cli/main.cpp`),
+the checks (`tests/test_release.cpp`, `docs/BUILD.md`,
+`docs/RELEASE-CHECKLIST.md`), the installation/packaging wiring
+(`CMakeLists.txt` GNUInstallDirs install rules + local-only CPack
+TGZ/ZIP, `src/core/CMakeLists.txt` version definitions and
+BUILD/INSTALL include interfaces) and the notices (`LICENSE` full
+Apache-2.0 text, `NOTICE` attribution, `.gitignore` packaging entries)
+are project source (Apache-2.0). The static inventory
+(`make_release_inventory`), install layout (`make_install_layout`) and
+acceptance checklist (`make_release_checklist`) are in-code data with
+deterministic validators and formatters; they probe no filesystem,
+network, GPU or model endpoint. All version, dependency and example
+references are synthetic low-risk educational records (Apache-2.0, no
+third-party chemistry, prices, energetics or literature copied). No
+GPL/AGPL row is linked (CP2K stays an optional external process); Qt,
+RDKit, CUDA, engines, llama.cpp/ether0 and ORD/DSSTox/PubChem/CAS data
+stay optional, planned or external-data operator prerequisites that are
+never redistributed from this repository. Install trees, CPack archives
+and supervisor receipts stay outside Git; no repository publication is
+performed.

@@ -1,3 +1,41 @@
+# OSP-RELEASE-01 cross-platform release readiness (pending supervisor runs)
+
+Local-only release gate on branch `muse/osp-roadmap` (edits left in the
+working tree). Nothing published externally; packaging stays local
+(`cmake --install`, `cpack` TGZ/ZIP); hardware is claimed only with
+receipts. The author's host has Muse's Bash tool disabled (Bubblewrap
+cannot start it), so no compiler, CMake, CTest, install, packaging,
+`nvidia-smi`, engine or model command was run in this session: every
+build, test, install, package and native run below is pending the
+supervising runner on Linux host (Linux shell) and Windows (Windows CMD with
+drive-letter paths), with receipts filed outside Git.
+
+What this milestone adds (static, offline, CPU-only): `LICENSE` (full
+Apache-2.0) + `NOTICE`, GNUInstallDirs install rules + local-only CPack
+TGZ/ZIP, versioned release metadata (`src/core/osp/release.hpp`,
+`src/core/release.cpp`: version 0.1.0, build honesty, license inventory,
+install layout, acceptance checklist, static assessment), CLI
+`--version` / `--release-check`, `tests/test_release.cpp` (9 cases),
+`docs/BUILD.md` (reproducible offline + native instructions) and
+`docs/RELEASE-CHECKLIST.md` (acceptance gate with platform matrix).
+`osp_cli --release-check` reports code-side facts only and never
+substitutes for a supervisor run.
+
+Pending supervisor evidence (see `docs/RELEASE-CHECKLIST.md` for the
+full gate): core-only offline build + `ctest` on Linux host and Windows
+(incl. `test_release` + `--version`/`--release-check`); Qt 6.12.1 +
+RDKit 2026.09.3 native build on Windows with the isolated SDK
+(`OSP_BUILD_GUI=ON OSP_WITH_RDKIT=ON`, native round-trip CTest,
+offscreen `osp_gui` smoke) re-evidenced fresh rather than relying on
+the earlier integrated record below; local install + CPack TGZ/ZIP on
+both hosts with installed-tree smoke; example CLI + export
+reproducibility receipts. Native CUDA, live engines, live llama.cpp /
+ether0 and macOS stay optional with honest gaps (fallback/offline
+behavior gates the release; `ready-to-connect` model; macOS documented,
+untested, no host). Unresolved verification flags are preserved (see
+RELEASE-CHECKLIST § Unresolved verification flags) and are not removed
+by this milestone.
+
 # Integrated Windows verification
 
 Steps 03 through 07 were recovered and verified together on Windows using MSVC and Ninja in Release mode. CTest passed and the suite reported 123 checks with zero failures. The synthetic search and loopback compute demos exited successfully. Two runs of the CMake-built route exporter produced identical CSV files.

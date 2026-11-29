@@ -40,3 +40,15 @@ OSP_INFERENCE_*
 *-tuning.jsonl
 *.tuning.jsonl
 osp-eval-*.txt
+
+# OSP-RELEASE-01: local install trees and packaging artifacts stay outside
+# Git. `cmake --install build --prefix <dir>` and `cpack` outputs are local
+# only; nothing uploads or publishes.
+install-tree/
+dist/
+_CPack_Packages/
+CPackConfig.cmake
+CPackSourceConfig.cmake
+*.tar.gz
+*.tar.bz2
+OrganicSynthesisPlanner-*.zip

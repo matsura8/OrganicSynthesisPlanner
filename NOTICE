@@ -1,0 +1,43 @@
+Organic Synthesis Planner
+Copyright 2026 Organic Synthesis Planner contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+Third-party notes (nothing below is redistributed from this repository;
+see docs/LICENSE-MANIFEST.md for the full dependency/data inventory):
+
+- Qt 6 Widgets (optional GUI shell): LGPL-3.0-or-later or commercial, at
+  the operator's choice. Review LGPL obligations before shipping a GUI
+  binary; this project links Qt dynamically when the GUI is enabled.
+- RDKit C++ (optional structure codec): BSD-3-Clause with its own
+  third-party notices. Used only when OSP_WITH_RDKIT=ON and found.
+- CUDA Toolkit / cudart (optional native probe): under NVIDIA's own
+  license. Used only when OSP_WITH_CUDA=ON; the default build links no
+  CUDA.
+- xTB / tblite / CP2K / Psi4 (optional external engines): per-upstream
+  licenses (review upstream terms before installing, especially CP2K).
+  Invoked only as separate processes through the allowlisted runner seam
+  (tblite stays library-only); never linked by the core in this
+  milestone.
+- llama.cpp (operator install for future live inference): MIT.
+- ether0 model weights (operator-provided): model license per release.
+- ORD snapshot manifests (operator-supplied, out-of-tree): expected
+  CC BY-SA 4.0. The repository holds only synthetic manifest-shaped
+  fixtures; no ORD records are redistributed.
+- DSSTox / PubChem / CAS Common Chemistry: source terms apply; CAS
+  Common Chemistry is opt-in. Transports stay offline by default.
+
+All fixture datasets, boards, XYZ records, captured-output payloads and
+example structures in this repository are synthetic low-risk educational
+data authored for this project (Apache-2.0). They are not chemistry
+predictions, catalog prices, measured energetics or toxicology results.

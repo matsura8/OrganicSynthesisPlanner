@@ -30,6 +30,7 @@ add_executable(osp_tests
   test_compute_dispatch.cpp
   test_worker_net.cpp
   test_model_eval.cpp
+  test_release.cpp
 )
 target_link_libraries(osp_tests PRIVATE osp_core)
 if(MSVC)

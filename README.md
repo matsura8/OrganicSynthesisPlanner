@@ -91,6 +91,22 @@ ctest --test-dir build --output-on-failure
 If an optional dependency is requested but not found, CMake emits a warning
 and continues with the core-only build.
 
+### Install and local packaging
+
+```sh
+cmake --install build --prefix /tmp/osp-install
+cpack -G TGZ
+cpack -G ZIP
+build/src/cli/osp_cli --version
+build/src/cli/osp_cli --release-check
+```
+
+Install trees and archives stay outside Git; packaging is local only
+(no publication). Full reproducible offline + native instructions are in
+`docs/BUILD.md`; the acceptance gate with the Linux/Windows/macOS,
+CUDA, engine and model evidence matrix is in
+`docs/RELEASE-CHECKLIST.md`.
+
 ### Qt 6 + RDKit build on Windows (isolated SDK)
 
 Windows hosts an isolated conda-forge SDK with Qt 6.12.1 and RDKit 2026.09.3
@@ -445,9 +461,49 @@ session**; all checks below are pending the supervising runner on Linux host
 - Details, pinned ether0 Q6_K profile, endpoint privacy, eval/export
   gates and operator prerequisites: see `docs/MODEL-READINESS.md`.
 
+## What was exercised (OSP-RELEASE-01 receipt - pending supervisor runs)
+
+OSP-RELEASE-01 (cross-platform release readiness: GNUInstallDirs
+install rules + local-only CPack TGZ/ZIP, full `LICENSE` + `NOTICE`,
+versioned release metadata with license inventory / install layout /
+acceptance checklist, CLI `--version` / `--release-check`,
+`docs/BUILD.md` reproducible offline + native instructions,
+`docs/RELEASE-CHECKLIST.md` acceptance gate with the Linux / Windows /
+macOS / CUDA / engine / model evidence matrix) was implemented on
+branch `muse/osp-roadmap` with edits left in the working tree. The
+author's host still has **Muse's Bash tool disabled** (Bubblewrap cannot
+start it), so **no compiler, CMake, CTest, install, packaging,
+`nvidia-smi`, engine or model command was run in this session**; all
+checks below are pending the supervising runner on Linux host (Linux) and
+Windows (Windows CMD with drive-letter paths, receipts outside Git):
+
+- Core-only offline build + `ctest` (no Qt/RDKit/CUDA, no network):
+  `cmake -S . -B build`, `cmake --build build`,
+  `ctest --test-dir build` - must pass incl. the new `test_release`
+  (version triplet, build honesty, inventory, layout, checklist, static
+  assessment) plus the unchanged suites.
+- CLI (offline, synthetic only): `osp_cli --version`
+  (`0.1.0`, `rdkit=not-compiled cuda=not-compiled
+  cpu-offline=supported`), `osp_cli --release-check` (inventory +
+  layout + checklist + static PASS), plus the existing example
+  workflows and `osp_export_routes` byte-reproducibility (default v1 +
+  `--accounting --target mol-target`).
+- Local install + packaging: `cmake --install build --prefix
+  <local-prefix>` (layout matches `make_install_layout()`),
+  `cpack -G TGZ` / `cpack -G ZIP`, installed-tree `--version` /
+  `--release-check` smoke; archives and trees stay outside Git.
+- Qt 6.12.1 + RDKit 2026.09.3 native build on Windows with the isolated
+  SDK (`OSP_BUILD_GUI=ON OSP_WITH_RDKIT=ON`, native round-trip CTest,
+  offscreen `osp_gui` smoke) re-evidenced fresh; native CUDA, live
+  engines, live llama.cpp/ether0 and macOS stay optional with honest
+  gaps (fallback/offline gates the release).
+- Details: `docs/BUILD.md`, `docs/RELEASE-CHECKLIST.md`,
+  `docs/RELEASE-VERIFICATION.md` (OSP-RELEASE-01 section; unresolved
+  flags preserved).
+
 ## Licensing
 
-- Source: Apache-2.0 (`LICENSE`, SPDX headers on every file).
+- Source: Apache-2.0 (`LICENSE`, `NOTICE`, SPDX headers on every file).
 - Dependencies and data: see `docs/LICENSE-MANIFEST.md`.
 - Fixture data: synthetic, created for this project, Apache-2.0.
 

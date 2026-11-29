@@ -41,6 +41,7 @@
 #include "core/osp/inference.hpp"
 #include "core/osp/model_eval.hpp"
 #include "core/osp/recipe_ladder.hpp"
+#include "core/osp/release.hpp"
 
 namespace {
 
@@ -108,6 +109,11 @@ void print_usage() {
         "               stays disabled; keep the file outside Git; offline)\n"
         "       osp_cli --inference-readiness  (static readiness checklist +\n"
         "               operator smoke command; never probes; offline)\n"
+        "       osp_cli --version            (project version + compiled\n"
+        "               RDKit/CUDA state + license; offline, no probing)\n"
+        "       osp_cli --release-check      (static release assessment:\n"
+        "               version, build config, license inventory, install\n"
+        "               layout, acceptance checklist; offline)\n"
         "       osp_cli --decode <format> <structure>     (workbench decode via the\n"
         "               active codec: RDKit when compiled, else the fixture\n"
         "               educational allowlist; same path as the Qt workbench)\n"
@@ -1270,6 +1276,42 @@ void print_inference_readiness() {
     std::cout << osp::format_readiness(osp::assess_model_readiness(config));
 }
 
+// OSP-RELEASE-01: version + compiled build state + license. Static and
+// offline: reports what this binary was built with, never probes.
+void print_release_version() {
+    const osp::ReleaseBuildConfig cfg = osp::make_release_build_config();
+    std::cout << "OrganicSynthesisPlanner " << osp::osp_version_string()
+              << "\n";
+    std::cout << osp::format_release_build_config(cfg) << "\n";
+    std::cout << "license: Apache-2.0 (LICENSE + NOTICE; SPDX headers)\n";
+    std::cout << "rdkit:  " << osp::rdkit_adapter_provenance() << "\n";
+    std::cout << "cuda:   " << osp::cuda_support_detail() << " / "
+              << osp::native_cuda_probe_provenance() << "\n";
+}
+
+// OSP-RELEASE-01: static release assessment (inventory, install layout,
+// acceptance checklist). No filesystem, network, GPU or model access;
+// supervisor build/test/package runs are evidenced separately.
+void print_release_check() {
+    const osp::ReleaseBuildConfig cfg = osp::make_release_build_config();
+    std::cout << "=== release check (static, offline) ===\n";
+    std::cout << "version: " << osp::osp_version_string() << "\n";
+    std::cout << "build: " << osp::format_release_build_config(cfg)
+              << "\n\n";
+    std::cout << "--- license inventory ---\n";
+    std::cout << osp::format_release_inventory(
+        osp::make_release_inventory());
+    std::cout << "\n--- install layout (core-only) ---\n";
+    std::cout << osp::format_install_layout(
+        osp::make_install_layout(false));
+    std::cout << "\n--- acceptance checklist ---\n";
+    std::cout << osp::format_release_checklist(
+        osp::make_release_checklist());
+    std::cout << "\n"
+              << osp::format_static_assessment(
+                     osp::assess_release_static(false));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1412,6 +1454,14 @@ int main(int argc, char** argv) {
         }
         if (a == "--inference-readiness") {
             print_inference_readiness();
+            return 0;
+        }
+        if (a == "--version" || a == "-V") {
+            print_release_version();
+            return 0;
+        }
+        if (a == "--release-check") {
+            print_release_check();
             return 0;
         }
         if (a == "--compute-demo") {

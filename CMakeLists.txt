@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.22)
 project(OrganicSynthesisPlanner VERSION 0.1.0 LANGUAGES CXX)
 
+# OSP-RELEASE-01: portable install directories (bin/lib/include/share) for
+# `cmake --install` and local CPack archives. Included before any
+# add_subdirectory so src/core can use CMAKE_INSTALL_INCLUDEDIR in its
+# installed include interface.
+include(GNUInstallDirs)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -38,3 +44,53 @@ endif()
 
 add_executable(osp_export_routes tools/export_routes.cpp)
 target_link_libraries(osp_export_routes PRIVATE osp_core)
+
+# OSP-RELEASE-01: installation layout (offline, no third-party payloads).
+# Binaries + static library + headers preserve the "core/..." include prefix
+# used by the build tree; docs and license notices ship under share/.
+install(TARGETS osp_core
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+  INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+)
+install(DIRECTORY src/core/osp/
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/core/osp
+  FILES_MATCHING PATTERN "*.hpp"
+)
+install(FILES src/core/rdkit_adapter.hpp
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/core
+)
+install(TARGETS osp_cli osp_export_routes
+  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+if(TARGET osp_gui)
+  install(TARGETS osp_gui RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+install(FILES README.md PLAN.md READY_TO_CONNECT.md
+  DESTINATION ${CMAKE_INSTALL_DOCDIR}
+)
+install(FILES docs/LICENSE-MANIFEST.md docs/BUILD.md
+              docs/RELEASE-CHECKLIST.md docs/RELEASE-VERIFICATION.md
+  DESTINATION ${CMAKE_INSTALL_DOCDIR}
+)
+install(FILES LICENSE NOTICE
+  DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/licenses/OrganicSynthesisPlanner
+)
+
+# OSP-RELEASE-01: local-only packaging. The supervisor runs `cpack -G TGZ`
+# or `cpack -G ZIP` inside the build directory; artifacts stay outside Git
+# (see .gitignore). Nothing uploads or publishes.
+set(CPACK_PACKAGE_NAME "OrganicSynthesisPlanner")
+set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
+set(CPACK_PACKAGE_VENDOR "OrganicSynthesisPlanner")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
+  "Local-first C++20 synthesis route comparison (synthetic fixtures, CPU-only offline)")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_SOURCE_DIR}/LICENSE")
+set(CPACK_RESOURCE_FILE_README "${CMAKE_SOURCE_DIR}/README.md")
+set(CPACK_PACKAGE_FILE_NAME
+  "OrganicSynthesisPlanner-${PROJECT_VERSION}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
+set(CPACK_GENERATOR "TGZ;ZIP")
+set(CPACK_SOURCE_GENERATOR "TGZ;ZIP")
+set(CPACK_SOURCE_IGNORE_FILES "/build.*;/\\.git/;/_CPack_Packages/;\\.tar\\.gz$;\\.zip$")
+include(CPack)

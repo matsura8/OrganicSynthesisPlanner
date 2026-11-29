@@ -33,6 +33,7 @@ add_library(osp_core
   compute_dispatch.cpp
   worker_net.cpp
   model_eval.cpp
+  release.cpp
 )
 # OSP-COMPUTE-02: the opt-in localhost TCP transport uses Winsock2 on
 # Windows (system library, no third-party dependency). POSIX hosts need no
@@ -40,7 +41,17 @@ add_library(osp_core
 if(WIN32)
   target_link_libraries(osp_core PUBLIC ws2_32)
 endif()
-target_include_directories(osp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_include_directories(osp_core PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+# OSP-RELEASE-01: project version for osp_version_string() (single source:
+# top-level project() VERSION). PUBLIC so the CLI and tests see it too.
+target_compile_definitions(osp_core PUBLIC
+  OSP_PROJECT_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+  OSP_PROJECT_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+  OSP_PROJECT_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+)
 target_compile_features(osp_core PUBLIC cxx_std_20)
 # The RDKit adapter source is always compiled, but the real RDKit code path
 # inside it is enabled only when the option is ON AND RDKit was actually

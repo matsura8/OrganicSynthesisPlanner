@@ -1,0 +1,118 @@
+# Molecule workbench and RDKit round trips (OSP-APP-01)
+
+Qt 6 molecule editor with stereo-aware drawing, editing and validated
+SMILES/MOL/SDF round trips. Offline, CPU-only, Apache-2.0. All fixture
+structures are synthetic low-risk educational examples (ethanol-like,
+acetic-acid-like, alanine-fragment-like, E/Z alkenes, ethanol/ethane
+mixture, Na+/Cl- salt, dummy-atom unknown).
+
+## Contract
+
+- `StereoStatus` stays four-state (`absent` / `specified` / `unspecified` /
+  `unknown`). `Unknown` means the record cannot support even an
+  unspecified determination (dummy `*` atoms, `CHI_OTHER`, `Unknown` bonds,
+  failed perception). `Unspecified` means stereogenic elements exist but
+  carry no configuration (unconfigured centres, `Either` bonds).
+- `Bond` adds explicit connectivity with `BondOrder` (single/double/triple/
+  aromatic/unknown) and `BondStereo` (none/up/down/E/Z/either/unknown).
+- Mixtures are explicit: `mixture_known`, `is_mixture`, `fragment_count`
+  and optional per-fragment SMILES. `mixture_known == false` uses
+  `fragment_count == 0` and claims no mixture. Validation reports mixtures
+  (`mixture with N fragments`) so multi-component records are never
+  silently flattened.
+- `Molecule::canonical_smiles`, `mol_block`, `sdf_text` and
+  `codec_provenance` cache validated codec payloads; the core never parses
+  them itself.
+
+## Codecs
+
+Codec selection is identical in the Qt GUI, the CLI verbs and the tests:
+
+1. RDKit (`make_rdkit_codec_set()`) when compiled with
+   `OSP_WITH_RDKIT=ON` and RDKit found. Validated sanitisation, explicit
+   stereo perception (`AssignStereochemistry` + `_ChiralityPossible` +
+   wedge/E/Z mapping), fragment counting via `GetMolFrags`, SDF split on
+   `$$$$`. The encoder rebuilds an `RWMol` from explicit atoms/bonds/
+   charges/stereo over a closed element vocabulary
+   (H B C N O F Na Mg P S Cl K Ca Br I plus `*` dummy) and sanitises
+   before serialising.
+2. Fixture allowlist (`make_fixture_codec_set()`, always available,
+   dependency-free) for 12 SMILES, 4 MOL blocks and 1 two-record SDF (see
+   `fixture_example_smiles()`, `fixture_mol_*()`, `fixture_sdf_two_records()`
+   in `src/core/osp/workbench.hpp`). Same-format round trips are stable;
+   mapped cross-format pairs (ethanol-like, chiral specified/unspecified,
+   ethanol/ethane mixture, ethanol+chiral SDF) also convert. Everything
+   else is `Unparsable` (decode) or an explicit allowlist detail (encode).
+3. No codec (core-only without fixture): `codec-unavailable`, curated and
+   hand-drawn entries remain usable.
+
+`rdkit_adapter_provenance()` always names the RDKit build state, and the
+workbench `codec_provenance()` names the active pair, so the GUI shows
+both (`rdkit: ...` + `active: ...`).
+
+## Editing workflow (same Workbench methods everywhere)
+
+- `add_from_structure` / `update_from_structure` (decode + add/replace;
+  update keeps id/name; failures leave state unchanged).
+- `remove_entry`, `clear`, `duplicate_entry`, `rename_entry`,
+  `reidentify_entry`, `find_by_id`, `add_empty`.
+- `encode_entry` / `round_trip_entry` with `RoundTripReport::stable()`
+  (stereo + mixture + fragment counts + atom/bond counts must survive).
+- Manual drawing: `add_atom_to_entry`, `remove_atom_from_entry`,
+  `add_bond_to_entry`, `remove_bond_from_entry`, `set_atom_stereo`,
+  `set_bond_stereo`, `set_atom_charge`, `set_entry_mixture`. Manual edits
+  clear stale codec payloads, refresh stereo via `infer_stereo_status()`
+  and, when bonds exist, refresh fragments via connectivity. Bond-less
+  salt drawings keep their fragment count until `set_entry_mixture()`
+  marks them explicitly.
+- `compute_layout()` gives the deterministic schematic grid used by the Qt
+  canvas (connectivity view, not a chemical 2D depiction).
+
+## Qt GUI
+
+`src/gui/main.cpp` (single file, no MOC custom classes): ranking table
+(unchanged) plus entry list, structure editor (`QTextEdit` for MOL/SDF),
+fixture examples loader, add/update, encode/round-trip preview, schematic
+canvas (`MoleculeCanvas`) and manual drawing controls. All buttons drive
+the Workbench methods above; validation issues, codec labels, stereo and
+mixture flags are always visible. Offscreen-safe (no dialogs, no network).
+
+## CLI verbs
+
+```sh
+./build/src/cli/osp_cli --decode smiles "CCO.CC"
+./build/src/cli/osp_cli --roundtrip smiles "C[C@H](N)C"
+./build/src/cli/osp_cli --decode-file mol /tmp/fixture.mol
+./build/src/cli/osp_cli --roundtrip-file sdf /tmp/two.sdf
+```
+
+Windows CMD equivalents use `build\src\cli\osp_cli.exe` with
+drive-letter paths.
+
+## Tests
+
+- `tests/test_molecule.cpp`: bond/mixture contracts, `infer_stereo_status`,
+  connected fragments, mixture/unknown reporting.
+- `tests/test_workbench.cpp`: GUI-action sequences (add/update/duplicate/
+  rename/reidentify/remove), id generation, manual drawing, layout
+  determinism, RDKit build-state reporting.
+- `tests/test_roundtrip.cpp`: fixture SMILES/MOL/SDF stability,
+  unknown-vs-unspecified distinction, out-of-allowlist explicitness, and
+  (when `rdkit_adapter_built()`) native RDKit SMILES/MOL/SDF round trips
+  incl. hand-drawn rebuilds.
+
+## Limitations (explicit, not silent)
+
+- Unspecified E/Z potential (e.g. `CC=CC` with no `/` marks) decodes as
+  `Absent` under both codecs: neither marks potential E/Z without
+  annotation. Explicit `/` (SMILES) and E/Z (core/RDKit) round-trip.
+- MOL E/Z without 2D coordinates may not survive a MOL round trip (V2000
+  infers E/Z from coordinates); SMILES preserves E/Z. RDKit MOL encode
+  does not run a 2D depictor in this milestone.
+- RDKit SDF encode is single-record (`MOL + $$$$`); multi-record inputs
+  decode to a combined mixture and re-encode as one disconnected record
+  with the same fragment count.
+- The RDKit rebuild path supports a closed element vocabulary (see above);
+  anything else fails encoding with an explicit detail string.
+- The fixture encoder covers only its allowlist; hand-drawn molecules
+  need RDKit for encoding.

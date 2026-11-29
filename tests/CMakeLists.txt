@@ -20,6 +20,7 @@ add_executable(osp_tests
   test_eval_extract.cpp
   test_external_compute.cpp
   test_recipe_ladder.cpp
+  test_roundtrip.cpp
 )
 target_link_libraries(osp_tests PRIVATE osp_core)
 if(MSVC)

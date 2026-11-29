@@ -84,11 +84,35 @@ ctest --test-dir build --output-on-failure
 | Option | Default | Needs |
 |---|---|---|
 | `OSP_BUILD_GUI=ON` | OFF | local Qt 6 (`find_package(Qt6)`) |
-| `OSP_WITH_RDKIT=ON` | OFF | local RDKit C++ (adapter lands in milestone 1) |
+| `OSP_WITH_RDKIT=ON` | OFF | local RDKit C++ (`find_package(RDKit)`, SMILES + FileParsers) |
 | `OSP_BUILD_TESTS=ON` | ON | nothing beyond the compiler |
 
 If an optional dependency is requested but not found, CMake emits a warning
 and continues with the core-only build.
+
+### Qt 6 + RDKit build on Windows (isolated SDK)
+
+Windows hosts an isolated conda-forge SDK with Qt 6.12.1 and RDKit 2026.09.3
+at `C:/osp/osp-deps/sdk/Library` (Windows CMD, drive-letter paths):
+
+```bat
+call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOSP_BUILD_GUI=ON -DOSP_WITH_RDKIT=ON -DCMAKE_PREFIX_PATH=C:/osp/osp-deps/sdk/Library
+cmake --build build
+set PATH=C:\osp-deps\sdk\Library\bin;%PATH%
+ctest --test-dir build --output-on-failure
+build\src\cli\osp_cli.exe --roundtrip smiles "CCO.CC"
+set QT_QPA_PLATFORM=offscreen
+build\src\gui\osp_gui.exe
+```
+
+The core-only build (`cmake -S . -B build -G Ninja`, no options) keeps
+working offline with no Qt/RDKit: the workbench falls back to curated
+entries plus the dependency-free fixture educational allowlist, and the
+RDKit gap is reported as `codec-unavailable` / `not-compiled` explicitly.
+
+See `docs/WORKBENCH.md` for the OSP-APP-01 editor workflow, the fixture
+allowlist, round-trip semantics and known limitations.
 
 ## What was exercised (first-draft validation receipt)
 
@@ -120,6 +144,26 @@ CLI verb was exercised on Windows:
 `build\src\cli\osp_cli.exe --list-workbench` prints the four
 `wb-*` synthetic entries with stereo status and source labels plus the
 synthetic provenance line.
+
+## What was exercised (OSP-APP-01 receipt - pending supervisor runs)
+
+OSP-APP-01 (Qt 6 workbench + RDKit SMILES/MOL/SDF round trips) was
+implemented on branch `muse/osp-roadmap` with edits left in the working
+tree. The author's host has **Muse's Bash tool disabled** (Bubblewrap
+cannot start it), so **no compiler, CMake, CTest or Git command was run
+in this session**; all checks below are pending the supervising runner
+on Linux host (Linux) and Windows (Windows):
+
+- Core-only offline build + `ctest` (no Qt/RDKit): `cmake -S . -B build`,
+  `cmake --build build`, `ctest --test-dir build` - must pass incl. the
+  new `test_molecule` bond/mixture cases, `test_workbench` editing-workflow
+  cases and `test_roundtrip` fixture round trips.
+- Qt 6 + RDKit build on Windows with the isolated SDK (see above):
+  `OSP_BUILD_GUI=ON OSP_WITH_RDKIT=ON`, `ctest` incl. native
+  `rdkit_smiles_mol_sdf_round_trips_when_built`, CLI `--decode` /
+  `--roundtrip` for SMILES/MOL/SDF, and an offscreen `osp_gui` smoke start.
+- Fixture allowlist, stereo/mixture semantics and limitations: see
+  `docs/WORKBENCH.md`.
 
 ## Licensing
 

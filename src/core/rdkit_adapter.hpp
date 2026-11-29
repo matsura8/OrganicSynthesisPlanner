@@ -1,12 +1,13 @@
-// Organic Synthesis Planner - RDKit structure-codec adapter (OSP-BUILD-02).
+// Organic Synthesis Planner - RDKit structure-codec adapter (OSP-APP-01).
 // SPDX-License-Identifier: Apache-2.0
 //
-// This is the seam between the workbench StructureCodec interface and the
-// RDKit C++ library. It is compiled ONLY when OSP_WITH_RDKIT=ON and RDKit
-// was found at configure time; the core stays dependency-free otherwise.
-// The adapter never invents stereochemistry: RDKit's stereo perception
-// result maps explicitly onto StereoStatus, and a molecule RDKit cannot
-// classify reports Unknown.
+// This is the seam between the workbench StructureCodec/StructureEncoder
+// interfaces and the RDKit C++ library. The RDKit code path is compiled ONLY
+// when OSP_WITH_RDKIT=ON and RDKit was found at configure time; the core
+// stays dependency-free otherwise. The adapter never invents stereochemistry:
+// RDKit's stereo perception maps explicitly onto StereoStatus (Absent /
+// Specified / Unspecified / Unknown), mixtures report fragment counts, and a
+// molecule RDKit cannot classify reports Unknown.
 #pragma once
 
 #include <optional>
@@ -17,15 +18,28 @@
 
 namespace osp {
 
-// Builds a StructureCodec backed by RDKit. Returns nullopt when this binary
-// was built without the RDKit adapter (OSP_WITH_RDKIT=OFF), so callers keep
-// working offline and can report the gap explicitly.
+// Builds a StructureCodec backed by RDKit (SMILES + MOL + SDF decoding with
+// validated sanitisation, explicit stereo and mixture handling). Returns
+// nullopt when this binary was built without the RDKit adapter
+// (OSP_WITH_RDKIT=OFF), so callers keep working offline and can report the
+// gap explicitly.
 [[nodiscard]] std::optional<StructureCodec> make_rdkit_codec();
+
+// Builds a StructureEncoder backed by RDKit (molecule -> validated SMILES /
+// MOL / SDF). Returns nullopt when built without the RDKit adapter. The
+// encoder rebuilds an RDKit molecule from explicit atoms/bonds/charges and
+// stereo annotations, sanitises it, and serialises; anything it cannot
+// represent fails with an explicit detail string, never a guess.
+[[nodiscard]] std::optional<StructureEncoder> make_rdkit_encoder();
+
+// Builds the matched RDKit decode/encode pair. Returns nullopt when built
+// without the RDKit adapter.
+[[nodiscard]] std::optional<CodecSet> make_rdkit_codec_set();
 
 // True when this build actually contains the RDKit adapter.
 [[nodiscard]] bool rdkit_adapter_built() noexcept;
 
-// Human-readable adapter provenance, e.g. "rdkit-adapter:compiled" or
+// Human-readable adapter provenance, e.g. "rdkit-adapter:compiled ..." or
 // "rdkit-adapter:not-compiled (core-only build)".
 [[nodiscard]] std::string_view rdkit_adapter_provenance() noexcept;
 

@@ -31,9 +31,15 @@ target_compile_features(osp_core PUBLIC cxx_std_20)
 # The RDKit adapter source is always compiled, but the real RDKit code path
 # inside it is enabled only when the option is ON AND RDKit was actually
 # found, so a core-only build stays dependency-free and reports the gap.
+# OSP-APP-01: the adapter needs SMILES + MOL/SDF (FileParsers) + GraphMol.
 if(OSP_WITH_RDKIT AND RDKit_FOUND)
   target_compile_definitions(osp_core PRIVATE OSP_WITH_RDKIT)
   target_link_libraries(osp_core PUBLIC RDKit::SmilesParse)
+  foreach(osp_rdkit_extra_target IN ITEMS RDKit::FileParsers RDKit::GraphMol)
+    if(TARGET ${osp_rdkit_extra_target})
+      target_link_libraries(osp_core PUBLIC ${osp_rdkit_extra_target})
+    endif()
+  endforeach()
   get_target_property(osp_rdkit_library_type RDKit::SmilesParse TYPE)
   if(WIN32 AND osp_rdkit_library_type STREQUAL "SHARED_LIBRARY")
     # RDKit's Windows headers require this for imported data symbols.

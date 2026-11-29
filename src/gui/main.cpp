@@ -1,20 +1,34 @@
-// Organic Synthesis Planner - Qt 6 Widgets shell (first draft stub).
+// Organic Synthesis Planner - Qt 6 molecule workbench (OSP-APP-01).
 // SPDX-License-Identifier: Apache-2.0
 //
 // Configure-optional: built only when OSP_BUILD_GUI=ON and a local Qt 6 is
-// found. Shows the synthetic fixture routes for the selected objective and
-// the safer-reagents toggle. All values are synthetic fixtures.
+// found. Shows synthetic fixture routes plus the full molecule workbench:
+// structure editor (SMILES/MOL/SDF), validated round trips, schematic drawing
+// canvas and manual atom/bond editing. All values are synthetic fixtures or
+// codec results over user-supplied structures; offline and CPU-only.
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QGroupBox>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QSpinBox>
+#include <QSplitter>
 #include <QTableWidget>
-#include <QCheckBox>
+#include <QTextEdit>
 #include <QVBoxLayout>
-#include <QHBoxLayout>
 #include <QWidget>
+
+#include <QPainter>
+#include <QPaintEvent>
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
 
 #include "core/osp/fixtures.hpp"
 #include "core/osp/ranking.hpp"
@@ -30,6 +44,145 @@ QString money(const osp::TriValue<double>& v) {
 QString energy(const osp::TriValue<double>& v) {
     if (!v.known()) return QStringLiteral("<unknown>");
     return QString::number(*v.value, 'f', 1) + QStringLiteral(" kJ/mol");
+}
+
+QString qstr(std::string_view v) {
+    return QString::fromUtf8(v.data(), static_cast<int>(v.size()));
+}
+
+// Schematic drawing canvas (no Qt signals/slots, so no MOC needed). Paints
+// atoms at compute_layout() positions with bonds, wedges and charges. This is
+// a connectivity schematic, not a chemical 2D depiction.
+class MoleculeCanvas : public QWidget {
+  public:
+    explicit MoleculeCanvas(QWidget* parent = nullptr) : QWidget(parent) {
+        setMinimumSize(280, 180);
+    }
+    void set_molecule(const osp::Molecule& m) {
+        mol_ = m;
+        update();
+    }
+
+  protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.fillRect(rect(), Qt::white);
+        if (mol_.atoms.empty()) {
+            p.drawText(rect(), Qt::AlignCenter,
+                       QStringLiteral("no atoms (add via drawing controls)"));
+            return;
+        }
+        const std::vector<osp::Vec2> layout = osp::compute_layout(mol_);
+        if (layout.size() != mol_.atoms.size()) {
+            p.drawText(rect(), Qt::AlignCenter,
+                       QStringLiteral("layout unavailable"));
+            return;
+        }
+        double max_x = 0.0, max_y = 0.0;
+        for (const auto& v : layout) {
+            if (v.x > max_x) max_x = v.x;
+            if (v.y > max_y) max_y = v.y;
+        }
+        const double pad = 30.0;
+        const double w = static_cast<double>(width()) - 2.0 * pad;
+        const double h = static_cast<double>(height()) - 2.0 * pad;
+        const double sx = max_x > 0.0 ? w / max_x : 1.0;
+        const double sy = max_y > 0.0 ? h / max_y : 1.0;
+        const double scale = (sx < sy ? sx : sy);
+        auto to_pt = [&](std::size_t i) {
+            const double x = pad + (max_x > 0.0
+                                        ? layout[i].x * scale +
+                                              (w - max_x * scale) / 2.0
+                                        : w / 2.0);
+            const double y = pad + (max_y > 0.0
+                                        ? layout[i].y * scale +
+                                              (h - max_y * scale) / 2.0
+                                        : h / 2.0);
+            return QPointF(x, y);
+        };
+        auto atom_pos = [&](int idx) -> QPointF {
+            for (std::size_t i = 0; i < mol_.atoms.size(); ++i)
+                if (mol_.atoms[i].index == idx) return to_pt(i);
+            return QPointF(pad, pad);
+        };
+        // Bonds first (under atoms).
+        for (const auto& b : mol_.bonds) {
+            const QPointF a = atom_pos(b.begin);
+            const QPointF c = atom_pos(b.end);
+            if (b.stereo == osp::BondStereo::Up) {
+                QPointF d = c - a;
+                const double len =
+                    std::max(1.0, std::hypot(d.x(), d.y()));
+                QPointF n(-d.y() / len, d.x() / len);
+                QPolygonF tri;
+                tri << a << (c + n * 5.0) << (c - n * 5.0);
+                p.setBrush(Qt::black);
+                p.setPen(Qt::black);
+                p.drawPolygon(tri);
+            } else if (b.stereo == osp::BondStereo::Down) {
+                QPen dash(Qt::black);
+                dash.setStyle(Qt::DashLine);
+                p.setPen(dash);
+                p.drawLine(a, c);
+            } else {
+                QPen pen(Qt::black);
+                pen.setWidth(b.order == osp::BondOrder::Triple ? 3 : 2);
+                p.setPen(pen);
+                p.drawLine(a, c);
+                if (b.order == osp::BondOrder::Double ||
+                    b.order == osp::BondOrder::Aromatic) {
+                    QPointF d = c - a;
+                    const double len =
+                        std::max(1.0, std::hypot(d.x(), d.y()));
+                    QPointF n(-d.y() / len, d.x() / len);
+                    p.drawLine(a + n * 3.0, c + n * 3.0);
+                }
+            }
+            if (b.stereo == osp::BondStereo::E ||
+                b.stereo == osp::BondStereo::Z ||
+                b.stereo == osp::BondStereo::Either ||
+                b.stereo == osp::BondStereo::Unknown) {
+                const QPointF mid = (a + c) / 2.0;
+                p.setPen(Qt::darkBlue);
+                p.drawText(mid + QPointF(4, -4),
+                           qstr(osp::to_string(b.stereo)));
+            }
+        }
+        // Atoms on top.
+        for (std::size_t i = 0; i < mol_.atoms.size(); ++i) {
+            const auto& atom = mol_.atoms[i];
+            const QPointF pt = to_pt(i);
+            p.setBrush(atom.is_stereocentre ? Qt::yellow : Qt::lightGray);
+            p.setPen(Qt::black);
+            p.drawEllipse(pt, 13, 13);
+            QString label = QString::fromStdString(atom.element);
+            if (atom.formal_charge > 0)
+                label += QStringLiteral("+%1").arg(atom.formal_charge);
+            else if (atom.formal_charge < 0)
+                label += QString::number(atom.formal_charge);
+            p.drawText(QRectF(pt.x() - 13, pt.y() - 8, 26, 16),
+                       Qt::AlignCenter, label);
+            if (!atom.configuration.empty()) {
+                p.setPen(Qt::darkGreen);
+                p.drawText(pt + QPointF(14, -10),
+                           QString::fromStdString(atom.configuration));
+                p.setPen(Qt::black);
+            }
+            p.setPen(Qt::darkGray);
+            p.drawText(pt + QPointF(14, 12),
+                       QString::number(atom.index));
+            p.setPen(Qt::black);
+        }
+    }
+
+  private:
+    osp::Molecule mol_;
+};
+
+osp::StructureFormat gui_format(const QString& text) {
+    if (text == QStringLiteral("mol")) return osp::StructureFormat::Mol;
+    if (text == QStringLiteral("sdf")) return osp::StructureFormat::Sdf;
+    return osp::StructureFormat::Smiles;
 }
 
 }  // namespace
@@ -67,7 +220,7 @@ int main(int argc, char** argv) {
     table->setHorizontalHeaderLabels(headers);
     layout->addWidget(table);
 
-    auto refresh = [&] {
+    auto refresh_ranking = [&] {
         osp::RankingRequest req;
         req.primary = osp::parse_objective(objective->currentText().toStdString())
                           .value_or(osp::Objective::ReagentCost);
@@ -99,102 +252,603 @@ int main(int argc, char** argv) {
                     : QStringLiteral("No routes for this target")));
         }
     };
-    QObject::connect(objective, &QComboBox::currentTextChanged, refresh);
-    QObject::connect(safer, &QCheckBox::toggled, refresh);
-    refresh();
+    QObject::connect(objective, &QComboBox::currentTextChanged, refresh_ranking);
+    QObject::connect(safer, &QCheckBox::toggled, refresh_ranking);
+    refresh_ranking();
 
-    // --- Molecule workbench (OSP-BUILD-02) -------------------------------
-    // Offline editing session over curated synthetic fixtures. Structure
-    // strings decode only through the injected RDKit adapter; without it
-    // (core-only build) every attempt reports CodecUnavailable and the
-    // gap is shown explicitly - never silently ignored.
+    // --- Molecule workbench (OSP-APP-01) -------------------------------
+    // Offline editing session: curated starters plus codec-decoded entries.
+    // Every GUI action below drives the same Workbench methods the CLI verbs
+    // and CTest checks use, so all editing paths are exercised without a
+    // display. Codecs: RDKit when compiled, else the dependency-free fixture
+    // allowlist for educational examples; the RDKit gap stays explicit.
     layout->addWidget(new QLabel(QStringLiteral(
-        "Molecule workbench (synthetic fixtures only)")));
+        "Molecule workbench (synthetic fixtures + codec results only)")));
 
-    osp::Workbench wb(osp::make_rdkit_codec().value_or(osp::StructureCodec{}));
+    const QString rdkit_note = qstr(osp::rdkit_adapter_provenance());
+    osp::CodecSet active_codecs;
+    if (auto rdkit = osp::make_rdkit_codec_set()) {
+        active_codecs = *rdkit;
+    } else {
+        active_codecs = osp::make_fixture_codec_set();
+    }
+    osp::Workbench wb(active_codecs);
     for (const auto& e : osp::make_synthetic_workbench_entries())
         wb.add_curated(e.molecule, std::string(e.source));
 
-    auto* wbList = new QListWidget();
-    layout->addWidget(wbList);
+    auto* codecLabel = new QLabel();
+    codecLabel->setWordWrap(true);
+    codecLabel->setText(QStringLiteral("rdkit: %1\nactive: %2")
+                            .arg(rdkit_note,
+                                 QString::fromStdString(wb.codec_provenance())));
+    layout->addWidget(codecLabel);
 
-    auto* wbControls = new QHBoxLayout();
-    auto* structEdit = new QLineEdit();
-    structEdit->setPlaceholderText(QStringLiteral("structure string"));
+    auto* splitter = new QSplitter(Qt::Horizontal);
+    layout->addWidget(splitter);
+
+    // Left: entry list + entry actions.
+    auto* left = new QWidget();
+    auto* leftLayout = new QVBoxLayout(left);
+    leftLayout->addWidget(new QLabel(QStringLiteral("Entries")));
+    auto* entryList = new QListWidget();
+    leftLayout->addWidget(entryList);
+    auto* entryBtns = new QHBoxLayout();
+    auto* removeBtn = new QPushButton(QStringLiteral("Remove"));
+    auto* dupBtn = new QPushButton(QStringLiteral("Duplicate"));
+    auto* clearBtn = new QPushButton(QStringLiteral("Clear"));
+    entryBtns->addWidget(removeBtn);
+    entryBtns->addWidget(dupBtn);
+    entryBtns->addWidget(clearBtn);
+    leftLayout->addLayout(entryBtns);
+    auto* newBtns = new QHBoxLayout();
+    auto* newIdEdit = new QLineEdit();
+    newIdEdit->setPlaceholderText(QStringLiteral("new id"));
+    auto* newBtn = new QPushButton(QStringLiteral("New canvas"));
+    newBtns->addWidget(newIdEdit);
+    newBtns->addWidget(newBtn);
+    leftLayout->addLayout(newBtns);
+    auto* renameRow = new QHBoxLayout();
+    auto* renameEdit = new QLineEdit();
+    renameEdit->setPlaceholderText(QStringLiteral("new name"));
+    auto* renameBtn = new QPushButton(QStringLiteral("Rename"));
+    renameRow->addWidget(renameEdit);
+    renameRow->addWidget(renameBtn);
+    leftLayout->addLayout(renameRow);
+    auto* reidRow = new QHBoxLayout();
+    auto* reidEdit = new QLineEdit();
+    reidEdit->setPlaceholderText(QStringLiteral("new id"));
+    auto* reidBtn = new QPushButton(QStringLiteral("Reidentify"));
+    reidRow->addWidget(reidEdit);
+    reidRow->addWidget(reidBtn);
+    leftLayout->addLayout(reidRow);
+    auto* detailLabel = new QLabel();
+    detailLabel->setWordWrap(true);
+    leftLayout->addWidget(detailLabel);
+    splitter->addWidget(left);
+
+    // Right: structure editor + round trips + canvas + manual drawing.
+    auto* right = new QWidget();
+    auto* rightLayout = new QVBoxLayout(right);
+    rightLayout->addWidget(new QLabel(QStringLiteral("Structure editor")));
+    auto* structEdit = new QTextEdit();
+    structEdit->setPlaceholderText(
+        QStringLiteral("SMILES (one line) or MOL/SDF block"));
+    structEdit->setMaximumHeight(110);
+    rightLayout->addWidget(structEdit);
+    auto* editRow = new QHBoxLayout();
     auto* formatBox = new QComboBox();
     for (auto name : {"smiles", "mol", "sdf"})
         formatBox->addItem(QString::fromLatin1(name));
-    auto* addBtn = new QPushButton(QStringLiteral("Add from structure"));
-    wbControls->addWidget(structEdit);
-    wbControls->addWidget(formatBox);
-    wbControls->addWidget(addBtn);
-    layout->addLayout(wbControls);
+    auto* exampleBox = new QComboBox();
+    for (const auto& s : osp::fixture_example_smiles())
+        exampleBox->addItem(QString::fromStdString(s));
+    exampleBox->addItem(QStringLiteral("mol: ethanol fixture"));
+    exampleBox->addItem(QStringLiteral("mol: chiral specified fixture"));
+    exampleBox->addItem(QStringLiteral("mol: chiral unspecified fixture"));
+    exampleBox->addItem(QStringLiteral("mol: mixture fixture"));
+    exampleBox->addItem(QStringLiteral("sdf: two-record fixture"));
+    auto* loadExBtn = new QPushButton(QStringLiteral("Load example"));
+    auto* addBtn = new QPushButton(QStringLiteral("Add"));
+    auto* updateBtn = new QPushButton(QStringLiteral("Update selected"));
+    editRow->addWidget(formatBox);
+    editRow->addWidget(exampleBox);
+    editRow->addWidget(loadExBtn);
+    editRow->addWidget(addBtn);
+    editRow->addWidget(updateBtn);
+    rightLayout->addLayout(editRow);
+    auto* editStatus = new QLabel();
+    editStatus->setWordWrap(true);
+    rightLayout->addWidget(editStatus);
+
+    rightLayout->addWidget(new QLabel(QStringLiteral("Round-trip preview")));
+    auto* rtRow = new QHBoxLayout();
+    auto* rtFormatBox = new QComboBox();
+    for (auto name : {"smiles", "mol", "sdf"})
+        rtFormatBox->addItem(QString::fromLatin1(name));
+    auto* encodeBtn = new QPushButton(QStringLiteral("Encode selected"));
+    auto* rtBtn = new QPushButton(QStringLiteral("Round-trip check"));
+    rtRow->addWidget(rtFormatBox);
+    rtRow->addWidget(encodeBtn);
+    rtRow->addWidget(rtBtn);
+    rightLayout->addLayout(rtRow);
+    auto* previewEdit = new QTextEdit();
+    previewEdit->setReadOnly(true);
+    previewEdit->setMaximumHeight(110);
+    rightLayout->addWidget(previewEdit);
+    auto* rtStatus = new QLabel();
+    rtStatus->setWordWrap(true);
+    rightLayout->addWidget(rtStatus);
+
+    rightLayout->addWidget(
+        new QLabel(QStringLiteral("Drawing canvas (schematic)")));
+    auto* canvas = new MoleculeCanvas();
+    rightLayout->addWidget(canvas);
+
+    auto* drawBox = new QGroupBox(QStringLiteral("Manual drawing"));
+    auto* drawLayout = new QVBoxLayout(drawBox);
+    auto* atomRow = new QHBoxLayout();
+    auto* elemBox = new QComboBox();
+    for (auto e : {"C", "N", "O", "H", "S", "P", "F", "Cl", "Br", "I", "Na",
+                   "*"})
+        elemBox->addItem(QString::fromLatin1(e));
+    auto* chargeSpin = new QSpinBox();
+    chargeSpin->setRange(-3, 3);
+    chargeSpin->setPrefix(QStringLiteral("charge "));
+    auto* addAtomBtn = new QPushButton(QStringLiteral("Add atom"));
+    auto* rmAtomSpin = new QSpinBox();
+    rmAtomSpin->setRange(0, 999);
+    rmAtomSpin->setPrefix(QStringLiteral("atom "));
+    auto* rmAtomBtn = new QPushButton(QStringLiteral("Remove atom"));
+    atomRow->addWidget(elemBox);
+    atomRow->addWidget(chargeSpin);
+    atomRow->addWidget(addAtomBtn);
+    atomRow->addWidget(rmAtomSpin);
+    atomRow->addWidget(rmAtomBtn);
+    drawLayout->addLayout(atomRow);
+    auto* bondRow = new QHBoxLayout();
+    auto* beginSpin = new QSpinBox();
+    beginSpin->setRange(0, 999);
+    beginSpin->setPrefix(QStringLiteral("begin "));
+    auto* endSpin = new QSpinBox();
+    endSpin->setRange(0, 999);
+    endSpin->setPrefix(QStringLiteral("end "));
+    auto* orderBox = new QComboBox();
+    for (auto o : {"single", "double", "triple", "aromatic"})
+        orderBox->addItem(QString::fromLatin1(o));
+    auto* addBondBtn = new QPushButton(QStringLiteral("Add bond"));
+    auto* rmBondSpin = new QSpinBox();
+    rmBondSpin->setRange(0, 999);
+    rmBondSpin->setPrefix(QStringLiteral("bond "));
+    auto* rmBondBtn = new QPushButton(QStringLiteral("Remove bond"));
+    bondRow->addWidget(beginSpin);
+    bondRow->addWidget(endSpin);
+    bondRow->addWidget(orderBox);
+    bondRow->addWidget(addBondBtn);
+    bondRow->addWidget(rmBondSpin);
+    bondRow->addWidget(rmBondBtn);
+    drawLayout->addLayout(bondRow);
+    auto* stereoRow = new QHBoxLayout();
+    auto* scAtomSpin = new QSpinBox();
+    scAtomSpin->setRange(0, 999);
+    scAtomSpin->setPrefix(QStringLiteral("atom "));
+    auto* centreCheck = new QCheckBox(QStringLiteral("centre"));
+    auto* configBox = new QComboBox();
+    configBox->addItem(QStringLiteral("(none)"));
+    configBox->addItem(QStringLiteral("@"));
+    configBox->addItem(QStringLiteral("@@"));
+    auto* atomStereoBtn = new QPushButton(QStringLiteral("Set atom stereo"));
+    auto* sbBondSpin = new QSpinBox();
+    sbBondSpin->setRange(0, 999);
+    sbBondSpin->setPrefix(QStringLiteral("bond "));
+    auto* sbStereoBox = new QComboBox();
+    for (auto s : {"none", "up", "down", "E", "Z", "either", "unknown"})
+        sbStereoBox->addItem(QString::fromLatin1(s));
+    auto* bondStereoBtn = new QPushButton(QStringLiteral("Set bond stereo"));
+    stereoRow->addWidget(scAtomSpin);
+    stereoRow->addWidget(centreCheck);
+    stereoRow->addWidget(configBox);
+    stereoRow->addWidget(atomStereoBtn);
+    stereoRow->addWidget(sbBondSpin);
+    stereoRow->addWidget(sbStereoBox);
+    stereoRow->addWidget(bondStereoBtn);
+    drawLayout->addLayout(stereoRow);
+    auto* mixRow = new QHBoxLayout();
+    auto* fragSpin = new QSpinBox();
+    fragSpin->setRange(1, 99);
+    fragSpin->setPrefix(QStringLiteral("fragments "));
+    auto* mixBtn = new QPushButton(QStringLiteral("Mark mixture"));
+    mixRow->addWidget(fragSpin);
+    mixRow->addWidget(mixBtn);
+    mixRow->addStretch();
+    drawLayout->addLayout(mixRow);
+    auto* drawStatus = new QLabel();
+    drawStatus->setWordWrap(true);
+    drawLayout->addWidget(drawStatus);
+    rightLayout->addWidget(drawBox);
+    splitter->addWidget(right);
 
     auto* wbStatus = new QLabel();
+    wbStatus->setWordWrap(true);
     layout->addWidget(wbStatus);
 
-    // Single source for the codec label; re-evaluated on every refresh so
-    // no dangling reference to a temporary string_view is ever held.
-    auto codec_note = [] {
-        return QStringLiteral("codec: %1")
-            .arg(QString::fromUtf8(osp::rdkit_adapter_provenance().data(),
-                                   static_cast<int>(
-                                       osp::rdkit_adapter_provenance().size())));
-    };
+    auto selected_index = [&]() -> int { return entryList->currentRow(); };
 
     auto wbRefresh = [&] {
-        wbList->clear();
+        const int keep = entryList->currentRow();
+        entryList->blockSignals(true);
+        entryList->clear();
         for (const auto& e : wb.entries()) {
-            wbList->addItem(QStringLiteral("%1  [%2]  stereo=%3  src=%4")
-                                .arg(e.molecule.id.c_str(),
-                                     e.molecule.name.c_str(),
-                                     QString::fromStdString(std::string(osp::to_string(e.molecule.stereo))),
-                                     e.source.c_str()));
+            const auto& m = e.molecule;
+            QString mix;
+            if (!m.mixture_known)
+                mix = QStringLiteral("mix=unknown");
+            else if (m.is_mixture)
+                mix = QStringLiteral("mix=yes(%1)").arg(m.fragment_count);
+            else
+                mix = QStringLiteral("mix=no");
+            entryList->addItem(
+                QStringLiteral("%1  [%2]  stereo=%3  %4  atoms=%5 bonds=%6")
+                    .arg(e.molecule.id.c_str(), e.molecule.name.c_str(),
+                         qstr(osp::to_string(e.molecule.stereo)), mix,
+                         QString::number(e.molecule.atoms.size()),
+                         QString::number(e.molecule.bonds.size())));
+        }
+        if (keep >= 0 && keep < entryList->count())
+            entryList->setCurrentRow(keep);
+        else if (entryList->count() > 0 && entryList->currentRow() < 0)
+            entryList->setCurrentRow(0);
+        entryList->blockSignals(false);
+        const int sel = entryList->currentRow();
+        if (sel >= 0 && static_cast<std::size_t>(sel) < wb.entries().size()) {
+            const auto& e = wb.entries()[static_cast<std::size_t>(sel)];
+            const auto& m = e.molecule;
+            detailLabel->setText(
+                QStringLiteral("id=%1 name=%2\nstereo=%3 atoms=%4 bonds=%5 "
+                               "centres=%6\nmixture: known=%7 is_mix=%8 "
+                               "fragments=%9\nsource=%10 format=%11\ncodec=%12")
+                    .arg(m.id.c_str(), m.name.c_str(),
+                         qstr(osp::to_string(m.stereo)),
+                         QString::number(m.atoms.size()),
+                         QString::number(m.bonds.size()),
+                         QString::number(m.stereocentre_count()),
+                         m.mixture_known ? QStringLiteral("yes")
+                                         : QStringLiteral("no"),
+                         m.is_mixture ? QStringLiteral("yes")
+                                      : QStringLiteral("no"),
+                         QString::number(m.fragment_count),
+                         e.source.c_str(),
+                         e.format.has_value()
+                             ? qstr(osp::to_string(*e.format))
+                             : QStringLiteral("(curated/manual)"),
+                         m.codec_provenance.empty()
+                             ? QStringLiteral("(none)")
+                             : QString::fromStdString(m.codec_provenance)));
+            canvas->set_molecule(m);
+        } else {
+            detailLabel->setText(QStringLiteral("(no entry selected)"));
+            canvas->set_molecule(osp::Molecule{});
         }
         const auto issues = wb.validate();
-        QString status = codec_note();
-        if (issues.empty()) {
-            status += QStringLiteral("  |  validation: ok (%1 entries)")
-                          .arg(wb.size());
-        } else {
-            status += QStringLiteral("  |  validation issues:");
-            for (const auto& issue : issues)
-                status += QStringLiteral(" [%1: %2]")
-                              .arg(issue.molecule_id.c_str(),
-                                   issue.message.c_str());
-        }
+        QString status =
+            QStringLiteral("validation: %1 (%2 entries)")
+                .arg(issues.empty() ? QStringLiteral("ok")
+                                    : QStringLiteral("%1 issue(s)").arg(
+                                          issues.size()),
+                     QString::number(wb.size()));
+        for (const auto& issue : issues)
+            status += QStringLiteral("\n[%1: %2]")
+                          .arg(issue.molecule_id.c_str(),
+                               issue.message.c_str());
         wbStatus->setText(status);
     };
 
+    QObject::connect(entryList, &QListWidget::currentRowChanged,
+                     [&](int) { wbRefresh(); });
+    QObject::connect(loadExBtn, &QPushButton::clicked, [&] {
+        const QString ex = exampleBox->currentText();
+        if (ex == QStringLiteral("mol: ethanol fixture")) {
+            structEdit->setPlainText(
+                QString::fromStdString(osp::fixture_mol_ethanol()));
+            formatBox->setCurrentText(QStringLiteral("mol"));
+        } else if (ex == QStringLiteral("mol: chiral specified fixture")) {
+            structEdit->setPlainText(
+                QString::fromStdString(osp::fixture_mol_chiral_specified()));
+            formatBox->setCurrentText(QStringLiteral("mol"));
+        } else if (ex == QStringLiteral("mol: chiral unspecified fixture")) {
+            structEdit->setPlainText(QString::fromStdString(
+                osp::fixture_mol_chiral_unspecified()));
+            formatBox->setCurrentText(QStringLiteral("mol"));
+        } else if (ex == QStringLiteral("mol: mixture fixture")) {
+            structEdit->setPlainText(
+                QString::fromStdString(osp::fixture_mol_mixture()));
+            formatBox->setCurrentText(QStringLiteral("mol"));
+        } else if (ex == QStringLiteral("sdf: two-record fixture")) {
+            structEdit->setPlainText(
+                QString::fromStdString(osp::fixture_sdf_two_records()));
+            formatBox->setCurrentText(QStringLiteral("sdf"));
+        } else {
+            structEdit->setPlainText(ex);
+            formatBox->setCurrentText(QStringLiteral("smiles"));
+        }
+        editStatus->setText(QStringLiteral("example loaded"));
+    });
     QObject::connect(addBtn, &QPushButton::clicked, [&] {
-        const std::string text = structEdit->text().toStdString();
-        if (text.empty()) {
-            wbStatus->setText(codec_note() + QStringLiteral(
-                "  |  add: empty structure string (nothing added)"));
+        const std::string text = structEdit->toPlainText().toStdString();
+        if (text.empty() ||
+            text.find_first_not_of(" \t\r\n") == std::string::npos) {
+            editStatus->setText(
+                QStringLiteral("add: empty structure string (nothing added)"));
             return;
         }
-        const osp::StructureFormat format =
-            formatBox->currentText() == QStringLiteral("mol")
-                ? osp::StructureFormat::Mol
-                : (formatBox->currentText() == QStringLiteral("sdf")
-                       ? osp::StructureFormat::Sdf
-                       : osp::StructureFormat::Smiles);
         const osp::DecodeStatus st = wb.add_from_structure(
-            text, format, "gui:manual-entry");
+            text, gui_format(formatBox->currentText()), "gui:manual-entry");
         if (st == osp::DecodeStatus::Ok) {
             structEdit->clear();
+            editStatus->setText(QStringLiteral("add: ok"));
             wbRefresh();
         } else {
-            wbStatus->setText(codec_note() + QStringLiteral(
-                "  |  add failed: %1").arg(
-                QString::fromUtf8(osp::to_string(st).data(),
-                                  static_cast<int>(
-                                      osp::to_string(st).size()))));
+            editStatus->setText(QStringLiteral("add failed: %1")
+                                    .arg(qstr(osp::to_string(st))));
         }
     });
-    wbRefresh();
+    QObject::connect(updateBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        if (sel < 0) {
+            editStatus->setText(
+                QStringLiteral("update: no entry selected"));
+            return;
+        }
+        const std::string text = structEdit->toPlainText().toStdString();
+        if (text.empty() ||
+            text.find_first_not_of(" \t\r\n") == std::string::npos) {
+            editStatus->setText(QStringLiteral(
+                "update: empty structure string (nothing changed)"));
+            return;
+        }
+        const osp::DecodeStatus st = wb.update_from_structure(
+            static_cast<std::size_t>(sel), text,
+            gui_format(formatBox->currentText()), "gui:manual-edit");
+        editStatus->setText(st == osp::DecodeStatus::Ok
+                                ? QStringLiteral("update: ok")
+                                : QStringLiteral("update failed: %1")
+                                      .arg(qstr(osp::to_string(st))));
+        wbRefresh();
+    });
+    QObject::connect(removeBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        if (sel < 0 || !wb.remove_entry(static_cast<std::size_t>(sel))) {
+            editStatus->setText(QStringLiteral("remove: no entry selected"));
+            return;
+        }
+        editStatus->setText(QStringLiteral("remove: ok"));
+        wbRefresh();
+    });
+    QObject::connect(clearBtn, &QPushButton::clicked, [&] {
+        wb.clear();
+        editStatus->setText(QStringLiteral("clear: ok"));
+        wbRefresh();
+    });
+    QObject::connect(dupBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        if (sel < 0) {
+            editStatus->setText(
+                QStringLiteral("duplicate: no entry selected"));
+            return;
+        }
+        const std::string base =
+            wb.entries()[static_cast<std::size_t>(sel)].molecule.id;
+        std::string cand = base + "-copy";
+        int n = 2;
+        while (wb.find_by_id(cand).has_value())
+            cand = base + "-copy" + std::to_string(n++);
+        if (wb.duplicate_entry(static_cast<std::size_t>(sel), cand)) {
+            editStatus->setText(
+                QStringLiteral("duplicate: ok (%1)").arg(cand.c_str()));
+            wbRefresh();
+        } else {
+            editStatus->setText(QStringLiteral("duplicate failed"));
+        }
+    });
+    QObject::connect(newBtn, &QPushButton::clicked, [&] {
+        std::string id = newIdEdit->text().toStdString();
+        if (id.empty()) {
+            int n = 1;
+            while (wb.find_by_id("drawing-" + std::to_string(n)).has_value())
+                ++n;
+            id = "drawing-" + std::to_string(n);
+        }
+        wb.add_empty(id, "Drawing " + id, "gui:manual-drawing");
+        newIdEdit->clear();
+        editStatus->setText(
+            QStringLiteral("new canvas: ok (%1)").arg(id.c_str()));
+        wbRefresh();
+    });
+    QObject::connect(renameBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        const std::string name = renameEdit->text().toStdString();
+        if (sel < 0 || !wb.rename_entry(static_cast<std::size_t>(sel), name)) {
+            editStatus->setText(QStringLiteral(
+                "rename: need a selected entry and a non-empty name"));
+            return;
+        }
+        renameEdit->clear();
+        editStatus->setText(QStringLiteral("rename: ok"));
+        wbRefresh();
+    });
+    QObject::connect(reidBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        const std::string nid = reidEdit->text().toStdString();
+        if (sel < 0 || !wb.reidentify_entry(static_cast<std::size_t>(sel), nid)) {
+            editStatus->setText(QStringLiteral(
+                "reidentify: need a selected entry and a non-empty id"));
+            return;
+        }
+        reidEdit->clear();
+        editStatus->setText(QStringLiteral("reidentify: ok"));
+        wbRefresh();
+    });
+    QObject::connect(encodeBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        if (sel < 0) {
+            rtStatus->setText(QStringLiteral("encode: no entry selected"));
+            return;
+        }
+        std::string detail;
+        const auto text = wb.encode_entry(static_cast<std::size_t>(sel),
+                                          gui_format(rtFormatBox->currentText()),
+                                          detail);
+        if (text) {
+            previewEdit->setPlainText(QString::fromStdString(*text));
+            rtStatus->setText(
+                QStringLiteral("encode: ok (%1)").arg(detail.c_str()));
+        } else {
+            previewEdit->clear();
+            rtStatus->setText(
+                QStringLiteral("encode failed: %1").arg(detail.c_str()));
+        }
+    });
+    QObject::connect(rtBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        if (sel < 0) {
+            rtStatus->setText(QStringLiteral("round trip: no entry selected"));
+            return;
+        }
+        const osp::RoundTripReport rep = wb.round_trip_entry(
+            static_cast<std::size_t>(sel),
+            gui_format(rtFormatBox->currentText()));
+        previewEdit->setPlainText(QString::fromStdString(rep.encoded_text));
+        rtStatus->setText(QStringLiteral("%1: %2")
+                              .arg(rep.stable() ? QStringLiteral("STABLE")
+                                                : QStringLiteral("UNSTABLE"),
+                                   QString::fromStdString(rep.detail)));
+    });
+    QObject::connect(addAtomBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        if (sel < 0) {
+            drawStatus->setText(QStringLiteral("add atom: no entry selected"));
+            return;
+        }
+        const bool ok = wb.add_atom_to_entry(
+            static_cast<std::size_t>(sel),
+            elemBox->currentText().toStdString(), chargeSpin->value(), false);
+        drawStatus->setText(ok ? QStringLiteral("add atom: ok")
+                               : QStringLiteral("add atom failed"));
+        wbRefresh();
+    });
+    QObject::connect(rmAtomBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        if (sel < 0) {
+            drawStatus->setText(
+                QStringLiteral("remove atom: no entry selected"));
+            return;
+        }
+        const bool ok = wb.remove_atom_from_entry(
+            static_cast<std::size_t>(sel), rmAtomSpin->value());
+        drawStatus->setText(ok ? QStringLiteral("remove atom: ok")
+                               : QStringLiteral("remove atom failed "
+                                                "(bad atom index?)"));
+        wbRefresh();
+    });
+    QObject::connect(addBondBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        if (sel < 0) {
+            drawStatus->setText(QStringLiteral("add bond: no entry selected"));
+            return;
+        }
+        osp::BondOrder order = osp::BondOrder::Single;
+        const QString o = orderBox->currentText();
+        if (o == QStringLiteral("double"))
+            order = osp::BondOrder::Double;
+        else if (o == QStringLiteral("triple"))
+            order = osp::BondOrder::Triple;
+        else if (o == QStringLiteral("aromatic"))
+            order = osp::BondOrder::Aromatic;
+        const bool ok = wb.add_bond_to_entry(
+            static_cast<std::size_t>(sel), beginSpin->value(),
+            endSpin->value(), order, osp::BondStereo::None);
+        drawStatus->setText(ok ? QStringLiteral("add bond: ok")
+                               : QStringLiteral("add bond failed (bad indices "
+                                                "or duplicate?)"));
+        wbRefresh();
+    });
+    QObject::connect(rmBondBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        if (sel < 0) {
+            drawStatus->setText(
+                QStringLiteral("remove bond: no entry selected"));
+            return;
+        }
+        const bool ok = wb.remove_bond_from_entry(
+            static_cast<std::size_t>(sel),
+            static_cast<std::size_t>(rmBondSpin->value()));
+        drawStatus->setText(ok ? QStringLiteral("remove bond: ok")
+                               : QStringLiteral("remove bond failed "
+                                                "(bad bond index?)"));
+        wbRefresh();
+    });
+    QObject::connect(atomStereoBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        if (sel < 0) {
+            drawStatus->setText(
+                QStringLiteral("atom stereo: no entry selected"));
+            return;
+        }
+        std::string cfg;
+        if (configBox->currentText() != QStringLiteral("(none)"))
+            cfg = configBox->currentText().toStdString();
+        const bool ok = wb.set_atom_stereo(
+            static_cast<std::size_t>(sel), scAtomSpin->value(),
+            centreCheck->isChecked(), cfg);
+        drawStatus->setText(ok ? QStringLiteral("atom stereo: ok")
+                               : QStringLiteral("atom stereo failed "
+                                                "(bad atom index?)"));
+        wbRefresh();
+    });
+    QObject::connect(bondStereoBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        if (sel < 0) {
+            drawStatus->setText(
+                QStringLiteral("bond stereo: no entry selected"));
+            return;
+        }
+        osp::BondStereo st = osp::BondStereo::None;
+        const QString s = sbStereoBox->currentText();
+        if (s == QStringLiteral("up"))
+            st = osp::BondStereo::Up;
+        else if (s == QStringLiteral("down"))
+            st = osp::BondStereo::Down;
+        else if (s == QStringLiteral("E"))
+            st = osp::BondStereo::E;
+        else if (s == QStringLiteral("Z"))
+            st = osp::BondStereo::Z;
+        else if (s == QStringLiteral("either"))
+            st = osp::BondStereo::Either;
+        else if (s == QStringLiteral("unknown"))
+            st = osp::BondStereo::Unknown;
+        const bool ok = wb.set_bond_stereo(
+            static_cast<std::size_t>(sel),
+            static_cast<std::size_t>(sbBondSpin->value()), st);
+        drawStatus->setText(ok ? QStringLiteral("bond stereo: ok")
+                               : QStringLiteral("bond stereo failed "
+                                                "(bad bond index?)"));
+        wbRefresh();
+    });
+    QObject::connect(mixBtn, &QPushButton::clicked, [&] {
+        const int sel = selected_index();
+        if (sel < 0) {
+            drawStatus->setText(QStringLiteral("mixture: no entry selected"));
+            return;
+        }
+        const bool ok = wb.set_entry_mixture(
+            static_cast<std::size_t>(sel),
+            static_cast<std::size_t>(fragSpin->value()));
+        drawStatus->setText(ok ? QStringLiteral("mixture: ok")
+                               : QStringLiteral("mixture failed"));
+        wbRefresh();
+    });
 
-    window.resize(900, 480);
+    wbRefresh();
+    window.resize(1180, 860);
     window.show();
     return app.exec();
 }

@@ -6,6 +6,7 @@
 // no model. All numbers and substance labels are illustrative.
 // Uses only <iostream>/<string> so the project builds under strict C++20
 // on MSVC, clang and gcc without format-library availability differences.
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <sstream>
@@ -48,6 +49,15 @@ void print_usage() {
         "       osp_cli --recipe-ladder [--holdout <dim>]  (fixed semi/DFT/wavefunction\n"
         "               baselines vs interpretable selector on synthetic molecular\n"
         "               fixtures; grouped holdout metrics + actual engine availability)\n"
+        "       osp_cli --decode <format> <structure>     (workbench decode via the\n"
+        "               active codec: RDKit when compiled, else the fixture\n"
+        "               educational allowlist; same path as the Qt workbench)\n"
+        "       osp_cli --roundtrip <format> <structure>  (decode + encode +\n"
+        "               re-decode with stereo/mixture stability; same path as Qt)\n"
+        "       osp_cli --decode-file <format> <path>     (as --decode, reading the\n"
+        "               structure from a local file: use for MOL/SDF blocks)\n"
+        "       osp_cli --roundtrip-file <format> <path>  (as --roundtrip from file)\n"
+        "formats: smiles | mol | sdf\n"
         "objectives: reagent-cost | energy | step-count | safer-reagents\n"
         "holdout dims: paper | patent-family | scaffold (default scaffold)\n"
         "All cost/energy/hazard values are SYNTHETIC fixtures, not predictions.\n";
@@ -356,6 +366,93 @@ int run_recipe_ladder(const std::string& dim_name) {
     return 0;
 }
 
+// OSP-APP-01: workbench decode / round-trip verbs. These drive the same
+// Workbench methods as the Qt GUI (add_from_structure, encode_entry,
+// round_trip_entry), so the GUI editing paths are reproducible from the CLI
+// and from CTest without a display. Codec selection matches the GUI: RDKit
+// when compiled, else the dependency-free fixture educational allowlist.
+osp::CodecSet active_cli_codecs() {
+    if (auto rdkit = osp::make_rdkit_codec_set()) return *rdkit;
+    return osp::make_fixture_codec_set();
+}
+
+void print_molecule_summary(const osp::Molecule& m) {
+    std::cout << "  id:       " << m.id << "\n";
+    std::cout << "  name:     " << m.name << "\n";
+    std::cout << "  stereo:   " << osp::to_string(m.stereo) << "\n";
+    std::cout << "  atoms:    " << m.atoms.size() << "  bonds: "
+              << m.bonds.size() << "  centres: " << m.stereocentre_count()
+              << "\n";
+    std::cout << "  mixture:  known=" << (m.mixture_known ? "yes" : "no")
+              << " is_mixture=" << (m.is_mixture ? "yes" : "no")
+              << " fragments=" << m.fragment_count << "\n";
+    if (!m.fragment_smiles.empty()) {
+        std::cout << "  frag_smiles:";
+        for (const auto& f : m.fragment_smiles) std::cout << " [" << f << "]";
+        std::cout << "\n";
+    }
+    if (!m.canonical_smiles.empty())
+        std::cout << "  canonical: " << m.canonical_smiles << "\n";
+    if (!m.codec_provenance.empty())
+        std::cout << "  codec:     " << m.codec_provenance << "\n";
+}
+
+int run_decode(const std::string& format_name, const std::string& structure) {
+    const auto format = osp::parse_structure_format(format_name);
+    if (!format) {
+        std::cerr << "unknown format: " << format_name
+                  << " (smiles | mol | sdf)\n";
+        return 2;
+    }
+    osp::Workbench wb(active_cli_codecs());
+    std::cout << "rdkit:  " << osp::rdkit_adapter_provenance() << "\n";
+    std::cout << "active: " << wb.codec_provenance() << "\n";
+    const osp::DecodeStatus st =
+        wb.add_from_structure(structure, *format, "cli:decode");
+    std::cout << "decode: " << osp::to_string(st) << "\n";
+    if (st != osp::DecodeStatus::Ok || wb.entries().empty()) return 0;
+    print_molecule_summary(wb.entries().front().molecule);
+    for (const auto& issue : wb.validate())
+        std::cout << "  [validate] " << issue.molecule_id << ": "
+                  << issue.message << "\n";
+    return 0;
+}
+
+int run_roundtrip(const std::string& format_name,
+                  const std::string& structure) {
+    const auto format = osp::parse_structure_format(format_name);
+    if (!format) {
+        std::cerr << "unknown format: " << format_name
+                  << " (smiles | mol | sdf)\n";
+        return 2;
+    }
+    osp::Workbench wb(active_cli_codecs());
+    std::cout << "rdkit:  " << osp::rdkit_adapter_provenance() << "\n";
+    std::cout << "active: " << wb.codec_provenance() << "\n";
+    const osp::DecodeStatus st =
+        wb.add_from_structure(structure, *format, "cli:roundtrip");
+    std::cout << "decode: " << osp::to_string(st) << "\n";
+    if (st != osp::DecodeStatus::Ok || wb.entries().empty()) return 0;
+    const osp::RoundTripReport rep = wb.round_trip_entry(0, *format);
+    std::cout << (rep.stable() ? "STABLE: " : "UNSTABLE: ") << rep.detail
+              << "\n";
+    if (!rep.encoded_text.empty()) {
+        std::cout << "--- encoded (" << format_name << ") ---\n"
+                  << rep.encoded_text;
+        if (rep.encoded_text.back() != '\n') std::cout << "\n";
+        std::cout << "--- end ---\n";
+    }
+    return 0;
+}
+
+std::optional<std::string> read_local_file(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return std::nullopt;
+    std::ostringstream buf;
+    buf << in.rdbuf();
+    return buf.str();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -460,6 +557,40 @@ int main(int argc, char** argv) {
             std::cout << "provenance: "
                       << osp::synthetic_workbench_provenance() << "\n";
             return 0;
+        }
+        if (a == "--decode") {
+            std::string format, structure;
+            if (!next(format)) return 2;
+            if (!next(structure)) return 2;
+            return run_decode(format, structure);
+        }
+        if (a == "--roundtrip") {
+            std::string format, structure;
+            if (!next(format)) return 2;
+            if (!next(structure)) return 2;
+            return run_roundtrip(format, structure);
+        }
+        if (a == "--decode-file") {
+            std::string format, path;
+            if (!next(format)) return 2;
+            if (!next(path)) return 2;
+            const auto text = read_local_file(path);
+            if (!text) {
+                std::cerr << "cannot read file: " << path << "\n";
+                return 2;
+            }
+            return run_decode(format, *text);
+        }
+        if (a == "--roundtrip-file") {
+            std::string format, path;
+            if (!next(format)) return 2;
+            if (!next(path)) return 2;
+            const auto text = read_local_file(path);
+            if (!text) {
+                std::cerr << "cannot read file: " << path << "\n";
+                return 2;
+            }
+            return run_roundtrip(format, *text);
         }
         if (a == "--recipe-ladder") {
             std::string dim = "scaffold";

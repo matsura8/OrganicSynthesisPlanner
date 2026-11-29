@@ -1,13 +1,19 @@
-// Organic Synthesis Planner - reproducible route export (OSP-BUILD-07).
+// Organic Synthesis Planner - reproducible route export (OSP-BUILD-07,
+// OSP-APP-06 accounting mode).
 // SPDX-License-Identifier: Apache-2.0
 //
 // Deterministic, offline, CPU-only export of the curated fixture dataset.
-// Output is byte-stable across runs and platforms: routes and steps are
-// emitted in id order, all four objectives are shown per route, and unknown
-// values stay the literal token "unknown" (never zero-filled).
+// Default mode (no flags) is the byte-stable first-draft v1 table: routes
+// emitted in id order with all four objectives and unknowns as the literal
+// token "unknown" (never zero-filled). The additive --accounting mode
+// exports the approved searched-route batch accounting (material balances,
+// yield-scaled costs, completed utilities, barrier/enthalpy separation)
+// for one target via the shared export_accounting_csv() helpers.
+// Default output is unchanged by the accounting mode.
 #include "core/osp/fixtures.hpp"
 #include "core/osp/ranking.hpp"
 #include "core/osp/route.hpp"
+#include "core/osp/route_compare.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -66,8 +72,76 @@ std::string stereo_join(const osp::Dataset& ds, const osp::Route& route) {
 
 int main(int argc, char** argv) {
     std::string out_path;
-    for (int i = 1; i < argc; ++i)
-        if (std::string(argv[i]) == "--out" && i + 1 < argc) out_path = argv[++i];
+    std::string target = "mol-target";
+    std::string step_out;
+    double batch_mol = 0.0;
+    bool accounting = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--out" && i + 1 < argc) {
+            out_path = argv[++i];
+        } else if (a == "--target" && i + 1 < argc) {
+            target = argv[++i];
+        } else if (a == "--step-out" && i + 1 < argc) {
+            step_out = argv[++i];
+        } else if (a == "--batch-mol" && i + 1 < argc) {
+            try {
+                batch_mol = std::stod(argv[++i]);
+            } catch (const std::exception&) {
+                std::cerr << "invalid --batch-mol value\n";
+                return 2;
+            }
+        } else if (a == "--accounting") {
+            accounting = true;
+        }
+    }
+
+    if (accounting) {
+        osp::SearchOptions opt;
+        osp::RouteComparison cmp;
+        if (batch_mol > 0.0) {
+            osp::Scenario sc = osp::make_approved_scenario();
+            sc.batch_mol = batch_mol;
+            cmp = osp::compare_routes(
+                osp::make_approved_dataset(), osp::make_approved_corpus(),
+                osp::make_approved_inventory(), sc,
+                osp::make_approved_board(),
+                osp::make_approved_retrieval_index(), target,
+                osp::SearchBounds{}, opt);
+        } else {
+            cmp = osp::compare_routes(target, osp::SearchBounds{}, opt);
+        }
+        if (cmp.abstention.abstained) {
+            std::cerr << osp::format_abstention(cmp.abstention) << "\n";
+            return 2;
+        }
+        std::vector<osp::RouteAccounting> rows;
+        for (const auto& cr : cmp.compared) rows.push_back(cr.accounting);
+        const std::string text =
+            osp::export_accounting_csv(rows, cmp.provenance, cmp.scenario);
+        if (!out_path.empty()) {
+            std::ofstream f(out_path, std::ios::binary);
+            if (!f) {
+                std::cerr << "error: cannot open " << out_path
+                          << " for writing\n";
+                return 2;
+            }
+            f << text;
+        }
+        if (!step_out.empty()) {
+            const std::string step_text = osp::export_step_accounting_csv(
+                rows, cmp.provenance, cmp.scenario);
+            std::ofstream f(step_out, std::ios::binary);
+            if (!f) {
+                std::cerr << "error: cannot open " << step_out
+                          << " for writing\n";
+                return 2;
+            }
+            f << step_text;
+        }
+        std::cout << text;
+        return 0;
+    }
 
     const osp::Dataset ds = osp::make_synthetic_dataset();
 

@@ -60,8 +60,9 @@ void print_usage() {
         "       osp_cli --search-routes        (bounded search over the approved\n"
         "               reviewed low-risk route graph + inventory, with all four\n"
         "               objectives, batch heat/energy, inventory price provenance,\n"
-        "               evidence and explicit abstentions; --objective,\n"
-        "               --prefer-safer-reagents and --target apply)\n"
+        "               yield-scaled accounting, evidence and abstentions;\n"
+        "               --objective, --prefer-safer-reagents, --target,\n"
+        "               --batch-mol, --export-csv, --export-step-csv apply)\n"
         "       osp_cli --list-supported-targets (approved search targets with\n"
         "               buyable/synthesis support detail; unsupported targets\n"
         "               abstain explicitly under --search-routes)\n"
@@ -143,7 +144,10 @@ void print_route(const osp::RankedRoute& r, const osp::Dataset& ds, int rank) {
 // explicitly (no ranking presented). Same compare_routes() entry point as
 // the desktop workbench and the CTest checks.
 int run_search_routes(const osp::Dataset& ds, const std::string& target,
-                      const std::string& objective, bool prefer_safer) {
+                      const std::string& objective, bool prefer_safer,
+                      double batch_mol_override,
+                      const std::string& export_csv,
+                      const std::string& export_step_csv) {
     const auto obj = osp::parse_objective(objective);
     if (!obj) {
         std::cerr << "unknown objective: " << objective << "\n";
@@ -156,12 +160,33 @@ int run_search_routes(const osp::Dataset& ds, const std::string& target,
              approved_ds, approved_corpus, approved_inv))
         std::cerr << "[validate:approved] " << issue.molecule_id << ": "
                   << issue.message << "\n";
+    for (const auto& issue : osp::validate_energetics_board(
+             osp::make_approved_energetics_board()))
+        std::cerr << "[validate:energetics] " << issue.molecule_id << ": "
+                  << issue.message << "\n";
+    for (const auto& issue : osp::validate_yield_board(
+             osp::make_approved_yield_board()))
+        std::cerr << "[validate:yields] " << issue.molecule_id << ": "
+                  << issue.message << "\n";
+    for (const auto& issue : osp::validate_separation_energy_board(
+             osp::make_approved_separation_energy_board()))
+        std::cerr << "[validate:sep-energy] " << issue.molecule_id << ": "
+                  << issue.message << "\n";
 
     osp::SearchOptions opt;
     opt.primary = *obj;
     opt.prefer_safer_reagents = prefer_safer;
-    const osp::RouteComparison cmp =
-        osp::compare_routes(target, osp::SearchBounds{}, opt);
+    osp::RouteComparison cmp;
+    if (batch_mol_override > 0.0) {
+        osp::Scenario sc = osp::make_approved_scenario();
+        sc.batch_mol = batch_mol_override;
+        cmp = osp::compare_routes(
+            approved_ds, approved_corpus, approved_inv, sc,
+            osp::make_approved_board(), osp::make_approved_retrieval_index(),
+            target, osp::SearchBounds{}, opt);
+    } else {
+        cmp = osp::compare_routes(target, osp::SearchBounds{}, opt);
+    }
     const osp::SearchReport& rep = cmp.search;
 
     std::cout << "=== bounded route search (approved fixtures, synthetic) ===\n";
@@ -217,6 +242,17 @@ int run_search_routes(const osp::Dataset& ds, const std::string& target,
                   << "  complete=" << (r.complete ? "yes" : "no") << "\n";
         std::cout << "     safer: " << cr.safer_detail << "\n";
         std::cout << "     heat: " << osp::format_thermal(cr.thermal) << "\n";
+        std::cout << "     accounting: " << osp::format_accounting(cr.accounting)
+                  << "\n";
+        std::cout << "     material: "
+                  << osp::format_material(cr.accounting.material) << "\n";
+        std::cout << "     scaled-cost: "
+                  << osp::format_scaled_cost(cr.accounting.costs) << "\n";
+        std::cout << "     utility: "
+                  << osp::format_utility(cr.accounting.utility) << "\n";
+        for (const auto& e : cr.accounting.energetics)
+            std::cout << "       energetics: " << osp::format_energetics(e)
+                      << "\n";
         for (const auto& s : r.steps)
             std::cout << "     step d" << s.depth << " " << s.template_name
                       << " [" << s.template_id << "] scope=" << s.scope
@@ -293,11 +329,45 @@ int run_search_routes(const osp::Dataset& ds, const std::string& target,
                 std::cout << "    note: (display denied by source permission)\n";
         }
     }
+    if (!cmp.compared.empty()) {
+        std::cout << "\n--- accounting assumptions (shared) ---\n";
+        std::cout << osp::format_assumptions(cmp.compared.front().accounting.assumptions)
+                  << "\n";
+    }
     if (rep.ties_present)
         std::cout << "\nnote: ties present; ordering between tied routes is stable by id.\n";
     if (rep.filtered_out_count > 0)
         std::cout << "filtered out by safer-reagents guard: "
                   << rep.filtered_out_count << " route(s).\n";
+    if (!export_csv.empty() || !export_step_csv.empty()) {
+        std::vector<osp::RouteAccounting> rows;
+        for (const auto& cr : cmp.compared) rows.push_back(cr.accounting);
+        if (!export_csv.empty()) {
+            const std::string text = osp::export_accounting_csv(
+                rows, cmp.provenance, cmp.scenario);
+            std::ofstream f(export_csv, std::ios::binary);
+            if (!f) {
+                std::cerr << "error: cannot open " << export_csv
+                          << " for writing\n";
+                return 2;
+            }
+            f << text;
+            std::cout << "wrote accounting CSV: " << export_csv << " ("
+                      << rows.size() << " route(s))\n";
+        }
+        if (!export_step_csv.empty()) {
+            const std::string text = osp::export_step_accounting_csv(
+                rows, cmp.provenance, cmp.scenario);
+            std::ofstream f(export_step_csv, std::ios::binary);
+            if (!f) {
+                std::cerr << "error: cannot open " << export_step_csv
+                          << " for writing\n";
+                return 2;
+            }
+            f << text;
+            std::cout << "wrote step-accounting CSV: " << export_step_csv << "\n";
+        }
+    }
     (void)ds;
     return 0;
 }
@@ -849,6 +919,9 @@ int main(int argc, char** argv) {
     std::string target = "mol-target";
     std::string objective = "reagent-cost";
     bool prefer_safer = false;
+    double batch_mol_override = 0.0;
+    std::string export_csv;
+    std::string export_step_csv;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view a = argv[i];
@@ -902,6 +975,29 @@ int main(int argc, char** argv) {
         if (a == "--target") { if (!next(target)) return 2; continue; }
         if (a == "--objective") { if (!next(objective)) return 2; continue; }
         if (a == "--prefer-safer-reagents") { prefer_safer = true; continue; }
+        if (a == "--batch-mol") {
+            std::string text;
+            if (!next(text)) return 2;
+            try {
+                batch_mol_override = std::stod(text);
+            } catch (const std::exception&) {
+                std::cerr << "invalid --batch-mol value: " << text << "\n";
+                return 2;
+            }
+            if (!(batch_mol_override > 0.0)) {
+                std::cerr << "--batch-mol must be > 0 (got " << text << ")\n";
+                return 2;
+            }
+            continue;
+        }
+        if (a == "--export-csv") {
+            if (!next(export_csv)) return 2;
+            continue;
+        }
+        if (a == "--export-step-csv") {
+            if (!next(export_step_csv)) return 2;
+            continue;
+        }
         if (a == "--list-targets") {
             for (const auto& m : ds.molecules)
                 std::cout << m.id << " (" << m.name << ")\n";
@@ -911,7 +1007,9 @@ int main(int argc, char** argv) {
             return run_list_supported_targets();
         }
         if (a == "--search-routes") {
-            return run_search_routes(ds, target, objective, prefer_safer);
+            return run_search_routes(ds, target, objective, prefer_safer,
+                                     batch_mol_override, export_csv,
+                                     export_step_csv);
         }
         if (a == "--step-evidence") {
             return run_step_evidence(target);

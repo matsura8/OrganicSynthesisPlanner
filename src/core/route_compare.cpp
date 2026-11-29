@@ -37,6 +37,13 @@ ByproductBoard make_approved_byproduct_board() {
 SeparationBoard make_approved_separation_board() {
     return make_demo_separation_board();
 }
+EnergeticsBoard make_approved_energetics_board() {
+    return make_demo_energetics_board();
+}
+YieldBoard make_approved_yield_board() { return make_demo_yield_board(); }
+SeparationEnergyBoard make_approved_separation_energy_board() {
+    return make_demo_separation_energy_board();
+}
 
 std::vector<ValidationIssue> validate_approved_graph(
     const Dataset& ds, const TemplateCorpus& corpus, const Inventory& inv) {
@@ -213,6 +220,10 @@ RouteComparison compare_routes(
     const ConditionsBoard step_conds = make_approved_conditions_board();
     const ByproductBoard step_bys = make_approved_byproduct_board();
     const SeparationBoard step_seps = make_approved_separation_board();
+    const EnergeticsBoard energetics = make_approved_energetics_board();
+    const YieldBoard yields = make_approved_yield_board();
+    const SeparationEnergyBoard sep_energy =
+        make_approved_separation_energy_board();
     out.provenance = std::string(approved_route_provenance()) +
                      " | dataset: " + ds.name + " | corpus: " + corpus.name +
                      " | inventory: " + inv.name +
@@ -221,6 +232,9 @@ RouteComparison compare_routes(
                      step_groups.name + " | conditions: " + step_conds.name +
                      " | byproducts: " + step_bys.name +
                      " | separation: " + step_seps.name +
+                     " | energetics: " + energetics.name +
+                     " | yields: " + yields.name +
+                     " | sep-energy: " + sep_energy.name +
                      " | retrieval: " + retrieval.name;
 
     const std::string approved_prov = std::string(approved_route_provenance());
@@ -329,6 +343,9 @@ RouteComparison compare_routes(
         cr.assessments = assess_route(r, board);
         cr.step_evidence = assess_route_evidence(
             r, cr.assessments, step_groups, step_conds, step_bys, step_seps);
+        cr.accounting = compute_route_accounting(
+            r, ds, corpus, inv, energetics, yields, step_conds, step_seps,
+            sep_energy, scenario, scenario.batch_mol);
         cr.uncertainty = build_uncertainty(out.search, r);
         cr.safer_eligible = !r.facts.any_caution_hazard &&
                             r.facts.unknown_hazard_reagents == 0;

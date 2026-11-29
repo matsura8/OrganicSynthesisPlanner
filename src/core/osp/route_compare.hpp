@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "core/osp/accounting.hpp"
 #include "core/osp/assessments.hpp"
 #include "core/osp/evidence.hpp"
 #include "core/osp/fixtures.hpp"
@@ -46,6 +47,11 @@ namespace osp {
 [[nodiscard]] ConditionsBoard make_approved_conditions_board();
 [[nodiscard]] ByproductBoard make_approved_byproduct_board();
 [[nodiscard]] SeparationBoard make_approved_separation_board();
+// OSP-APP-06 batch accounting fixtures (energetics, yields, separation
+// energies over the same approved world).
+[[nodiscard]] EnergeticsBoard make_approved_energetics_board();
+[[nodiscard]] YieldBoard make_approved_yield_board();
+[[nodiscard]] SeparationEnergyBoard make_approved_separation_energy_board();
 
 // Validates the approved graph: dataset + corpus integrity plus provenance
 // pins (synthetic/reviewed) and non-empty review references. Empty means the
@@ -124,12 +130,15 @@ struct InventoryLineView {
 // molecular energy (TriValue) and step count; `thermal` carries the
 // batch-dependent heat duties under the approved scenario; `safer_eligible`
 // is the data-driven eligibility (no caution and no unknown hazards).
+// `accounting` (OSP-APP-06) carries the yield-scaled material balance,
+// scaled costs, completed utilities and barrier/enthalpy separation.
 struct ComparedRoute {
     SearchRoute route;
     ThermalReport thermal;
     RouteAssessments assessments;
     RouteStepEvidence step_evidence;  // OSP-APP-05: groups/conditions/
                                       // byproducts/separations per step
+    RouteAccounting accounting;       // OSP-APP-06: material/costs/utilities
     UncertaintyReport uncertainty;
     bool safer_eligible{false};
     std::string safer_detail;

@@ -298,6 +298,46 @@ session**; all checks below are pending the supervising runner on Linux host
 - Details, boards, thresholds, unknowns/unsupported rules and
   limitations: see `docs/STEP-EVIDENCE.md`.
 
+## What was exercised (OSP-APP-06 receipt - pending supervisor runs)
+
+OSP-APP-06 (thermal and cost accounting: completed batch utilities with
+heat input/removal, peak cooling, COP-derived cooling electricity and
+per-step separation energy; barriers/enthalpies separate from utility
+demand; explicit units, batch scale, yields/material balances,
+structured assumptions and yield-scaled reagent costs through
+`compare_routes()` into readable CLI tables and deterministic CSV
+exports) was implemented on branch `muse/osp-roadmap` with edits left
+in the working tree. The author's host still has **Muse's Bash tool
+disabled** (Bubblewrap cannot start it), so **no compiler, CMake,
+CTest or Git command was run in this session**; all checks below are
+pending the supervising runner on Linux host (Linux) and Windows (Windows
+CMD with drive-letter paths):
+
+- Core-only offline build + `ctest` (no Qt/RDKit, no network): `cmake -S .
+  -B build`, `cmake --build build`, `ctest --test-dir build` - must pass
+  incl. the new `test_accounting` (units, board validation, energetics
+  known/unknown, barrier invariance, material scaling + unknown
+  propagation, scaled-cost math, utility heat/COP/hold/separation,
+  unit-yield thermal cross-check, `compare_routes()` integration,
+  CSV determinism, formatters) plus the unchanged `test_thermal` /
+  `test_route_compare` / `test_search` / `test_step_evidence` suites
+  (legacy totals, ranking and abstentions preserved).
+- CLI (offline, synthetic only):
+  `osp_cli --search-routes --target mol-target --objective reagent-cost`
+  (now prints accounting/material/scaled-cost/utility/energetics plus
+  assumptions),
+  `osp_cli --search-routes --target mol-target --batch-mol 5
+  --export-csv /tmp/acct.csv --export-step-csv /tmp/steps.csv`,
+  `osp_cli --search-routes --target mol-blocked` (unsupported abstention).
+- Exporter: `osp_export_routes --accounting --target mol-target`
+  (route-level CSV to stdout, `--out` / `--step-out` for files;
+  default v1 table unchanged without the flag).
+- Qt 6 GUI (when enabled): offscreen `osp_gui` smoke start; Route search
+  detail pane shows the accounting one-liner plus material, scaled-cost
+  and utility lines.
+- Details, boards, units, assumptions, separation rules and
+  limitations: see `docs/ACCOUNTING.md`.
+
 ## Licensing
 
 - Source: Apache-2.0 (`LICENSE`, SPDX headers on every file).

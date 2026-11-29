@@ -29,6 +29,7 @@ add_library(osp_core
   external_compute.cpp
   recipe_ladder.cpp
   step_evidence.cpp
+  accounting.cpp
 )
 target_include_directories(osp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_features(osp_core PUBLIC cxx_std_20)

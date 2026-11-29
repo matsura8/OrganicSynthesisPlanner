@@ -133,3 +133,22 @@ chemistry, conditions, amounts or separations data copied); unknowns and
 unsupported techniques stay explicit with provenance, evidence kinds stay
 distinct, and no network, GPU, credentials, cache files or generated
 artifacts are used or committed.
+
+## Thermal and cost accounting increment (OSP-APP-06, synthetic only)
+
+The accounting layer (`src/core/osp/accounting.hpp`,
+`src/core/accounting.cpp`), the comparison wiring
+(`src/core/osp/route_compare.hpp`, `src/core/route_compare.cpp`), the CLI
+verbs (extended `--search-routes` with material/scaled-cost/utility/
+energetics/assumptions plus `--batch-mol`, `--export-csv`,
+`--export-step-csv`), the route exporter accounting mode
+(`tools/export_routes.cpp --accounting`), the Qt workbench detail pane
+(`src/gui/main.cpp`), the checks (`tests/test_accounting.cpp`,
+`docs/ACCOUNTING.md`) and the build wiring (`src/core/CMakeLists.txt`,
+`tests/CMakeLists.txt`) are project source (Apache-2.0). All energetics,
+yield, separation-energy, cost and duty records are in-code illustrative
+synthetic low-risk educational fixtures (Apache-2.0, no third-party
+thermochemistry, prices, plant data or literature copied); barriers stay
+separate from utility totals, unknowns stay explicit with provenance and
+units, and no network, GPU, credentials, cache files or generated
+artifacts are used or committed.

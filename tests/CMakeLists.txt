@@ -26,6 +26,7 @@ add_executable(osp_tests
   test_recipe_ladder.cpp
   test_roundtrip.cpp
   test_step_evidence.cpp
+  test_accounting.cpp
 )
 target_link_libraries(osp_tests PRIVATE osp_core)
 if(MSVC)

@@ -1113,8 +1113,12 @@ int main(int argc, char** argv) {
         std::string text =
             osp::format_compared_route(ds, cr) + "\n" +
             "heat: " + osp::format_thermal(cr.thermal) + "\n" +
-            "safer: " + cr.safer_detail + "\n" +
-            "evidence: " + cr.evidence_note + "\n";
+            "accounting: " + osp::format_accounting(cr.accounting) + "\n" +
+            "material: " + osp::format_material(cr.accounting.material) + "\n" +
+            "scaled-cost: " + osp::format_scaled_cost(cr.accounting.costs) +
+            "\n" + "utility: " + osp::format_utility(cr.accounting.utility) +
+            "\n" + "safer: " + cr.safer_detail + "\n" + "evidence: " +
+            cr.evidence_note + "\n";
         for (const auto& s : cr.route.steps)
             text += "step d" + std::to_string(s.depth) + " " + s.template_name +
                     " [" + s.template_id + "] scope=" + s.scope + " review=" +

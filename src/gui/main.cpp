@@ -1,8 +1,10 @@
-// Organic Synthesis Planner - Qt 6 molecule workbench (OSP-APP-02).
+// Organic Synthesis Planner - Qt 6 molecule workbench (OSP-APP-04).
 // SPDX-License-Identifier: Apache-2.0
 //
 // Configure-optional: built only when OSP_BUILD_GUI=ON and a local Qt 6 is
-// found. Shows synthetic fixture routes plus the full molecule workbench:
+// found. Shows synthetic fixture routes, the approved bounded route search
+// + comparison (all four objectives, batch heat/energy, inventory price
+// provenance, explicit abstentions) plus the full molecule workbench:
 // structure editor (SMILES/MOL/SDF), validated round trips, schematic drawing
 // canvas, manual atom/bond editing and cache-first CAS lookup with explicit
 // cached/source choice and provenance. All values are synthetic fixtures,
@@ -39,6 +41,7 @@
 #include "core/osp/cas_resolver.hpp"
 #include "core/osp/fixtures.hpp"
 #include "core/osp/ranking.hpp"
+#include "core/osp/route_compare.hpp"
 #include "core/osp/workbench.hpp"
 #include "core/rdkit_adapter.hpp"
 
@@ -1004,6 +1007,240 @@ int main(int argc, char** argv) {
         casStatus->setText(QStringLiteral("clear: ok"));
         wbRefresh();
     });
+
+    // --- Approved route search + comparison (OSP-APP-04) -----------------
+    // Bounded search over the supported, reviewed low-risk route graph with
+    // all four objectives, batch heat/energy, inventory price provenance and
+    // explicit abstentions. Targets include workbench entry ids: workbench-
+    // only ids abstain as unsupported-target (approved fixtures only), which
+    // keeps the workbench/search connection explicit. Same compare_routes()
+    // entry point as the CLI and the CTest checks; offscreen-safe.
+    auto* routeBox = new QGroupBox(QStringLiteral(
+        "Route search (approved fixtures, bounded; targets incl. workbench)"));
+    auto* routeLayout = new QVBoxLayout(routeBox);
+    auto* routeTop = new QHBoxLayout();
+    auto* targetBox = new QComboBox();
+    targetBox->setMinimumWidth(180);
+    auto* searchObjective = new QComboBox();
+    for (auto name : {"reagent-cost", "energy", "step-count", "safer-reagents"})
+        searchObjective->addItem(QString::fromLatin1(name));
+    auto* searchSafer = new QCheckBox(
+        QStringLiteral("Prefer safer reagents"));
+    auto* refreshTargetsBtn = new QPushButton(QStringLiteral("Refresh targets"));
+    routeTop->addWidget(new QLabel(QStringLiteral("Target:")));
+    routeTop->addWidget(targetBox);
+    routeTop->addWidget(new QLabel(QStringLiteral("Objective:")));
+    routeTop->addWidget(searchObjective);
+    routeTop->addWidget(searchSafer);
+    routeTop->addWidget(refreshTargetsBtn);
+    routeTop->addStretch();
+    routeLayout->addLayout(routeTop);
+    auto* routeProvLabel = new QLabel();
+    routeProvLabel->setWordWrap(true);
+    routeProvLabel->setText(
+        QStringLiteral("approved: %1").arg(qstr(osp::approved_route_provenance())));
+    routeLayout->addWidget(routeProvLabel);
+    auto* searchTable = new QTableWidget();
+    searchTable->setColumnCount(8);
+    QStringList searchHeaders;
+    searchHeaders << QStringLiteral("Rank") << QStringLiteral("Route")
+                  << QStringLiteral("Steps") << QStringLiteral("Reagent cost")
+                  << QStringLiteral("Mol energy") << QStringLiteral("Thermal")
+                  << QStringLiteral("Safer") << QStringLiteral("Evidence");
+    searchTable->setHorizontalHeaderLabels(searchHeaders);
+    searchTable->setMaximumHeight(160);
+    routeLayout->addWidget(searchTable);
+    auto* searchDetail = new QTextEdit();
+    searchDetail->setReadOnly(true);
+    searchDetail->setMaximumHeight(150);
+    routeLayout->addWidget(searchDetail);
+    auto* routeStatus = new QLabel();
+    routeStatus->setWordWrap(true);
+    routeLayout->addWidget(routeStatus);
+    layout->addWidget(routeBox);
+
+    const osp::TemplateCorpus approved_corpus_gui = osp::make_approved_corpus();
+    const osp::Inventory approved_inv_gui = osp::make_approved_inventory();
+    auto last_search =
+        std::make_shared<osp::RouteComparison>();
+
+    auto refresh_search_targets = [&] {
+        const QString keep = targetBox->currentText();
+        targetBox->blockSignals(true);
+        targetBox->clear();
+        for (const auto& m : ds.molecules)
+            targetBox->addItem(QString::fromStdString(m.id));
+        for (const auto& e : wb.entries()) {
+            const QString id = QString::fromStdString(e.molecule.id);
+            bool known = false;
+            for (int i = 0; i < targetBox->count(); ++i)
+                if (targetBox->itemText(i) == id) {
+                    known = true;
+                    break;
+                }
+            if (!known) targetBox->addItem(id);
+        }
+        int restore = targetBox->findText(keep);
+        if (restore < 0) restore = targetBox->findText(QStringLiteral("mol-target"));
+        if (restore < 0 && targetBox->count() > 0) restore = 0;
+        if (restore >= 0) targetBox->setCurrentIndex(restore);
+        targetBox->blockSignals(false);
+    };
+
+    auto show_search_row = [&](int row) {
+        if (last_search->abstention.abstained) {
+            searchDetail->setPlainText(
+                QString::fromStdString(osp::format_abstention(last_search->abstention)));
+            return;
+        }
+        if (last_search->compared.empty()) {
+            const auto& rep = last_search->search;
+            QString msg =
+                rep.empty_reason == osp::NoRouteReason::FilteredOut
+                    ? QStringLiteral("No eligible routes (safer-reagents filter removed %1).")
+                          .arg(rep.filtered_out_count)
+                    : QStringLiteral("No candidate routes for this target.");
+            msg += QStringLiteral("\nprovenance: %1")
+                       .arg(QString::fromStdString(last_search->provenance));
+            searchDetail->setPlainText(msg);
+            return;
+        }
+        if (row < 0 ||
+            static_cast<std::size_t>(row) >= last_search->compared.size())
+            row = 0;
+        const auto& cr =
+            last_search->compared[static_cast<std::size_t>(row)];
+        std::string text =
+            osp::format_compared_route(ds, cr) + "\n" +
+            "heat: " + osp::format_thermal(cr.thermal) + "\n" +
+            "safer: " + cr.safer_detail + "\n" +
+            "evidence: " + cr.evidence_note + "\n";
+        for (const auto& s : cr.route.steps)
+            text += "step d" + std::to_string(s.depth) + " " + s.template_name +
+                    " [" + s.template_id + "] scope=" + s.scope + " review=" +
+                    s.review_ref + "\n";
+        for (const auto& line : cr.inventory_lines)
+            text += "stock: " + osp::format_inventory_line(line) + "\n";
+        for (const auto& u : cr.route.unresolved)
+            text += "UNRESOLVED " + u.molecule_id + " (" +
+                    std::string(osp::to_string(u.reason)) + ")\n";
+        text += "confidence: " + std::string(osp::to_string(cr.uncertainty.overall)) +
+                "\n";
+        for (const auto& note : cr.uncertainty.notes)
+            text += "uncertainty: " + note + "\n";
+        searchDetail->setPlainText(QString::fromStdString(text));
+    };
+
+    auto refresh_search_results = [&] {
+        const std::string target = targetBox->currentText().toStdString();
+        osp::SearchOptions opt;
+        opt.primary =
+            osp::parse_objective(searchObjective->currentText().toStdString())
+                .value_or(osp::Objective::ReagentCost);
+        opt.prefer_safer_reagents = searchSafer->isChecked();
+        *last_search = osp::compare_routes(target, osp::SearchBounds{}, opt);
+        const auto& rep = last_search->search;
+        QString status =
+            QStringLiteral("support: %1")
+                .arg(QString::fromStdString(osp::support_detail(
+                    ds, approved_corpus_gui, approved_inv_gui, target)));
+        status += QStringLiteral("\nexpansions=%1 considered=%2 bounds_hit=%3")
+                      .arg(rep.expansions_used)
+                      .arg(rep.templates_considered)
+                      .arg(rep.bounds_hit ? QStringLiteral("yes")
+                                          : QStringLiteral("no"));
+        if (!rep.stop_reasons.empty()) {
+            QString stops;
+            for (auto s : rep.stop_reasons) {
+                if (!stops.isEmpty()) stops += QStringLiteral(",");
+                stops += qstr(osp::to_string(s));
+            }
+            status += QStringLiteral(" stops=%1").arg(stops);
+        }
+        if (last_search->abstention.abstained) {
+            searchTable->setRowCount(1);
+            searchTable->setItem(0, 1, new QTableWidgetItem(QString::fromStdString(
+                                            osp::format_abstention(
+                                                last_search->abstention))));
+            status += QStringLiteral("\n%1").arg(QString::fromStdString(
+                osp::format_abstention(last_search->abstention)));
+            routeStatus->setText(status);
+            show_search_row(-1);
+            return;
+        }
+        if (last_search->compared.empty()) {
+            searchTable->setRowCount(1);
+            searchTable->setItem(
+                0, 1,
+                new QTableWidgetItem(
+                    rep.empty_reason == osp::NoRouteReason::FilteredOut
+                        ? QStringLiteral(
+                              "No eligible routes (safer-reagents filter)")
+                        : QStringLiteral("No routes for this target")));
+            routeStatus->setText(status);
+            show_search_row(-1);
+            return;
+        }
+        searchTable->setRowCount(
+            static_cast<int>(last_search->compared.size()));
+        int rank = 0;
+        for (const auto& cr : last_search->compared) {
+            const int row = rank++;
+            searchTable->setItem(row, 0,
+                                 new QTableWidgetItem(QString::number(row + 1)));
+            searchTable->setItem(
+                row, 1,
+                new QTableWidgetItem(QString::fromStdString(cr.route.id)));
+            searchTable->setItem(row, 2,
+                                 new QTableWidgetItem(QString::number(
+                                     cr.route.facts.step_count)));
+            searchTable->setItem(
+                row, 3,
+                new QTableWidgetItem(QString::fromStdString(
+                    osp::format_money(cr.route.facts.total_cost_usd))));
+            searchTable->setItem(
+                row, 4,
+                new QTableWidgetItem(QString::fromStdString(
+                    osp::format_energy_per_mol(cr.route.facts.total_energy_kj))));
+            searchTable->setItem(
+                row, 5,
+                new QTableWidgetItem(QString::fromStdString(
+                    osp::format_energy_kj(cr.thermal.total_energy_kj))));
+            searchTable->setItem(
+                row, 6,
+                new QTableWidgetItem(
+                    cr.safer_eligible ? QStringLiteral("eligible")
+                                      : QStringLiteral("INELIGIBLE")));
+            searchTable->setItem(
+                row, 7,
+                new QTableWidgetItem(
+                    cr.evidence_complete ? QStringLiteral("complete")
+                                         : QStringLiteral("INCOMPLETE")));
+        }
+        if (rep.ties_present)
+            status += QStringLiteral("\nties present; order stable by id.");
+        if (rep.filtered_out_count > 0)
+            status += QStringLiteral("\nfiltered out: %1 route(s).")
+                          .arg(rep.filtered_out_count);
+        routeStatus->setText(status);
+        show_search_row(0);
+    };
+
+    QObject::connect(targetBox, &QComboBox::currentTextChanged,
+                     [&](const QString&) { refresh_search_results(); });
+    QObject::connect(searchObjective, &QComboBox::currentTextChanged,
+                     [&](const QString&) { refresh_search_results(); });
+    QObject::connect(searchSafer, &QCheckBox::toggled,
+                     [&](bool) { refresh_search_results(); });
+    QObject::connect(refreshTargetsBtn, &QPushButton::clicked, [&] {
+        refresh_search_targets();
+        refresh_search_results();
+    });
+    QObject::connect(searchTable, &QTableWidget::cellClicked,
+                     [&](int row, int) { show_search_row(row); });
+
+    refresh_search_targets();
+    refresh_search_results();
 
     wbRefresh();
     window.resize(1180, 860);

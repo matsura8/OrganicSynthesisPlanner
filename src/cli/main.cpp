@@ -23,6 +23,7 @@
 #include "core/osp/fixtures.hpp"
 #include "core/osp/evidence.hpp"
 #include "core/osp/ranking.hpp"
+#include "core/osp/route_compare.hpp"
 #include "core/osp/search_fixtures.hpp"
 #include "core/osp/sources.hpp"
 #include "core/osp/workbench.hpp"
@@ -56,9 +57,14 @@ void print_usage() {
         "               table into a persistent cache file for offline demos)\n"
         "       osp_cli --cas-cache-stats <path> (loads a cache file and prints\n"
         "               record/mixture/salt/unknown-stereo counts + issues)\n"
-        "       osp_cli --search-routes        (bounded search over the curated\n"
-        "               demo template corpus + inventory, with evidence and\n"
-        "               uncertainty; --objective and --prefer-safer-reagents apply)\n"
+        "       osp_cli --search-routes        (bounded search over the approved\n"
+        "               reviewed low-risk route graph + inventory, with all four\n"
+        "               objectives, batch heat/energy, inventory price provenance,\n"
+        "               evidence and explicit abstentions; --objective,\n"
+        "               --prefer-safer-reagents and --target apply)\n"
+        "       osp_cli --list-supported-targets (approved search targets with\n"
+        "               buyable/synthesis support detail; unsupported targets\n"
+        "               abstain explicitly under --search-routes)\n"
         "       osp_cli --retrieve <query>     (local demo retrieval index with\n"
         "               source/operation permission metadata)\n"
         "       osp_cli --retrieve-licensed <query>  (licensed ORD/Lowe/\n"
@@ -125,9 +131,13 @@ void print_route(const osp::RankedRoute& r, const osp::Dataset& ds, int rank) {
     }
 }
 
-// Bounded route search demo over the curated demo corpus (OSP-BUILD-03).
-// Prints every distinct route with all four objective values, evidence and
-// uncertainty. All corpus/inventory values are synthetic demo fixtures.
+// Bounded route search + comparison over the approved reviewed low-risk
+// route graph (OSP-APP-04). Prints every distinct route with all four
+// objectives (safer eligibility, reagent expense, heat/energy, fewest
+// steps), batch heat duties, inventory price provenance, evidence and
+// uncertainty. Unsupported targets and missing review evidence abstain
+// explicitly (no ranking presented). Same compare_routes() entry point as
+// the desktop workbench and the CTest checks.
 int run_search_routes(const osp::Dataset& ds, const std::string& target,
                       const std::string& objective, bool prefer_safer) {
     const auto obj = osp::parse_objective(objective);
@@ -135,24 +145,32 @@ int run_search_routes(const osp::Dataset& ds, const std::string& target,
         std::cerr << "unknown objective: " << objective << "\n";
         return 2;
     }
-    const osp::TemplateCorpus corpus = osp::make_demo_corpus();
-    const osp::Inventory inv = osp::make_demo_inventory();
-    const osp::RetrievalIndex idx = osp::make_demo_retrieval_index();
-    for (const auto& issue : osp::validate_corpus(corpus, ds, &inv))
-        std::cerr << "[validate:corpus] " << issue.molecule_id << ": "
+    const osp::Dataset approved_ds = osp::make_approved_dataset();
+    const osp::TemplateCorpus approved_corpus = osp::make_approved_corpus();
+    const osp::Inventory approved_inv = osp::make_approved_inventory();
+    for (const auto& issue : osp::validate_approved_graph(
+             approved_ds, approved_corpus, approved_inv))
+        std::cerr << "[validate:approved] " << issue.molecule_id << ": "
                   << issue.message << "\n";
 
     osp::SearchOptions opt;
     opt.primary = *obj;
     opt.prefer_safer_reagents = prefer_safer;
-    const osp::SearchReport rep = osp::search_routes(
-        ds, corpus, inv, target, osp::SearchBounds{}, opt);
+    const osp::RouteComparison cmp =
+        osp::compare_routes(target, osp::SearchBounds{}, opt);
+    const osp::SearchReport& rep = cmp.search;
 
-    std::cout << "=== bounded route search (demo corpus, synthetic data) ===\n";
+    std::cout << "=== bounded route search (approved fixtures, synthetic) ===\n";
     std::cout << "target:     " << target << "\n";
     std::cout << "objective:  " << objective << "\n";
     std::cout << "safer-reagents guard: " << (prefer_safer ? "ON" : "OFF") << "\n";
-    std::cout << "provenance: " << rep.provenance << "\n";
+    std::cout << "provenance: " << cmp.provenance << "\n";
+    std::cout << "scenario:   " << cmp.scenario.name << " - "
+              << cmp.scenario.provenance << "\n";
+    std::cout << "support:    "
+              << osp::support_detail(approved_ds, approved_corpus,
+                                     approved_inv, target)
+              << "\n";
     std::cout << "expansions: " << rep.expansions_used
               << "  templates considered: " << rep.templates_considered
               << "  bounds hit: " << (rep.bounds_hit ? "yes" : "no") << "\n";
@@ -161,40 +179,61 @@ int run_search_routes(const osp::Dataset& ds, const std::string& target,
         for (auto s : rep.stop_reasons) std::cout << " " << osp::to_string(s);
         std::cout << "\n";
     }
-    if (rep.routes.empty()) {
+    if (cmp.abstention.abstained) {
+        std::cout << osp::format_abstention(cmp.abstention) << "\n";
+        const auto supported = osp::list_supported_targets(
+            approved_ds, approved_corpus, approved_inv);
+        std::cout << "supported targets:";
+        for (const auto& id : supported) std::cout << " " << id;
+        std::cout << "\n";
+        return 0;
+    }
+    if (cmp.compared.empty()) {
         std::cout << "no routes ("
                   << (rep.empty_reason == osp::NoRouteReason::FilteredOut
                           ? "safer-reagents guard removed " +
-                                std::to_string(rep.filtered_out_count) + " route(s)"
+                                std::to_string(rep.filtered_out_count) +
+                                " route(s)"
                           : "no candidate routes for this target")
                   << ")\n";
         return 0;
     }
     int rank = 0;
-    for (const auto& r : rep.routes) {
+    for (const auto& cr : cmp.compared) {
+        const auto& r = cr.route;
         std::cout << "\n#" << ++rank << " " << r.id << "  steps="
                   << r.facts.step_count
-                  << "  cost=" << fmt_money(r.facts.total_cost_usd)
-                  << "  energy=" << fmt_energy(r.facts.total_energy_kj)
+                  << "  cost=" << osp::format_money(r.facts.total_cost_usd)
+                  << "  energy="
+                  << osp::format_energy_per_mol(r.facts.total_energy_kj)
+                  << "  thermal="
+                  << osp::format_energy_kj(cr.thermal.total_energy_kj)
+                  << "  safer=" << (cr.safer_eligible ? "eligible"
+                                                      : "INELIGIBLE")
                   << "  complete=" << (r.complete ? "yes" : "no") << "\n";
+        std::cout << "     safer: " << cr.safer_detail << "\n";
+        std::cout << "     heat: " << osp::format_thermal(cr.thermal) << "\n";
         for (const auto& s : r.steps)
             std::cout << "     step d" << s.depth << " " << s.template_name
                       << " [" << s.template_id << "] scope=" << s.scope
                       << " review=" << s.review_ref << "\n";
-        std::cout << "     leaves:";
-        for (const auto& l : r.leaf_molecule_ids) std::cout << " " << l;
-        std::cout << "\n";
+        std::cout << "     evidence: "
+                  << (cr.evidence_complete ? "complete" : "INCOMPLETE") << " - "
+                  << cr.evidence_note << "\n";
+        for (const auto& line : cr.inventory_lines)
+            std::cout << "     stock: "
+                      << osp::format_inventory_line(line) << "\n";
         for (const auto& u : r.unresolved)
             std::cout << "     UNRESOLVED " << u.molecule_id << " ("
-                      << osp::to_string(u.reason) << ", depth " << u.depth << ")\n";
-        const osp::UncertaintyReport unc = osp::build_uncertainty(rep, r);
-        std::cout << "     confidence: " << osp::to_string(unc.overall) << "\n";
-        for (const auto& note : unc.notes)
+                      << osp::to_string(u.reason) << ", depth " << u.depth
+                      << ")\n";
+        std::cout << "     confidence: "
+                  << osp::to_string(cr.uncertainty.overall) << "\n";
+        for (const auto& note : cr.uncertainty.notes)
             std::cout << "     uncertainty: " << note << "\n";
     }
-    const auto ev = osp::build_evidence(rep, corpus, idx);
     std::cout << "\n--- evidence records ---\n";
-    for (const auto& e : ev) {
+    for (const auto& e : cmp.evidence) {
         std::cout << "[" << e.id << "] " << osp::to_string(e.kind)
                   << " conf=" << osp::to_string(e.confidence)
                   << " subject=" << e.subject_type << ":" << e.subject_id
@@ -205,11 +244,42 @@ int run_search_routes(const osp::Dataset& ds, const std::string& target,
         else
             std::cout << "    note: (display denied by source permission)\n";
     }
+    if (!cmp.assessment_evidence.empty()) {
+        std::cout << "\n--- assessment records (board) ---\n";
+        for (const auto& e : cmp.assessment_evidence) {
+            std::cout << "[" << e.id << "] " << osp::to_string(e.kind)
+                      << " conf=" << osp::to_string(e.confidence)
+                      << " subject=" << e.subject_type << ":" << e.subject_id
+                      << "\n";
+            std::cout << "    cite: " << e.citation << "\n";
+            std::cout << "    note: " << e.note << "\n";
+        }
+    }
     if (rep.ties_present)
         std::cout << "\nnote: ties present; ordering between tied routes is stable by id.\n";
     if (rep.filtered_out_count > 0)
         std::cout << "filtered out by safer-reagents guard: "
                   << rep.filtered_out_count << " route(s).\n";
+    (void)ds;
+    return 0;
+}
+
+int run_list_supported_targets() {
+    const osp::Dataset ds = osp::make_approved_dataset();
+    const osp::TemplateCorpus corpus = osp::make_approved_corpus();
+    const osp::Inventory inv = osp::make_approved_inventory();
+    for (const auto& issue : osp::validate_approved_graph(ds, corpus, inv))
+        std::cerr << "[validate:approved] " << issue.molecule_id << ": "
+                  << issue.message << "\n";
+    std::cout << "=== approved route-search targets (synthetic) ===\n";
+    std::cout << "provenance: " << osp::approved_route_provenance() << "\n";
+    for (const auto& m : ds.molecules)
+        std::cout << (osp::is_target_supported(ds, corpus, inv, m.id)
+                          ? "[supported]   "
+                          : "[unsupported] ")
+                  << m.id << " (" << m.name << ")\n"
+                  << "    " << osp::support_detail(ds, corpus, inv, m.id)
+                  << "\n";
     return 0;
 }
 
@@ -752,6 +822,9 @@ int main(int argc, char** argv) {
             for (const auto& m : ds.molecules)
                 std::cout << m.id << " (" << m.name << ")\n";
             return 0;
+        }
+        if (a == "--list-supported-targets") {
+            return run_list_supported_targets();
         }
         if (a == "--search-routes") {
             return run_search_routes(ds, target, objective, prefer_safer);

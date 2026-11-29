@@ -99,3 +99,19 @@ default to deny, unknown sources are denied, and versioned provenance
 plus review/attribution are enforced at import and query time. No
 external corpora, credentials, cache files or generated artifacts are
 staged or committed.
+
+## Route search and comparison increment (OSP-APP-04, synthetic only)
+
+The comparison layer (`src/core/osp/route_compare.hpp`,
+`src/core/route_compare.cpp`), the CLI verbs (`--search-routes` over
+approved fixtures with heat/provenance/abstentions,
+`--list-supported-targets`), the Qt workbench route-search panel
+(`src/gui/main.cpp`), the checks (`tests/test_route_compare.cpp`,
+`docs/ROUTE-SEARCH.md`) and the build wiring (`src/core/CMakeLists.txt`,
+`tests/CMakeLists.txt`) are project source (Apache-2.0). All corpus,
+inventory, scenario, board and retrieval records are in-code illustrative
+synthetic low-risk educational fixtures (Apache-2.0, no third-party
+chemistry, prices, energetics or literature copied); unsupported targets
+and missing review evidence abstain explicitly, unknown prices/energies/
+hazards stay visible unknowns with provenance, and no network, GPU,
+credentials, cache files or generated artifacts are used or committed.

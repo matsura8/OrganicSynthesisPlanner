@@ -225,6 +225,42 @@ drive-letter paths):
 - Details, permission matrix, provenance rules and limitations: see
   `docs/LICENSED-RETRIEVAL.md`.
 
+## What was exercised (OSP-APP-04 receipt - pending supervisor runs)
+
+OSP-APP-04 (approved route search + comparison: bounded search over the
+supported reviewed low-risk graph, unsupported/out-of-scope/missing-evidence
+abstentions, four-objective comparison with batch heat/energy, inventory
+price provenance, CLI + desktop workbench via shared `compare_routes()`)
+was implemented on branch `muse/osp-roadmap` with edits left in the
+working tree. The author's host still has **Muse's Bash tool disabled**
+(Bubblewrap cannot start it), so **no compiler, CMake, CTest or Git
+command was run in this session**; all checks below are pending the
+supervising runner on Linux host (Linux) and Windows (Windows CMD with
+drive-letter paths):
+
+- Core-only offline build + `ctest` (no Qt/RDKit, no network): `cmake -S .
+  -B build`, `cmake --build build`, `ctest --test-dir build` - must pass
+  incl. the new `test_route_compare` (approved validation, supported
+  targets, 3 abstention kinds, partial missing review, 4-objective
+  determinism, safer 1/3 guard, filtered-out empty, inventory provenance,
+  thermal known/unknown, presentation unknowns, workbench-id abstention)
+  plus the unchanged `test_search` / `test_baselines` / `test_thermal` /
+  `test_assessments` / `test_retrieval` suites (search semantics
+  preserved).
+- CLI (offline, synthetic only):
+  `osp_cli --list-supported-targets`,
+  `osp_cli --search-routes --target mol-target --objective reagent-cost`,
+  `osp_cli --search-routes --target mol-target --objective energy
+  --prefer-safer-reagents` (1 route, 3 filtered),
+  `osp_cli --search-routes --target mol-blocked` (unsupported abstention),
+  `osp_cli --search-routes --target no-such-molecule` (unsupported).
+- Qt 6 GUI (when enabled): offscreen `osp_gui` smoke start; Route search
+  panel lists dataset + workbench targets, ranks via `compare_routes()`,
+  shows cost/mol-energy/thermal/safer/evidence + stock provenance + heat
+  + abstentions, workbench-only ids abstain explicitly.
+- Details, support/abstention rules, objectives, provenance and
+  limitations: see `docs/ROUTE-SEARCH.md`.
+
 ## Licensing
 
 - Source: Apache-2.0 (`LICENSE`, SPDX headers on every file).

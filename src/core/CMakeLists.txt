@@ -18,6 +18,7 @@ add_library(osp_core
   search_fixtures.cpp
   retrieval.cpp
   evidence.cpp
+  route_compare.cpp
   scheduler.cpp
   worker.cpp
   inference.cpp

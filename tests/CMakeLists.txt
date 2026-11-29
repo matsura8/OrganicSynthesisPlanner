@@ -14,6 +14,7 @@ add_executable(osp_tests
   test_search.cpp
   test_retrieval.cpp
   test_licensed_retrieval.cpp
+  test_route_compare.cpp
   test_baselines.cpp
   test_scheduler.cpp
   test_worker.cpp

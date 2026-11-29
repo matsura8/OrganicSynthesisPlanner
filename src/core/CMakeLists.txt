@@ -30,6 +30,7 @@ add_library(osp_core
   recipe_ladder.cpp
   step_evidence.cpp
   accounting.cpp
+  compute_dispatch.cpp
 )
 target_include_directories(osp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_features(osp_core PUBLIC cxx_std_20)
@@ -51,8 +52,32 @@ if(OSP_WITH_RDKIT AND RDKit_FOUND)
     target_compile_definitions(osp_core PRIVATE RDKIT_DYN_LINK)
   endif()
 endif()
-if(MSVC)
-  target_compile_options(osp_core PRIVATE /W4 /utf-8)
+# OSP-COMPUTE-01: optional native CUDA device probe. Default OFF keeps the
+# core fully offline and portable with zero CUDA linkage. When ON, require
+# both a CUDA Toolkit and a CUDA compiler; otherwise warn and fall back to
+# the CPU-only probe stub so the build never fails on a GPU-less host.
+if(OSP_WITH_CUDA)
+  find_package(CUDAToolkit QUIET)
+  include(CheckLanguage)
+  check_language(CUDA)
+  if(CUDAToolkit_FOUND AND CMAKE_CUDA_COMPILER)
+    enable_language(CUDA)
+    target_compile_definitions(osp_core PUBLIC OSP_WITH_CUDA)
+    target_sources(osp_core PRIVATE cuda_probe.cu)
+    target_link_libraries(osp_core PUBLIC CUDA::cudart)
+    set_target_properties(osp_core PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+    message(STATUS "OSP_WITH_CUDA=ON: native CUDA probe enabled")
+  else()
+    message(WARNING "OSP_WITH_CUDA=ON but CUDA Toolkit/compiler was not found - CPU-only build.")
+    target_sources(osp_core PRIVATE cuda_probe.cpp)
+  endif()
 else()
-  target_compile_options(osp_core PRIVATE -Wall -Wextra)
+  target_sources(osp_core PRIVATE cuda_probe.cpp)
+endif()
+# C++ warnings only: the optional cuda_probe.cu translation unit keeps the
+# CUDA compiler defaults so nvcc is never passed MSVC/gcc C++ flags.
+if(MSVC)
+  target_compile_options(osp_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
+else()
+  target_compile_options(osp_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall> $<$<COMPILE_LANGUAGE:CXX>:-Wextra>)
 endif()

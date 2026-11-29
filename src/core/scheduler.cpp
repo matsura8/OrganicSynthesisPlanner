@@ -1,4 +1,5 @@
-// Organic Synthesis Planner - multicore compute scheduler implementation.
+// Organic Synthesis Planner - multicore compute scheduler implementation
+// (OSP-BUILD-05, completed OSP-COMPUTE-01).
 // SPDX-License-Identifier: Apache-2.0
 #include "core/osp/scheduler.hpp"
 
@@ -184,43 +185,36 @@ void ComputeScheduler::worker_loop() {
             throw_detail = "job body threw a non-standard exception";
         }
 
-        active_.fetch_sub(1, std::memory_order_acq_rel);
-
+        // Decide the outcome without holding the mutex (pure inspection of
+        // the body's payload and the cooperative stop flags), then record it
+        // under the mutex together with the in-flight decrement. wait_idle()
+        // observes queue_ + active_ under that same mutex, so it cannot
+        // return before the outcome is visible (OSP-COMPUTE-01 hardening).
+        JobStatus status = JobStatus::Failed;
+        std::string detail;
+        bool use_empty_result = false;
         if (threw) {
-            finish_locked(e, JobStatus::ThrowFailed, CalcResult{},
-                          std::move(throw_detail));
-            cv_work_.notify_all();
-            continue;
-        }
-
-        // Echo check: the payload must identify the job it belongs to.
-        if (res.request_id != e->job.request.request_id ||
-            res.engine != e->job.request.engine) {
-            finish_locked(e, JobStatus::InvalidOutput, std::move(res),
-                          "result did not echo request_id/engine - payload "
-                          "rejected, value not accepted");
-            cv_work_.notify_all();
-            continue;
-        }
-
-        // Cooperative limit observation (the body was told to stop).
-        if (ctx.cancel_requested()) {
-            finish_locked(e, JobStatus::Cancelled, std::move(res),
-                          "cancellation observed while running");
-            cv_work_.notify_all();
-            continue;
-        }
-        if (ctx.deadline_passed()) {
-            finish_locked(e, JobStatus::Timeout, std::move(res),
-                          "deadline observed while running");
-            cv_work_.notify_all();
-            continue;
-        }
-
-        // Trust gate (same semantics as run_calculation in OSP-BUILD-04):
-        // a Completed payload with any unknown or non-converged energy is
-        // downgraded; numbers must be trustworthy to count.
-        if (res.status == CalcStatus::Completed) {
+            status = JobStatus::ThrowFailed;
+            detail = std::move(throw_detail);
+            use_empty_result = true;
+        } else if (res.request_id != e->job.request.request_id ||
+                   res.engine != e->job.request.engine) {
+            // Echo check: the payload must identify the job it belongs to.
+            status = JobStatus::InvalidOutput;
+            detail =
+                "result did not echo request_id/engine - payload rejected, "
+                "value not accepted";
+        } else if (ctx.cancel_requested()) {
+            // Cooperative limit observation (the body was told to stop).
+            status = JobStatus::Cancelled;
+            detail = "cancellation observed while running";
+        } else if (ctx.deadline_passed()) {
+            status = JobStatus::Timeout;
+            detail = "deadline observed while running";
+        } else if (res.status == CalcStatus::Completed) {
+            // Trust gate (same semantics as run_calculation in
+            // OSP-BUILD-04): a Completed payload with any unknown or
+            // non-converged energy is downgraded.
             bool untrusted = false;
             for (const auto& en : res.energies) {
                 if (!en.energy_kj_per_mol.known() ||
@@ -230,34 +224,46 @@ void ComputeScheduler::worker_loop() {
                 }
             }
             if (untrusted) {
-                finish_locked(e, JobStatus::InvalidOutput, std::move(res),
-                              "completed payload carried unknown or "
-                              "non-converged energies - downgraded");
-                cv_work_.notify_all();
-                continue;
+                status = JobStatus::InvalidOutput;
+                detail =
+                    "completed payload carried unknown or non-converged "
+                    "energies - downgraded";
+            } else {
+                status = JobStatus::Completed;
+                detail = "result validated";
             }
-            finish_locked(e, JobStatus::Completed, std::move(res),
-                          "result validated");
-            cv_work_.notify_all();
-            continue;
+        } else {
+            // Body reported an explicit non-completed state: keep it
+            // distinct.
+            status = JobStatus::Failed;
+            switch (res.status) {
+                case CalcStatus::EngineUnavailable:
+                    detail = "body reported engine-unavailable";
+                    break;
+                case CalcStatus::Failed:
+                    detail =
+                        "body reported failure (non-convergence or error)";
+                    break;
+                case CalcStatus::Timeout:
+                    detail = "body reported its own timeout";
+                    break;
+                case CalcStatus::InvalidOutput:
+                    detail = "body reported invalid output";
+                    break;
+                default:
+                    detail = "body reported a non-completed state";
+                    break;
+            }
         }
-
-        // Body reported an explicit non-completed state: keep it distinct.
-        const char* detail = "body reported a non-completed state";
-        switch (res.status) {
-            case CalcStatus::EngineUnavailable:
-                detail = "body reported engine-unavailable"; break;
-            case CalcStatus::Failed:
-                detail = "body reported failure (non-convergence or error)";
-                break;
-            case CalcStatus::Timeout:
-                detail = "body reported its own timeout"; break;
-            case CalcStatus::InvalidOutput:
-                detail = "body reported invalid output"; break;
-            default: break;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            active_.fetch_sub(1, std::memory_order_acq_rel);
+            if (use_empty_result) {
+                finish_locked(e, status, CalcResult{}, std::move(detail));
+            } else {
+                finish_locked(e, status, std::move(res), std::move(detail));
+            }
         }
-        finish_locked(e, JobStatus::Failed, std::move(res), detail);
-        cv_work_.notify_all();
     }
 }
 

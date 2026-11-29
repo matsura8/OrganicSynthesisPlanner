@@ -1,5 +1,6 @@
 // Organic Synthesis Planner - OSP-BUILD-05 checks: multicore scheduler,
 // CUDA capability detection and CPU/CUDA engine decisions.
+// OSP-COMPUTE-01: build-aware CUDA assertions (CPU-only vs native).
 // SPDX-License-Identifier: Apache-2.0
 #include "test_framework.hpp"
 
@@ -11,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include "core/osp/cuda_probe.hpp"
 #include "core/osp/scheduler.hpp"
 
 using namespace osp;
@@ -261,9 +263,39 @@ TEST_CASE(cuda_probe_without_hook_is_not_probed) {
     CHECK(rep.availability == EngineAvailability::NotProbed);
     CHECK(rep.devices.empty());
     CHECK(rep.detail.find("never assumed") != std::string::npos);
-    // Compiled state is explicit either way.
-    CHECK(!cuda_support_compiled());  // this build: OSP_WITH_CUDA=OFF
+    // Compiled state is explicit either way (build-aware for OSP-COMPUTE-01).
+#ifdef OSP_WITH_CUDA
+    CHECK(cuda_support_compiled());
+    CHECK(std::string(cuda_support_detail()).find("OSP_WITH_CUDA=ON") !=
+          std::string::npos);
+#else
+    CHECK(!cuda_support_compiled());  // default CPU-only build
+    CHECK(std::string(cuda_support_detail()).find("OSP_WITH_CUDA=OFF") !=
+          std::string::npos);
+#endif
     CHECK(!cuda_support_detail().empty());
+    CHECK(!std::string(native_cuda_probe_provenance()).empty());
+}
+
+TEST_CASE(native_cuda_probe_reports_honestly_without_throwing) {
+    // The native hook must be safe to call on any host: CPU-only builds
+    // return an empty hook (NotProbed), native builds query the runtime and
+    // report Available / NotInstalled / ProbeFailed explicitly.
+    CudaProbe native = native_cuda_probe();
+#ifdef OSP_WITH_CUDA
+    CHECK(cuda_support_compiled());
+    CHECK(static_cast<bool>(native));
+    auto rep = probe_cuda(native);
+    CHECK(rep.availability == EngineAvailability::Available ||
+          rep.availability == EngineAvailability::NotInstalled ||
+          rep.availability == EngineAvailability::ProbeFailed);
+    CHECK(!rep.detail.empty());
+    CHECK(!rep.provenance.empty());
+#else
+    CHECK(!static_cast<bool>(native));
+    auto rep = probe_cuda(native);
+    CHECK(rep.availability == EngineAvailability::NotProbed);
+#endif
 }
 
 TEST_CASE(cuda_probe_canned_devices_and_absent_runtime) {

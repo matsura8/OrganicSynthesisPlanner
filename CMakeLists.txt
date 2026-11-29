@@ -8,6 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(OSP_BUILD_GUI   "Build the Qt 6 Widgets shell (requires a local Qt 6 install)" OFF)
 option(OSP_WITH_RDKIT  "Link the RDKit C++ parsing adapter (requires a local RDKit)" OFF)
 option(OSP_BUILD_TESTS "Build the CTest checks" ON)
+option(OSP_WITH_CUDA   "Build the optional native CUDA device probe (requires a CUDA Toolkit + nvcc)" OFF)
 
 if(OSP_BUILD_GUI)
   find_package(Qt6 CONFIG QUIET COMPONENTS Widgets)

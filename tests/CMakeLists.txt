@@ -27,6 +27,7 @@ add_executable(osp_tests
   test_roundtrip.cpp
   test_step_evidence.cpp
   test_accounting.cpp
+  test_compute_dispatch.cpp
 )
 target_link_libraries(osp_tests PRIVATE osp_core)
 if(MSVC)

@@ -1,4 +1,5 @@
-// Organic Synthesis Planner - multicore compute scheduler (OSP-BUILD-05).
+// Organic Synthesis Planner - multicore compute scheduler (OSP-BUILD-05,
+// completed OSP-COMPUTE-01).
 // SPDX-License-Identifier: Apache-2.0
 //
 // In-process parallel scheduling of calculation jobs across worker threads.
@@ -10,7 +11,8 @@
 //    per-job limits, or whose result fails validation is reported with an
 //    explicit status - never a zero-filled or silently retried number.
 //  * Deterministic reporting: results are returned in submission order
-//    regardless of the order worker threads finish them.
+//    regardless of the order worker threads finish them. wait_idle() returns
+//    only after every submitted outcome is recorded (OSP-COMPUTE-01).
 //  * Per-job limits (deadline, cancellation) are enforced cooperatively:
 //    the job body receives a JobContext and must honour should_stop(); the
 //    scheduler records the limit breach and stops waiting, it never kills a
@@ -21,6 +23,11 @@
 //    (same trust gate as run_calculation in OSP-BUILD-04).
 //  * Payloads are private: nothing the scheduler logs or returns echoes the
 //    species ids beyond what the caller already holds.
+//  * Thread safety (OSP-COMPUTE-01): submit/cancel/wait_idle/outcomes are
+//    safe to call concurrently from any thread; every outcome mutation
+//    happens under the scheduler mutex together with the in-flight count
+//    update, so wait_idle() cannot observe completion before the outcome
+//    is visible.
 #pragma once
 
 #include <atomic>
@@ -183,6 +190,12 @@ class ComputeScheduler {
 [[nodiscard]] std::string_view worker_count_policy() noexcept;
 
 // ---------- CUDA capability detection (optional, injected) ----------
+// OSP-COMPUTE-01: the default build links no CUDA runtime and probes only
+// through the injected CudaProbe hook (deterministic, offline). A native
+// probe is available only when the project is configured with
+// OSP_WITH_CUDA=ON and a CUDA Toolkit is found; see docs/CUDA.md and
+// src/core/osp/cuda_probe.hpp. Capability checks and CPU fallback stay
+// identical in both builds.
 
 // Result of one CUDA device capability probe. Values are device facts
 // (compute capability, memory, clocks) - never chemistry results.

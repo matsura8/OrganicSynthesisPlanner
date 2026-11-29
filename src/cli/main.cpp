@@ -6,6 +6,7 @@
 // no model. All numbers and substance labels are illustrative.
 // Uses only <iostream>/<string> so the project builds under strict C++20
 // on MSVC, clang and gcc without format-library availability differences.
+#include <chrono>
 #include <cstddef>
 #include <fstream>
 #include <iostream>
@@ -29,9 +30,12 @@
 #include "core/osp/workbench.hpp"
 #include "core/rdkit_adapter.hpp"
 #include "core/osp/scheduler.hpp"
+#include "core/osp/cuda_probe.hpp"
+#include "core/osp/compute_dispatch.hpp"
 #include "core/osp/worker.hpp"
 #include "core/osp/calibration_compare.hpp"
 #include "core/osp/engine_adapters.hpp"
+#include "core/osp/external_compute.hpp"
 #include "core/osp/eval_extract.hpp"
 #include "core/osp/recipe_ladder.hpp"
 
@@ -80,6 +84,12 @@ void print_usage() {
         "       osp_cli --recipe-ladder [--holdout <dim>]  (fixed semi/DFT/wavefunction\n"
         "               baselines vs interpretable selector on synthetic molecular\n"
         "               fixtures; grouped holdout metrics + actual engine availability)\n"
+        "       osp_cli --compute-capabilities  (portable host snapshot: local\n"
+        "               engines via PATH lookup, CUDA via native probe when\n"
+        "               compiled else NotProbed, worker policy; offline)\n"
+        "       osp_cli --compute-dispatch  (deterministic first-principles\n"
+        "               batch over the multicore scheduler using synthetic\n"
+        "               captured-output runners; CPU fallback explicit)\n"
         "       osp_cli --decode <format> <structure>     (workbench decode via the\n"
         "               active codec: RDKit when compiled, else the fixture\n"
         "               educational allowlist; same path as the Qt workbench)\n"
@@ -912,6 +922,118 @@ std::optional<std::string> read_local_file(const std::string& path) {
     return buf.str();
 }
 
+// OSP-COMPUTE-01: portable host snapshot (engines via local PATH lookup,
+// CUDA via the native probe when compiled, workers via default policy).
+// Offline, no execution, deterministic field order.
+osp::ComputeCapabilities cli_capabilities() {
+    const std::vector<osp::EngineStatus> local =
+        osp::probe_local_engines();
+    osp::EngineProbe probe =
+        [local](osp::EngineKind kind) -> std::optional<std::string> {
+        for (const auto& st : local) {
+            if (st.kind != kind) continue;
+            if (st.availability == osp::EngineAvailability::Available)
+                return st.version;
+            return std::nullopt;
+        }
+        return std::nullopt;
+    };
+    // tblite is library-only: preserve its NotProbed gap instead of
+    // reporting NotInstalled through the snapshot probe.
+    osp::EngineProbe wrapped =
+        [probe](osp::EngineKind kind) -> std::optional<std::string> {
+        if (kind == osp::EngineKind::Tblite) return std::nullopt;
+        return probe(kind);
+    };
+    auto caps = osp::discover_compute_capabilities(wrapped,
+                                                   osp::native_cuda_probe(),
+                                                   0);
+    for (auto& st : caps.engines) {
+        if (st.kind == osp::EngineKind::Tblite &&
+            st.availability == osp::EngineAvailability::NotInstalled) {
+            st.availability = osp::EngineAvailability::NotProbed;
+            st.probe_detail =
+                "tblite is library-only: no native build linked, state "
+                "not probed (explicit gap)";
+        }
+    }
+    return caps;
+}
+
+void print_compute_capabilities() {
+    const auto caps = cli_capabilities();
+    std::cout << "=== compute capabilities (offline snapshot) ===\n";
+    std::cout << osp::format_capabilities(caps) << "\n";
+    std::cout << "dispatch: " << osp::compute_dispatch_provenance() << "\n";
+    std::cout << "cuda build: " << osp::cuda_support_detail() << "\n";
+    std::cout << "cuda native: " << osp::native_cuda_probe_provenance()
+              << "\n";
+    std::cout << "engines: " << osp::engine_probe_provenance() << "\n";
+}
+
+// Synthetic captured-output runner for the offline dispatch demo (same
+// illustrative fixtures as the CTest checks, never real engine results).
+osp::ExternalRunner cli_synthetic_runner() {
+    return [](const osp::RunnerInvocation& inv) -> osp::ExternalResult {
+        osp::ExternalResult r;
+        if (inv.engine == osp::EngineKind::Xtb) {
+            r = osp::parse_xtb_output(osp::captured_xtb_h2o_output(),
+                                      inv.request_id);
+        } else if (inv.engine == osp::EngineKind::Cp2k) {
+            r = osp::parse_cp2k_output(osp::captured_cp2k_h2o_output(),
+                                       inv.request_id);
+        } else if (inv.engine == osp::EngineKind::Psi4) {
+            r = osp::parse_psi4_output(osp::captured_psi4_h2o_output(),
+                                       inv.request_id);
+        } else {
+            r.request_id = inv.request_id;
+            r.engine = inv.engine;
+            r.status = osp::RunnerStatus::InvalidOutput;
+            r.detail = "synthetic CLI runner has no fixture for this engine";
+            return r;
+        }
+        r.wall_seconds = 0.01;
+        return r;
+    };
+}
+
+void print_compute_dispatch() {
+    const auto caps = cli_capabilities();
+    std::cout << "=== first-principles dispatch (synthetic, offline) ===\n";
+    std::cout << "workers: " << caps.worker_count << "\n";
+    const auto tasks =
+        osp::benchmark_external_tasks("build/osp-scratch");
+    const auto out = osp::dispatch_external_batch(
+        tasks, cli_synthetic_runner(), caps.cuda, caps.worker_count,
+        std::chrono::milliseconds(0));
+    for (const auto& o : out)
+        std::cout << "  " << osp::format_external_outcome(o) << "\n";
+    std::vector<osp::CalcRequest> calc;
+    calc.push_back(osp::benchmark_tblite_request(""));
+    osp::EngineRun canned = [](const osp::CalcRequest& q) {
+        osp::CalcResult r;
+        r.request_id = q.request_id;
+        r.engine = q.engine;
+        r.status = osp::CalcStatus::Completed;
+        r.engine_version = "synthetic-cli-1.0";
+        osp::CalcEnergy e;
+        e.species_id = "bench-h2o";
+        e.energy_kj_per_mol =
+            osp::TriValue<double>{-13478.0, "synthetic:cli-demo"};
+        e.convergence = "scf-converged";
+        r.energies.push_back(e);
+        return r;
+    };
+    const auto coutcomes = osp::dispatch_calc_batch(
+        calc, canned, caps.cuda, caps.worker_count,
+        std::chrono::milliseconds(0));
+    for (const auto& o : coutcomes)
+        std::cout << "  " << osp::format_calc_outcome(o) << "\n";
+    std::cout << "note: CUDA mode at this milestone is advisory "
+                 "(decision-only); execution uses the injected CPU runner. "
+                 "See docs/CUDA.md for native verification.\n";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1027,10 +1149,21 @@ int main(int argc, char** argv) {
         if (a == "--list-licensed-sources") {
             return run_list_licensed_sources();
         }
+        if (a == "--compute-capabilities") {
+            print_compute_capabilities();
+            return 0;
+        }
+        if (a == "--compute-dispatch") {
+            print_compute_dispatch();
+            return 0;
+        }
         if (a == "--compute-demo") {
             // OSP-BUILD-05: multicore scheduler + CUDA capability receipt
             // + opt-in loopback worker, all over injected hooks and
             // synthetic demo payloads. No engine I/O, no sockets opened.
+            // OSP-COMPUTE-01: appends the portable capability snapshot and
+            // the deterministic first-principles dispatch demo (same
+            // helpers as --compute-capabilities / --compute-dispatch).
             std::cout << "compute demo (synthetic payloads, offline)\n";
             std::cout << "  workers: " << osp::default_worker_count() << " ("
                       << osp::worker_count_policy() << ")\n";
@@ -1072,6 +1205,14 @@ int main(int argc, char** argv) {
             auto xtb = osp::decide_acceleration(osp::EngineKind::Xtb, cuda);
             std::cout << "  xtb mode: " << xtb.mode << " (" << xtb.reason
                       << ")\n";
+            std::cout << "  cuda native: "
+                      << osp::native_cuda_probe_provenance() << "\n";
+            {
+                auto native = osp::probe_cuda(osp::native_cuda_probe());
+                std::cout << "  cuda native probe: "
+                          << osp::to_string(native.availability) << " - "
+                          << native.detail << "\n";
+            }
             osp::PayloadVault vault;
             osp::WorkerService::Config cfg;
             cfg.auth_token = "demo-token";
@@ -1081,6 +1222,8 @@ int main(int argc, char** argv) {
             std::cout << "  worker hello: "
                       << (client.hello() ? "ok" : "rejected") << "\n";
             std::cout << "  " << osp::worker_protocol_provenance() << "\n";
+            print_compute_capabilities();
+            print_compute_dispatch();
             return 0;
         }
         if (a == "--list-workbench") {

@@ -152,3 +152,23 @@ thermochemistry, prices, plant data or literature copied); barriers stay
 separate from utility totals, unknowns stay explicit with provenance and
 units, and no network, GPU, credentials, cache files or generated
 artifacts are used or committed.
+
+## Multicore and optional CUDA increment (OSP-COMPUTE-01, synthetic only)
+
+The dispatch layer (`src/core/osp/compute_dispatch.hpp`,
+`src/core/compute_dispatch.cpp`), the scheduler hardening
+(`src/core/osp/scheduler.hpp`, `src/core/scheduler.cpp`), the CUDA probe
+seam (`src/core/osp/cuda_probe.hpp`, `src/core/cuda_probe.cpp` CPU-only
+fallback, `src/core/cuda_probe.cu` native), the CLI verbs
+(`--compute-capabilities`, `--compute-dispatch`, extended `--compute-demo`
+in `src/cli/main.cpp`), the checks
+(`tests/test_compute_dispatch.cpp`, build-aware `tests/test_scheduler.cpp`,
+`docs/CUDA.md`) and the build wiring (`CMakeLists.txt`,
+`src/core/CMakeLists.txt`, `tests/CMakeLists.txt`) are project source
+(Apache-2.0). All benchmark XYZ (H2O) and captured-output runner fixtures
+are in-code illustrative synthetic records (Apache-2.0, no third-party
+chemistry or engine output copied). The CUDA Toolkit plus `nvcc`/`cudart`
+are an optional operator install under NVIDIA's own license, used only
+when `OSP_WITH_CUDA=ON` is configured explicitly: the default build links
+no CUDA, and no Toolkit, driver, GPU, engine binary, live log, credential,
+cache file or generated artifact is staged or committed.

@@ -85,6 +85,7 @@ ctest --test-dir build --output-on-failure
 |---|---|---|
 | `OSP_BUILD_GUI=ON` | OFF | local Qt 6 (`find_package(Qt6)`) |
 | `OSP_WITH_RDKIT=ON` | OFF | local RDKit C++ (`find_package(RDKit)`, SMILES + FileParsers) |
+| `OSP_WITH_CUDA=ON` | OFF | local CUDA Toolkit + `nvcc` (`find_package(CUDAToolkit)`); without it CMake warns and keeps the CPU-only build |
 | `OSP_BUILD_TESTS=ON` | ON | nothing beyond the compiler |
 
 If an optional dependency is requested but not found, CMake emits a warning
@@ -337,6 +338,44 @@ CMD with drive-letter paths):
   and utility lines.
 - Details, boards, units, assumptions, separation rules and
   limitations: see `docs/ACCOUNTING.md`.
+
+## What was exercised (OSP-COMPUTE-01 receipt - pending supervisor runs)
+
+OSP-COMPUTE-01 (completed multicore scheduling with deterministic
+`wait_idle()`; optional native CUDA build behind `OSP_WITH_CUDA` with
+graceful CPU-only fallback; portable capability discovery; deterministic
+first-principles batch dispatch for xTB/CP2K/Psi4 runner tasks and tblite
+Calc tasks with explicit acceleration decisions and trust-gate validation)
+was implemented on branch `muse/osp-roadmap` with edits left in the
+working tree. The author's host still has **Muse's Bash tool disabled**
+(Bubblewrap cannot start it), so **no compiler, CMake, CTest, `nvidia-smi`
+or GPU query was run in this session** and **no GPU availability is
+claimed**; all checks below are pending the supervising runner on Linux host
+(Linux) and Windows (Windows CMD with drive-letter paths):
+
+- Core-only offline build + `ctest` (no Qt/RDKit/CUDA, no network):
+  `cmake -S . -B build`, `cmake --build build`,
+  `ctest --test-dir build` - must pass incl. the new
+  `test_compute_dispatch` (capability discovery, benchmark validity
+  with xtb XYZ plus cp2k/psi4 rendered decks,
+  runner happy path with xtb-cuda / cp2k-cpu / psi4-cpu, NotProbed and
+  old-GPU CPU fallbacks, invalid-never-runs, offline/untrusted/timeout
+  gaps, determinism, ordering, Calc batch, 20-job `wait_idle()`) plus the
+  build-aware `test_scheduler` CUDA cases and the unchanged
+  `test_external_compute` / `test_engine_adapters` / `test_worker` suites
+  (adapter seams and protocol preserved).
+- CLI (offline, synthetic only):
+  `osp_cli --compute-capabilities` (engines + CUDA + workers snapshot),
+  `osp_cli --compute-dispatch` (3-task H2O runner batch + tblite Calc
+  task over the pool), `osp_cli --compute-demo` (legacy 4-job demo plus
+  both new sections with native-probe lines).
+- Native CUDA verification is separate and unexercised here: Toolkit +
+  `nvidia-smi` steps for Linux host (Linux) and Windows (Windows CMD) are in
+  `docs/CUDA.md`; file the Toolkit/driver/`ctest`/CLI receipt outside
+  Git. On a GPU-less host the honest `NotInstalled`/`ProbeFailed` receipt
+  with CPU fallback and the same synthetic batch completing is a pass.
+- Details, fallback rules, dispatch guarantees and limitations: see
+  `docs/CUDA.md`.
 
 ## Licensing
 

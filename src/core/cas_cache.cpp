@@ -3,7 +3,9 @@
 //
 // Dependency-free, CPU-only, fully offline. See cas_cache.hpp for the file
 // format and contract.
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS  // std::getenv() default-path probe is read-only.
+#endif
 #include "core/osp/cas_cache.hpp"
 
 #include <algorithm>

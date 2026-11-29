@@ -68,7 +68,7 @@ TEST_CASE(run_calculation_without_hook_is_unavailable) {
 }
 
 TEST_CASE(run_calculation_trust_gate_downgrades_bad_output) {
-    auto run = [](const CalcRequest& q) {
+    auto run = [](const CalcRequest& /*q*/) {
         CalcResult r;
         r.status = CalcStatus::Completed;
         r.energies.push_back({"mol-sm-a",

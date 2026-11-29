@@ -1537,12 +1537,12 @@ int main(int argc, char** argv) {
             osp::Workbench wb(osp::make_fixture_codec_set());
             for (const auto& e : osp::make_synthetic_workbench_entries())
                 wb.add_curated(e.molecule, std::string(e.source));
-            for (std::size_t i = 0; i < wb.size(); ++i) {
-                const auto& e = wb.entries()[i];
+            for (std::size_t entry = 0; entry < wb.size(); ++entry) {
+                const auto& e = wb.entries()[entry];
                 std::cout << e.molecule.id << " stereo="
                           << osp::to_string(e.molecule.stereo)
                           << " source=" << e.source
-                          << " cas=[" << wb.cas_summary(i) << "]\n";
+                          << " cas=[" << wb.cas_summary(entry) << "]\n";
             }
             std::cout << "provenance: "
                       << osp::synthetic_workbench_provenance() << "\n";

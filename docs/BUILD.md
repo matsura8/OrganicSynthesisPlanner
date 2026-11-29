@@ -52,6 +52,7 @@ Windows CMD (Windows, drive-letter paths):
 
 ```bat
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+set PATH=C:\osp-deps\sdk\Library\bin;%PATH%
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
@@ -111,15 +112,16 @@ drive-letter paths):
 
 ```bat
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+set PATH=C:\osp-deps\sdk\Library\bin;%PATH%
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOSP_BUILD_GUI=ON -DOSP_WITH_RDKIT=ON -DCMAKE_PREFIX_PATH=C:/osp/osp-deps/sdk/Library
 cmake --build build
-set PATH=C:\osp-deps\sdk\Library\bin;%PATH%
 ctest --test-dir build --output-on-failure
 build\src\cli\osp_cli.exe --roundtrip smiles "CCO.CC"
 set QT_QPA_PLATFORM=offscreen
 build\src\gui\osp_gui.exe
 ```
 
+The SDK `bin` directory must be on PATH before the first `cmake` configure step: Qt's `moc.exe` is test-run during configuration and needs the SDK DLLs, so setting PATH only after `cmake --build` fails the configure with `Test run of moc executable failed ... Exit code 0xc0000135`.
 Expected native receipts: CTest passes including
 `rdkit_smiles_mol_sdf_round_trips_when_built`; CLI `--decode` /
 `--roundtrip` use the RDKit codec (`rdkit: compiled`); the Qt workbench
@@ -155,6 +157,7 @@ Windows CMD (Windows, drive-letter paths):
 nvidia-smi
 nvcc --version
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+set PATH=C:\osp-deps\sdk\Library\bin;%PATH%
 cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DOSP_WITH_CUDA=ON
 cmake --build build-cuda
 ctest --test-dir build-cuda --output-on-failure

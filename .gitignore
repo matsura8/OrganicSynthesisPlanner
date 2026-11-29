@@ -14,3 +14,9 @@ out/
 ord-snapshot/
 SNAPSHOT.json
 DATASETS.jsonl
+
+# Keep external-engine scratch leaves, staged decks and captured logs out
+# of Git (OSP-CALIB-04 runner invocations stage here; the default
+# "build/osp-scratch" leaf is already covered by build/).
+osp-scratch/
+osp-ext-*

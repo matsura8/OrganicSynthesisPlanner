@@ -217,6 +217,7 @@ std::optional<EngineKind> engine_kind_from_code(std::string_view s) {
     if (s == "tblite") return EngineKind::Tblite;
     if (s == "xtb") return EngineKind::Xtb;
     if (s == "cp2k") return EngineKind::Cp2k;
+    if (s == "psi4") return EngineKind::Psi4;
     return std::nullopt;
 }
 std::string calc_status_code(CalcStatus s) { return std::string(to_string(s)); }

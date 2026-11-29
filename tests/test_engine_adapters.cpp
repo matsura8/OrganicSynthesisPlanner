@@ -38,13 +38,14 @@ CalcResult canned_completed(const CalcRequest& q) {
 
 TEST_CASE(probe_engines_without_hook_is_not_probed) {
     const auto st = probe_engines(EngineProbe{});
-    CHECK(st.size() == 4);
+    CHECK(st.size() == 5);
     for (const auto& s : st) {
         CHECK(s.availability == EngineAvailability::NotProbed);
         CHECK(s.version.empty());
     }
     CHECK(to_string(st[0].kind) == "rdkit");
     CHECK(to_string(st[3].kind) == "cp2k");
+    CHECK(to_string(st[4].kind) == "psi4");
 }
 
 TEST_CASE(probe_engines_canned_answers) {
@@ -120,7 +121,7 @@ TEST_CASE(fixture_fallback_unknown_species_stays_unknown) {
 
 TEST_CASE(local_probe_reports_explicit_states) {
     const auto st = probe_local_engines();
-    CHECK(st.size() == 4);
+    CHECK(st.size() == 5);
     // RDKit on this host: compiled adapter flag (OSP_WITH_RDKIT off => absent).
     for (const auto& s : st) {
         if (s.kind == EngineKind::Tblite)

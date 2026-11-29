@@ -320,6 +320,9 @@ AccelerationDecision decide_acceleration(EngineKind engine,
         case EngineKind::Cp2k:
             d.reason = "no CUDA path defined for cp2k at this milestone";
             return d;
+        case EngineKind::Psi4:
+            d.reason = "no CUDA path defined for psi4 at this milestone";
+            return d;
         case EngineKind::Xtb:
             break;
     }

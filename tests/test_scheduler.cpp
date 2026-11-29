@@ -299,7 +299,8 @@ TEST_CASE(cpu_cuda_decisions_are_explicit_per_engine) {
     CHECK_EQ(xtb.mode, std::string("cuda"));
     CHECK_EQ(xtb.device_name, std::string("Demo GTX"));
 
-    for (EngineKind e : {EngineKind::Rdkit, EngineKind::Tblite, EngineKind::Cp2k}) {
+    for (EngineKind e : {EngineKind::Rdkit, EngineKind::Tblite, EngineKind::Cp2k,
+                         EngineKind::Psi4}) {
         auto d = decide_acceleration(e, avail);
         CHECK(!d.cuda_allowed);
         CHECK_EQ(d.mode, std::string("cpu"));

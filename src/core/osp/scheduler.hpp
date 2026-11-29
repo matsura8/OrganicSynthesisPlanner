@@ -218,8 +218,8 @@ struct CudaProbeReport {
 [[nodiscard]] CudaProbeReport probe_cuda(const CudaProbe& probe);
 
 // Decide whether one engine may use CUDA acceleration on this host:
-//  * engines that have no CUDA path at this milestone (rdkit, tblite, cp2k)
-//    -> cpu-only with an explicit reason;
+//  * engines that have no CUDA path at this milestone (rdkit, tblite, cp2k,
+//    psi4) -> cpu-only with an explicit reason;
 //  * xtb with a probed CUDA device of capability >= cuda_min_capability()
 //    -> cuda-capable on the first qualifying device;
 //  * absent/unresponsive probe -> cpu-only, reason "cuda-unavailable";

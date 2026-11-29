@@ -52,3 +52,17 @@ low-risk educational outcome/kinetics records pinned to the synthetic
 manifest digests, plus a separately sourced synthetic numerical suite. No
 real ORD records are opened, copied or redistributed; no sources are
 downloaded.
+
+## External-computation increment (OSP-CALIB-04, adapters only)
+
+The typed adapters (`src/core/osp/external_compute.hpp`,
+`src/core/external_compute.cpp`, `tests/test_external_compute.cpp`,
+`docs/EXTERNAL-ENGINES.md`) are project source (Apache-2.0) and link no
+engine. xTB, tblite, CP2K and Psi4 are optional external engines,
+invoked only as separate processes through the allowlisted runner seam
+(tblite stays library-only in this milestone): they are not present in
+the offline build, carry their own upstream licenses (review upstream
+terms before installing, especially CP2K), and no engine binaries,
+parameter data, live logs or real computed numbers are committed.
+Benchmark XYZ (H2/H2O/CH4) and captured-output fixtures are in-code
+illustrative synthetic records (Apache-2.0).

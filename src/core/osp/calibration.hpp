@@ -144,7 +144,7 @@ enum class StandardState : std::uint8_t {
 struct CalculationRecipe {
     std::string id;       // stable recipe key, non-empty
     std::string version;  // recipe version, non-empty
-    std::string engine;   // e.g. "xtb", "tblite", "cp2k", "reference"
+    std::string engine;   // e.g. "xtb", "tblite", "cp2k", "psi4", "reference"
     CalcFamily family{CalcFamily::ScfSinglePoint};
     std::string method;   // e.g. "gfn2", "B3LYP", "DLPNO-CCSD(T)"
     std::string basis;    // e.g. "", "def2-SVP", "cc-pV(T+d)Z-F12"

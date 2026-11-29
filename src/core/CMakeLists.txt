@@ -23,6 +23,7 @@ add_library(osp_core
   calibration_compare.cpp
   ord_snapshot.cpp
   eval_extract.cpp
+  external_compute.cpp
 )
 target_include_directories(osp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_features(osp_core PUBLIC cxx_std_20)

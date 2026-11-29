@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Isolated adapter seams for the roadmap's compute engines (RDKit, tblite,
-// xTB, CP2K). Following the OSP-BUILD-02 pattern, the core NEVER links an
+// xTB, CP2K, Psi4). Following the OSP-BUILD-02 pattern, the core NEVER links an
 // engine directly and NEVER performs network or process I/O itself: probe
 // and run hooks are injected, so the default offline build works with zero
 // engines installed and tests inject canned results. When an engine is not
@@ -26,12 +26,15 @@
 
 namespace osp {
 
-// The engines this milestone defines adapter seams for.
+// The engines this milestone defines adapter seams for. Psi4 is the
+// planned wavefunction/DFT reference adapter (OSP-CALIB-04); it is a
+// command-line engine like xtb/cp2k and is probed the same explicit way.
 enum class EngineKind : std::uint8_t {
     Rdkit,
     Tblite,
     Xtb,
     Cp2k,
+    Psi4,
 };
 
 [[nodiscard]] constexpr std::string_view to_string(EngineKind e) noexcept {
@@ -40,6 +43,7 @@ enum class EngineKind : std::uint8_t {
         case EngineKind::Tblite: return "tblite";
         case EngineKind::Xtb:    return "xtb";
         case EngineKind::Cp2k:   return "cp2k";
+        case EngineKind::Psi4:   return "psi4";
     }
     return "invalid";
 }
@@ -77,7 +81,7 @@ struct EngineStatus {
 };
 
 // Probe every engine through one injected hook. Deterministic order:
-// rdkit, tblite, xtb, cp2k.
+// rdkit, tblite, xtb, cp2k, psi4.
 [[nodiscard]] std::vector<EngineStatus> probe_engines(const EngineProbe& probe);
 
 // ---------- typed calculation request/result ----------
@@ -172,9 +176,10 @@ struct ResolvedEnergy {
     const CalcRequest& req, const EngineRun& run);
 
 // Local availability check for the CLI: a PATH-lookup probe for the
-// command-line engines (xtb, cp2k) and the compiled-RDKit flag for rdkit;
-// tblite is library-only and reports not-probed without a native build.
-// Returns statuses with provenance stating the check was a PATH lookup.
+// command-line engines (xtb, cp2k, psi4) and the compiled-RDKit flag for
+// rdkit; tblite is library-only and reports not-probed without a native
+// build. Returns statuses with provenance stating the check was a PATH
+// lookup.
 [[nodiscard]] std::vector<EngineStatus> probe_local_engines();
 [[nodiscard]] std::string_view engine_probe_provenance() noexcept;
 

@@ -14,7 +14,7 @@ namespace osp {
 std::vector<EngineStatus> probe_engines(const EngineProbe& probe) {
     std::vector<EngineStatus> out;
     for (EngineKind k : {EngineKind::Rdkit, EngineKind::Tblite, EngineKind::Xtb,
-                         EngineKind::Cp2k}) {
+                         EngineKind::Cp2k, EngineKind::Psi4}) {
         EngineStatus st;
         st.kind = k;
         if (!probe) {
@@ -141,9 +141,10 @@ std::vector<ResolvedEnergy> resolve_energies(const CalcRequest& req,
 }
 
 std::string_view engine_probe_provenance() noexcept {
-    return "engine-probe: PATH lookup for xtb/cp2k binaries + compiled-flag "
-           "check for rdkit; tblite is library-only and reports not-probed "
-           "without a native build. Availability only - no calculations run.";
+    return "engine-probe: PATH lookup for xtb/cp2k/psi4 binaries + "
+           "compiled-flag check for rdkit; tblite is library-only and "
+           "reports not-probed without a native build. Availability only - "
+           "no calculations run.";
 }
 
 std::vector<EngineStatus> probe_local_engines() {
@@ -155,6 +156,7 @@ std::vector<EngineStatus> probe_local_engines() {
         switch (kind) {
             case EngineKind::Xtb:  exe = "xtb"; break;
             case EngineKind::Cp2k: exe = "cp2k"; break;
+            case EngineKind::Psi4: exe = "psi4"; break;
             case EngineKind::Rdkit:
                 // RDKit availability here means the COMPILED adapter, not a
                 // CLI binary (OSP-BUILD-02 seam).

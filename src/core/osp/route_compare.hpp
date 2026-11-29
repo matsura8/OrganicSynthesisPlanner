@@ -21,6 +21,7 @@
 #include "core/osp/retrieval.hpp"
 #include "core/osp/search.hpp"
 #include "core/osp/search_fixtures.hpp"
+#include "core/osp/step_evidence.hpp"
 #include "core/osp/thermal.hpp"
 
 namespace osp {
@@ -39,6 +40,12 @@ namespace osp {
 [[nodiscard]] Scenario make_approved_scenario();
 [[nodiscard]] AssessmentBoard make_approved_board();
 [[nodiscard]] RetrievalIndex make_approved_retrieval_index();
+// OSP-APP-05 per-step evidence fixtures (thin wrappers over the curated
+// demo factories so the CLI, GUI and tests share one approved world).
+[[nodiscard]] GroupRegistry make_approved_group_registry();
+[[nodiscard]] ConditionsBoard make_approved_conditions_board();
+[[nodiscard]] ByproductBoard make_approved_byproduct_board();
+[[nodiscard]] SeparationBoard make_approved_separation_board();
 
 // Validates the approved graph: dataset + corpus integrity plus provenance
 // pins (synthetic/reviewed) and non-empty review references. Empty means the
@@ -121,6 +128,8 @@ struct ComparedRoute {
     SearchRoute route;
     ThermalReport thermal;
     RouteAssessments assessments;
+    RouteStepEvidence step_evidence;  // OSP-APP-05: groups/conditions/
+                                      // byproducts/separations per step
     UncertaintyReport uncertainty;
     bool safer_eligible{false};
     std::string safer_detail;
@@ -137,6 +146,10 @@ struct RouteComparison {
     std::vector<ComparedRoute> compared;     // empty when abstained or no routes
     std::vector<EvidenceRecord> evidence;    // reviewed-template + retrieval
     std::vector<EvidenceRecord> assessment_evidence;  // per-step board records
+    std::vector<EvidenceRecord> step_evidence_records;  // OSP-APP-05 groups/
+                                                        // conditions/
+                                                        // byproducts/
+                                                        // separations
     RouteAbstention abstention;
     Scenario scenario;  // approved scenario the thermals were computed under
     std::string provenance;

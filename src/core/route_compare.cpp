@@ -25,6 +25,18 @@ AssessmentBoard make_approved_board() { return make_demo_assessment_board(); }
 RetrievalIndex make_approved_retrieval_index() {
     return make_demo_retrieval_index();
 }
+GroupRegistry make_approved_group_registry() {
+    return make_demo_group_registry();
+}
+ConditionsBoard make_approved_conditions_board() {
+    return make_demo_conditions_board();
+}
+ByproductBoard make_approved_byproduct_board() {
+    return make_demo_byproduct_board();
+}
+SeparationBoard make_approved_separation_board() {
+    return make_demo_separation_board();
+}
 
 std::vector<ValidationIssue> validate_approved_graph(
     const Dataset& ds, const TemplateCorpus& corpus, const Inventory& inv) {
@@ -197,11 +209,18 @@ RouteComparison compare_routes(
     RouteComparison out;
     out.target_molecule_id = std::string(target_molecule_id);
     out.scenario = scenario;
+    const GroupRegistry step_groups = make_approved_group_registry();
+    const ConditionsBoard step_conds = make_approved_conditions_board();
+    const ByproductBoard step_bys = make_approved_byproduct_board();
+    const SeparationBoard step_seps = make_approved_separation_board();
     out.provenance = std::string(approved_route_provenance()) +
                      " | dataset: " + ds.name + " | corpus: " + corpus.name +
                      " | inventory: " + inv.name +
                      " | scenario: " + scenario.name +
-                     " | board: " + board.name +
+                     " | board: " + board.name + " | groups: " +
+                     step_groups.name + " | conditions: " + step_conds.name +
+                     " | byproducts: " + step_bys.name +
+                     " | separation: " + step_seps.name +
                      " | retrieval: " + retrieval.name;
 
     const std::string approved_prov = std::string(approved_route_provenance());
@@ -301,12 +320,15 @@ RouteComparison compare_routes(
 
     out.compared.reserve(out.search.routes.size());
     std::vector<EvidenceRecord> all_ass_ev;
+    std::vector<EvidenceRecord> all_step_ev;
     for (std::size_t ri = 0; ri < out.search.routes.size(); ++ri) {
         const SearchRoute& r = out.search.routes[ri];
         ComparedRoute cr;
         cr.route = r;
         cr.thermal = compute_thermal(r, corpus, scenario);
         cr.assessments = assess_route(r, board);
+        cr.step_evidence = assess_route_evidence(
+            r, cr.assessments, step_groups, step_conds, step_bys, step_seps);
         cr.uncertainty = build_uncertainty(out.search, r);
         cr.safer_eligible = !r.facts.any_caution_hazard &&
                             r.facts.unknown_hazard_reagents == 0;
@@ -352,12 +374,18 @@ RouteComparison compare_routes(
         const std::vector<EvidenceRecord> per =
             assessment_evidence(cr.assessments, board, retrieval);
         for (const auto& e : per) all_ass_ev.push_back(e);
+        const std::vector<EvidenceRecord> sper =
+            step_evidence_records(cr.step_evidence, retrieval);
+        for (const auto& e : sper) all_step_ev.push_back(e);
         out.compared.push_back(std::move(cr));
     }
     // Global deterministic ids for the concatenated assessment evidence.
     for (std::size_t i = 0; i < all_ass_ev.size(); ++i)
         all_ass_ev[i].id = "assev-" + std::to_string(i);
     out.assessment_evidence = std::move(all_ass_ev);
+    for (std::size_t i = 0; i < all_step_ev.size(); ++i)
+        all_step_ev[i].id = "stepev-" + std::to_string(i);
+    out.step_evidence_records = std::move(all_step_ev);
     out.evidence = build_evidence(out.search, corpus, retrieval);
     return out;
 }

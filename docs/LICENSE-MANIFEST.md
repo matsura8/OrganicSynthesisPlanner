@@ -115,3 +115,21 @@ chemistry, prices, energetics or literature copied); unsupported targets
 and missing review evidence abstain explicitly, unknown prices/energies/
 hazards stay visible unknowns with provenance, and no network, GPU,
 credentials, cache files or generated artifacts are used or committed.
+
+## Per-step evidence and separations increment (OSP-APP-05, synthetic only)
+
+The evidence layer (`src/core/osp/step_evidence.hpp`,
+`src/core/step_evidence.cpp`), the comparison wiring
+(`src/core/osp/route_compare.hpp`, `src/core/route_compare.cpp`), the CLI
+verbs (`--step-evidence`, extended `--search-routes` with per-step
+groups/conditions/byproducts/separations and `stepev-N` records), the Qt
+workbench detail pane (`src/gui/main.cpp`), the checks
+(`tests/test_step_evidence.cpp`, `docs/STEP-EVIDENCE.md`) and the build
+wiring (`src/core/CMakeLists.txt`, `tests/CMakeLists.txt`) are project
+source (Apache-2.0). All group, conditions, byproduct and separation
+records, thresholds, amounts and review notes are in-code illustrative
+synthetic low-risk educational fixtures (Apache-2.0, no third-party
+chemistry, conditions, amounts or separations data copied); unknowns and
+unsupported techniques stay explicit with provenance, evidence kinds stay
+distinct, and no network, GPU, credentials, cache files or generated
+artifacts are used or committed.

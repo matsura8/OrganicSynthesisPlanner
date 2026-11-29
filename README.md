@@ -261,6 +261,43 @@ drive-letter paths):
 - Details, support/abstention rules, objectives, provenance and
   limitations: see `docs/ROUTE-SEARCH.md`.
 
+## What was exercised (OSP-APP-05 receipt - pending supervisor runs)
+
+OSP-APP-05 (per-step evidence and separations: competing-functional-group
+validation with false-positive detection, conditions/solvent reporting,
+byproduct amounts with distinct experimental/computed/predicted kinds, and
+LC/distillation feasibility from synthetic gaps with uncertainty,
+unsupported techniques and unknowns explicit, all wired through
+`compare_routes()` into the CLI and desktop workbench) was implemented on
+branch `muse/osp-roadmap` with edits left in the working tree. The
+author's host still has **Muse's Bash tool disabled** (Bubblewrap cannot
+start it), so **no compiler, CMake, CTest or Git command was run in this
+session**; all checks below are pending the supervising runner on Linux host
+(Linux) and Windows (Windows CMD with drive-letter paths):
+
+- Core-only offline build + `ctest` (no Qt/RDKit, no network): `cmake -S .
+  -B build`, `cmake --build build`, `ctest --test-dir build` - must pass
+  incl. the new `test_step_evidence` (board validation, T2 true positive,
+  amine-on-acid false positive, unknown-registry/unmapped unknowns,
+  conditions partial/missing/out-of-scope, byproduct kinds + unknown
+  amounts, separation demo verdicts/unknowns/unsupported/narrow-gap guard,
+  inclusive 30/15 C and 0.15/0.08 Rf boundaries, provisional capping,
+  route complete/incomplete, record kinds + permission denial,
+  determinism, approved integration with `stepev-N` ids) plus the
+  unchanged `test_assessments` / `test_route_compare` / `test_thermal` /
+  `test_search` suites (ranking, thermals and abstentions preserved).
+- CLI (offline, synthetic only):
+  `osp_cli --step-evidence --target mol-target`,
+  `osp_cli --search-routes --target mol-target --objective reagent-cost`
+  (now prints per-step groups/conditions/byproducts/separation plus
+  `stepev-N` records),
+  `osp_cli --search-routes --target mol-blocked` (unsupported abstention).
+- Qt 6 GUI (when enabled): offscreen `osp_gui` smoke start; Route search
+  detail pane shows the step-evidence summary plus per-step
+  groups/conditions/byproducts/separation and step notes.
+- Details, boards, thresholds, unknowns/unsupported rules and
+  limitations: see `docs/STEP-EVIDENCE.md`.
+
 ## Licensing
 
 - Source: Apache-2.0 (`LICENSE`, SPDX headers on every file).

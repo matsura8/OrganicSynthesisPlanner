@@ -65,6 +65,10 @@ void print_usage() {
         "       osp_cli --list-supported-targets (approved search targets with\n"
         "               buyable/synthesis support detail; unsupported targets\n"
         "               abstain explicitly under --search-routes)\n"
+        "       osp_cli --step-evidence [--target <id>]  (per-step groups,\n"
+        "               conditions/solvent, byproducts and LC/distillation\n"
+        "               feasibility with source evidence and uncertainty;\n"
+        "               unknowns and unsupported options explicit)\n"
         "       osp_cli --retrieve <query>     (local demo retrieval index with\n"
         "               source/operation permission metadata)\n"
         "       osp_cli --retrieve-licensed <query>  (licensed ORD/Lowe/\n"
@@ -231,6 +235,25 @@ int run_search_routes(const osp::Dataset& ds, const std::string& target,
                   << osp::to_string(cr.uncertainty.overall) << "\n";
         for (const auto& note : cr.uncertainty.notes)
             std::cout << "     uncertainty: " << note << "\n";
+        std::cout << "     step-evidence: complete="
+                  << (osp::step_evidence_complete(cr.step_evidence) ? "yes"
+                                                                    : "no")
+                  << " unknowns=" << cr.step_evidence.unknown_fields
+                  << " unsupported=" << cr.step_evidence.unsupported_count
+                  << " false-positives="
+                  << cr.step_evidence.false_positive_count << "\n";
+        for (const auto& p : cr.step_evidence.steps) {
+            std::cout << "       " << osp::format_group_check(p.groups)
+                      << "\n";
+            std::cout << "       " << osp::format_conditions(p.conditions)
+                      << "\n";
+            std::cout << "       " << osp::format_byproducts(p.byproducts)
+                      << "\n";
+            std::cout << "       " << osp::format_separation(p.separation)
+                      << "\n";
+        }
+        for (const auto& note : cr.step_evidence.notes)
+            std::cout << "     step-note: " << note << "\n";
     }
     std::cout << "\n--- evidence records ---\n";
     for (const auto& e : cmp.evidence) {
@@ -253,6 +276,21 @@ int run_search_routes(const osp::Dataset& ds, const std::string& target,
                       << "\n";
             std::cout << "    cite: " << e.citation << "\n";
             std::cout << "    note: " << e.note << "\n";
+        }
+    }
+    if (!cmp.step_evidence_records.empty()) {
+        std::cout << "\n--- per-step evidence records (groups/conditions/"
+                     "byproducts/separations) ---\n";
+        for (const auto& e : cmp.step_evidence_records) {
+            std::cout << "[" << e.id << "] " << osp::to_string(e.kind)
+                      << " conf=" << osp::to_string(e.confidence)
+                      << " subject=" << e.subject_type << ":" << e.subject_id
+                      << " display=" << osp::to_string(e.display) << "\n";
+            std::cout << "    cite: " << e.citation << "\n";
+            if (e.display == osp::PermissionDecision::Permitted)
+                std::cout << "    note: " << e.note << "\n";
+            else
+                std::cout << "    note: (display denied by source permission)\n";
         }
     }
     if (rep.ties_present)
@@ -280,6 +318,52 @@ int run_list_supported_targets() {
                   << m.id << " (" << m.name << ")\n"
                   << "    " << osp::support_detail(ds, corpus, inv, m.id)
                   << "\n";
+    return 0;
+}
+
+int run_step_evidence(const std::string& target) {
+    const osp::Dataset ds = osp::make_approved_dataset();
+    for (const auto& issue :
+         osp::validate_group_registry(osp::make_approved_group_registry(), ds))
+        std::cerr << "[validate:groups] " << issue.molecule_id << ": "
+                  << issue.message << "\n";
+    for (const auto& issue : osp::validate_conditions_board(
+             osp::make_approved_conditions_board()))
+        std::cerr << "[validate:conditions] " << issue.molecule_id << ": "
+                  << issue.message << "\n";
+    for (const auto& issue : osp::validate_byproduct_board(
+             osp::make_approved_byproduct_board()))
+        std::cerr << "[validate:byproducts] " << issue.molecule_id << ": "
+                  << issue.message << "\n";
+    for (const auto& issue : osp::validate_separation_board(
+             osp::make_approved_separation_board()))
+        std::cerr << "[validate:separation] " << issue.molecule_id << ": "
+                  << issue.message << "\n";
+    osp::SearchOptions opt;
+    const osp::RouteComparison cmp =
+        osp::compare_routes(target, osp::SearchBounds{}, opt);
+    std::cout << "=== per-step evidence and separations (synthetic) ===\n";
+    std::cout << "target:     " << target << "\n";
+    std::cout << "provenance: " << cmp.provenance << "\n";
+    std::cout << "groups:     " << osp::demo_group_registry_provenance()
+              << "\n";
+    std::cout << "conditions: " << osp::demo_conditions_provenance() << "\n";
+    std::cout << "byproducts: " << osp::demo_byproduct_provenance() << "\n";
+    std::cout << "separation: " << osp::demo_separation_provenance() << "\n";
+    if (cmp.abstention.abstained) {
+        std::cout << osp::format_abstention(cmp.abstention) << "\n";
+        return 0;
+    }
+    if (cmp.compared.empty()) {
+        std::cout << "no routes for this target.\n";
+        return 0;
+    }
+    int rank = 0;
+    for (const auto& cr : cmp.compared) {
+        std::cout << "\n#" << ++rank << " " << cr.route.id << "\n";
+        std::cout << osp::format_route_step_evidence(cr.step_evidence)
+                  << "\n";
+    }
     return 0;
 }
 
@@ -828,6 +912,9 @@ int main(int argc, char** argv) {
         }
         if (a == "--search-routes") {
             return run_search_routes(ds, target, objective, prefer_safer);
+        }
+        if (a == "--step-evidence") {
+            return run_step_evidence(target);
         }
         if (a == "--retrieve") {
             std::string query;

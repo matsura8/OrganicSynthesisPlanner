@@ -1128,6 +1128,26 @@ int main(int argc, char** argv) {
                 "\n";
         for (const auto& note : cr.uncertainty.notes)
             text += "uncertainty: " + note + "\n";
+        text += "step-evidence: complete=" +
+                std::string(osp::step_evidence_complete(cr.step_evidence)
+                                ? "yes"
+                                : "no") +
+                " unknowns=" + std::to_string(cr.step_evidence.unknown_fields) +
+                " unsupported=" +
+                std::to_string(cr.step_evidence.unsupported_count) +
+                " false-positives=" +
+                std::to_string(cr.step_evidence.false_positive_count) + "\n";
+        for (const auto& p : cr.step_evidence.steps) {
+            text += "groups: " + osp::format_group_check(p.groups) + "\n";
+            text += "conditions: " + osp::format_conditions(p.conditions) +
+                    "\n";
+            text += "byproducts: " + osp::format_byproducts(p.byproducts) +
+                    "\n";
+            text +=
+                "separation: " + osp::format_separation(p.separation) + "\n";
+        }
+        for (const auto& note : cr.step_evidence.notes)
+            text += "step-note: " + note + "\n";
         searchDetail->setPlainText(QString::fromStdString(text));
     };
 

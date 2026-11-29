@@ -24,6 +24,10 @@
 #include "core/rdkit_adapter.hpp"
 #include "core/osp/scheduler.hpp"
 #include "core/osp/worker.hpp"
+#include "core/osp/calibration_compare.hpp"
+#include "core/osp/engine_adapters.hpp"
+#include "core/osp/eval_extract.hpp"
+#include "core/osp/recipe_ladder.hpp"
 
 namespace {
 
@@ -33,7 +37,7 @@ void print_usage() {
         "usage: osp_cli [--target <molecule-id>] [--objective <name>]\n"
         "               [--prefer-safer-reagents] [--list-targets]\n"
         "               [--list-workbench] [--search-routes] [--retrieve <query>]\n"
-        "               [--compute-demo]\n"
+        "               [--compute-demo] [--recipe-ladder [--holdout <dim>]]\n"
         "       osp_cli --cas-lookup <query>   (CAS number or substance name;\n"
         "               offline lookup over explicitly synthetic fixtures)\n"
         "       osp_cli --search-routes        (bounded search over the curated\n"
@@ -41,7 +45,11 @@ void print_usage() {
         "               uncertainty; --objective and --prefer-safer-reagents apply)\n"
         "       osp_cli --retrieve <query>     (local demo retrieval index with\n"
         "               source/operation permission metadata)\n"
+        "       osp_cli --recipe-ladder [--holdout <dim>]  (fixed semi/DFT/wavefunction\n"
+        "               baselines vs interpretable selector on synthetic molecular\n"
+        "               fixtures; grouped holdout metrics + actual engine availability)\n"
         "objectives: reagent-cost | energy | step-count | safer-reagents\n"
+        "holdout dims: paper | patent-family | scaffold (default scaffold)\n"
         "All cost/energy/hazard values are SYNTHETIC fixtures, not predictions.\n";
 }
 
@@ -253,6 +261,101 @@ int run_cas_lookup(std::string_view query) {
     return 0;
 }
 
+std::string fmt_kj(const osp::TriValue<double>& v) {
+    if (!v.known()) return "<unknown>";
+    std::ostringstream os;
+    os.setf(std::ios::fixed);
+    os.precision(2);
+    os << *v.value << " kJ/mol";
+    return os.str();
+}
+
+std::string fmt_plain(const osp::TriValue<double>& v) {
+    if (!v.known()) return "<unknown>";
+    std::ostringstream os;
+    os.setf(std::ios::fixed);
+    os.precision(2);
+    os << *v.value;
+    return os.str();
+}
+
+// OSP-CALIB-05: recipe ladder comparison over synthetic molecular fixtures.
+// Prints the fixed rungs, the actual local engine snapshot, the deterministic
+// grouped split and the four-strategy holdout comparison. Offline, CPU-only,
+// no engine execution, no fitting.
+int run_recipe_ladder(const std::string& dim_name) {
+    osp::HoldoutDimension dim = osp::HoldoutDimension::Scaffold;
+    if (dim_name == "paper")
+        dim = osp::HoldoutDimension::Paper;
+    else if (dim_name == "patent-family")
+        dim = osp::HoldoutDimension::PatentFamily;
+    else if (dim_name == "scaffold")
+        dim = osp::HoldoutDimension::Scaffold;
+    else if (!dim_name.empty()) {
+        std::cerr << "unknown holdout dim: " << dim_name
+                  << " (paper | patent-family | scaffold)\n";
+        return 2;
+    }
+    const osp::RecipeLadder ladder = osp::make_recipe_ladder_v1();
+    const osp::LadderBenchmarkSet set = osp::make_ladder_benchmark_set_v1();
+    for (const auto& i : osp::validate_ladder(ladder))
+        std::cerr << "[validate:ladder] " << i.field << ": " << i.message
+                  << "\n";
+    for (const auto& i : osp::validate_ladder_benchmark_set(set))
+        std::cerr << "[validate:ladder-set] " << i.record_id << ": "
+                  << i.message << "\n";
+    const std::vector<osp::EngineStatus> engines =
+        osp::probe_local_engines();
+    osp::SplitPolicy policy;
+    policy.dimension = dim;
+    policy.holdout_fraction = 0.25;
+    const osp::EvalSplit split = osp::make_ladder_holdout_split(set, policy);
+    for (const auto& l : osp::check_ladder_split_leakage(set, split))
+        std::cerr << "[leakage] " << l.detail << "\n";
+    const osp::SelectorSettings selector = osp::make_selector_settings_v1();
+    const osp::TolerancePolicy tol = osp::make_fixed_tolerance_policy();
+    const auto all = osp::compare_strategies(ladder, set, split, engines,
+                                             selector, tol);
+
+    std::cout << "=== recipe ladder (synthetic fixtures, offline) ===\n";
+    std::cout << "ladder:     " << ladder.name << "\n";
+    std::cout << "provenance: " << ladder.provenance << "\n";
+    for (const auto& r : ladder.rungs)
+        std::cout << "  rung " << r.rung_id << " [" << osp::to_string(r.kind)
+                  << "] engine=" << osp::to_string(r.engine)
+                  << " unc=" << r.uncertainty_kj
+                  << " kJ/mol cost=" << r.cost_weight << "\n";
+    std::cout << "benchmark:  " << set.name << " (" << set.cases.size()
+              << " cases)\n";
+    std::cout << "engines:    " << osp::ladder_engine_summary(engines) << "\n";
+    std::cout << "            " << osp::engine_probe_provenance() << "\n";
+    std::cout << "split:      " << split.name << " train=" << split.train_ids.size()
+              << " heldout=" << split.heldout_ids.size() << " groups=";
+    for (const auto& g : split.heldout_groups) std::cout << " " << g;
+    std::cout << "\n";
+    std::cout << "selector:   " << selector.name << " " << selector.version
+              << " (max_unc=" << selector.max_uncertainty_kj << " kJ/mol)\n";
+    std::cout << "tolerance:  " << tol.name << " (" << tol.tolerance_kj
+              << " kJ/mol)\n\n";
+    for (const auto& m : all) {
+        std::cout << "[" << m.strategy << "] scored=" << m.n_scored << "/"
+                  << m.n_total << " agree=" << m.n_agreement
+                  << " marginal=" << m.n_marginal
+                  << " disagree=" << m.n_disagreement
+                  << " abstain=" << m.n_abstained << "\n";
+        std::cout << "    MAE=" << fmt_kj(m.mae_kj)
+                  << " max=" << fmt_kj(m.max_abs_error_kj)
+                  << " mean_cost=" << fmt_plain(m.mean_cost)
+                  << " mean_unc=" << fmt_kj(m.mean_uncertainty_kj) << "\n";
+        std::cout << "    outcome-labelled heldout: " << m.n_outcome_labelled
+                  << " (labels:";
+        for (const auto& l : m.outcome_labels) std::cout << " [" << l << "]";
+        std::cout << "; never scored as energy)\n";
+    }
+    std::cout << "\nAll numbers are SYNTHETIC illustrative fixtures.\n";
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -357,6 +460,14 @@ int main(int argc, char** argv) {
             std::cout << "provenance: "
                       << osp::synthetic_workbench_provenance() << "\n";
             return 0;
+        }
+        if (a == "--recipe-ladder") {
+            std::string dim = "scaffold";
+            if (i + 1 < argc && std::string_view(argv[i + 1]) == "--holdout") {
+                ++i;
+                if (!next(dim)) return 2;
+            }
+            return run_recipe_ladder(dim);
         }
         std::cerr << "unknown argument: " << a << "\n";
         print_usage();

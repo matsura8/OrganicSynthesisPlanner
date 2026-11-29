@@ -24,6 +24,7 @@ add_library(osp_core
   ord_snapshot.cpp
   eval_extract.cpp
   external_compute.cpp
+  recipe_ladder.cpp
 )
 target_include_directories(osp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_features(osp_core PUBLIC cxx_std_20)

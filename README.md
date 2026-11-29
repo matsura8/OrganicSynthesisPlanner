@@ -377,6 +377,39 @@ claimed**; all checks below are pending the supervising runner on Linux host
 - Details, fallback rules, dispatch guarantees and limitations: see
   `docs/CUDA.md`.
 
+## What was exercised (OSP-COMPUTE-02 receipt - pending supervisor runs)
+
+OSP-COMPUTE-02 (portable C++ coordinator + opt-in localhost TCP worker:
+bounded typed protocol with `policy-denied`/`resource-exhausted`,
+reviewed-calculation allowlist, per-job deadlines, `max_jobs` caps,
+leases/retry, cancellation, verified results, payload-refs-only privacy,
+and a worker agent executing solely through the reviewed adapter seam;
+server binds `127.0.0.1` ephemeral only, client refuses non-localhost,
+no public exposure or service startup) was implemented on branch
+`muse/osp-roadmap` with edits left in the working tree. The author's
+host still has **Muse's Bash tool disabled** (Bubblewrap cannot start
+it), so **no compiler, CMake, CTest or network command was run in this
+session**; all checks below are pending the supervising runner on Linux host
+(Linux) and Windows (Windows CMD with drive-letter paths):
+
+- Core-only offline build + `ctest` (no Qt/RDKit/CUDA, localhost only):
+  `cmake -S . -B build`, `cmake --build build`,
+  `ctest --test-dir build` - must pass incl. the new
+  `test_worker_net` (TCP round trip + wire privacy, auth, oversize
+  bounds, allowlist denial + untargeted skip, agent execution + batch
+  drain, lease/retry, cancellation, deadline, `max_jobs`/24 h/job-id
+  limits, localhost-only refusal, bind receipt, allowlist units) plus
+  the unchanged `test_worker` / `test_scheduler` /
+  `test_compute_dispatch` suites (loopback protocol, pool and dispatch
+  preserved).
+- CLI (hermetic, synthetic only):
+  `osp_cli --worker-net-demo` (ephemeral `127.0.0.1` coordinator, one
+  `bench-h2o` job over TCP, agent executes via a canned reviewed
+  adapter, then stops; prints net/policy/bounds provenance).
+- Details, bounds, allowlist vocabulary, localhost-only rules and what
+  stays out of scope (public bind, TLS, service startup, live engines):
+  see `docs/WORKER-NETWORK.md`.
+
 ## Licensing
 
 - Source: Apache-2.0 (`LICENSE`, SPDX headers on every file).

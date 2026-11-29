@@ -249,6 +249,8 @@ std::string encode_message(const WorkerMessage& msg) {
 }
 
 std::optional<WorkerMessage> decode_message(std::string_view line) {
+    // OSP-COMPUTE-02 bounds: oversize lines are rejected, never truncated.
+    if (line.size() > kWorkerMaxMessageBytes) return std::nullopt;
     // Split into exactly 5 '|'-separated sections.
     std::array<std::string_view, 5> sec{};
     std::size_t idx = 0, start = 0;
@@ -280,17 +282,30 @@ std::optional<WorkerMessage> decode_message(std::string_view line) {
     auto client = b64_decode(sec[2]);
     auto result_s = b64_decode(sec[3]);
     if (!token || !client || !result_s) return std::nullopt;
+    if (token->size() > kWorkerMaxTokenBytes) return std::nullopt;
+    if (client->size() > kWorkerMaxClientIdBytes) return std::nullopt;
     msg.token = std::move(*token);
     msg.client_id = std::move(*client);
     if (!result_s->empty()) {
         auto r = calc_from_str(*result_s);
         if (!r) return std::nullopt;
+        if (r->energies.size() > kWorkerMaxEnergies) return std::nullopt;
+        if (r->request_id.size() > kWorkerMaxJobIdBytes) return std::nullopt;
+        if (r->engine_version.size() > kWorkerMaxFieldBytes) return std::nullopt;
+        if (r->detail.size() > kWorkerMaxFieldBytes) return std::nullopt;
+        for (const auto& e : r->energies) {
+            if (e.species_id.size() > kWorkerMaxFieldBytes) return std::nullopt;
+            if (e.convergence.size() > kWorkerMaxFieldBytes) return std::nullopt;
+            if (e.energy_kj_per_mol.source.size() > kWorkerMaxFieldBytes)
+                return std::nullopt;
+        }
         msg.result = std::move(*r);
     }
     std::string_view fields = sec[4];
     if (!fields.empty()) {
         std::size_t pos = 0;
         while (pos <= fields.size()) {
+            if (msg.fields.size() >= kWorkerMaxFields) return std::nullopt;
             const auto amp = fields.find('&', pos);
             const std::string_view pair = fields.substr(
                 pos, amp == std::string_view::npos
@@ -301,12 +316,241 @@ std::optional<WorkerMessage> decode_message(std::string_view line) {
             auto k = b64_decode(pair.substr(0, eq));
             auto v = b64_decode(pair.substr(eq + 1));
             if (!k || !v) return std::nullopt;
+            if (k->size() > kWorkerMaxFieldBytes) return std::nullopt;
+            if (v->size() > kWorkerMaxFieldBytes) return std::nullopt;
             msg.fields[std::move(*k)] = std::move(*v);
             if (amp == std::string_view::npos) break;
             pos = amp + 1;
         }
     }
     return msg;
+}
+
+// ---------- reviewed-calculation allowlist (OSP-COMPUTE-02) ----------
+
+namespace {
+
+bool ascii_alnum(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           (c >= '0' && c <= '9');
+}
+
+bool is_kebab_tail(std::string_view s) noexcept {
+    if (s.empty() || s.size() > 57u) return false;
+    for (char c : s) {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')
+            continue;
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::vector<EngineKind> worker_allowlisted_engines() {
+    return {EngineKind::Tblite, EngineKind::Xtb, EngineKind::Cp2k,
+            EngineKind::Psi4};
+}
+
+bool worker_engine_allowlisted(EngineKind engine) noexcept {
+    return engine == EngineKind::Tblite || engine == EngineKind::Xtb ||
+           engine == EngineKind::Cp2k || engine == EngineKind::Psi4;
+}
+
+std::vector<std::string> worker_allowlisted_methods(EngineKind engine) {
+    switch (engine) {
+        case EngineKind::Tblite:
+        case EngineKind::Xtb:
+            return {"gfn2", "gfn1"};
+        case EngineKind::Cp2k:
+            return {"B3LYP/def2-SVP", "B3LYP/DZVP-MOLOPT-SR-GTH",
+                    "PBE/def2-SVP", "PBE/DZVP-MOLOPT-SR-GTH"};
+        case EngineKind::Psi4:
+            return {"scf", "b3lyp", "mp2"};
+        case EngineKind::Rdkit:
+            return {};
+    }
+    return {};
+}
+
+bool worker_method_allowlisted(EngineKind engine,
+                               std::string_view method) {
+    if (method.empty() || method.size() > 128u) return false;
+    switch (engine) {
+        case EngineKind::Tblite:
+        case EngineKind::Xtb:
+            return method == "gfn2" || method == "gfn1";
+        case EngineKind::Cp2k: {
+            // Bare functionals plus functional/basis with optional
+            // /none|grimme-d3|grimme-d4 dispersion suffix (mirrors the
+            // typed CP2K method_label vocabulary).
+            if (method == "B3LYP" || method == "PBE") return true;
+            const std::string_view bases[] = {"B3LYP/def2-SVP",
+                                              "B3LYP/DZVP-MOLOPT-SR-GTH",
+                                              "PBE/def2-SVP",
+                                              "PBE/DZVP-MOLOPT-SR-GTH"};
+            for (auto b : bases) {
+                if (method == b) return true;
+                if (method.size() == b.size() + 5 &&
+                    method.substr(0, b.size()) == b &&
+                    method.substr(b.size()) == "/none")
+                    return true;
+                if (method.size() == b.size() + 10 &&
+                    method.substr(0, b.size()) == b &&
+                    method.substr(b.size()) == "/grimme-d3")
+                    return true;
+                if (method.size() == b.size() + 10 &&
+                    method.substr(0, b.size()) == b &&
+                    method.substr(b.size()) == "/grimme-d4")
+                    return true;
+            }
+            return false;
+        }
+        case EngineKind::Psi4: {
+            // Bare methods plus method/basis with optional /gas suffix
+            // (mirrors the typed Psi4 method_label vocabulary).
+            const std::string_view bare[] = {"scf", "b3lyp", "mp2"};
+            for (auto b : bare)
+                if (method == b) return true;
+            const std::string_view bases[] = {"sto-3g", "cc-pvdz",
+                                              "def2-svp"};
+            for (auto m : bare) {
+                for (auto b : bases) {
+                    std::string combo =
+                        std::string(m) + "/" + std::string(b);
+                    if (method == combo) return true;
+                    if (method == combo + "/gas") return true;
+                }
+            }
+            return false;
+        }
+        case EngineKind::Rdkit:
+            return false;
+    }
+    return false;
+}
+
+std::vector<std::string> worker_allowlisted_solvents() {
+    return {"gas", "alpb(water)", "cpcm(water)"};
+}
+
+bool worker_solvent_allowlisted(std::string_view solvent) noexcept {
+    return solvent == "gas" || solvent == "alpb(water)" ||
+           solvent == "ALPB(water)" || solvent == "cpcm(water)" ||
+           solvent == "CPCM(water)";
+}
+
+bool worker_charge_spin_allowlisted(std::string_view cs) noexcept {
+    // "<charge> / <mult>" with charge in [-5,5], mult singlet..quintet.
+    const auto slash = cs.find('/');
+    if (slash == std::string_view::npos) return false;
+    std::string_view left = cs.substr(0, slash);
+    std::string_view right = cs.substr(slash + 1);
+    // Trim single spaces (format_charge_spin emits "0 / singlet").
+    while (!left.empty() && left.back() == ' ') left.remove_suffix(1);
+    while (!left.empty() && left.front() == ' ') left.remove_prefix(1);
+    while (!right.empty() && right.back() == ' ') right.remove_suffix(1);
+    while (!right.empty() && right.front() == ' ') right.remove_prefix(1);
+    if (left.empty() || right.empty()) return false;
+    if (left.size() > 3u) return false;
+    int charge = 0;
+    bool neg = false;
+    std::string_view digits = left;
+    if (digits.front() == '+' || digits.front() == '-') {
+        neg = digits.front() == '-';
+        digits.remove_prefix(1);
+    }
+    if (digits.empty() || digits.size() > 2u) return false;
+    for (char c : digits) {
+        if (c < '0' || c > '9') return false;
+        charge = charge * 10 + (c - '0');
+    }
+    if (neg) charge = -charge;
+    if (charge < -5 || charge > 5) return false;
+    return right == "singlet" || right == "doublet" ||
+           right == "triplet" || right == "quartet" || right == "quintet";
+}
+
+bool worker_species_allowlisted(std::string_view species) noexcept {
+    if (species == "demo-mol-a" || species == "demo-mol-b") return true;
+    constexpr std::string_view kPrefix = "bench-";
+    if (species.size() <= kPrefix.size()) return false;
+    if (species.substr(0, kPrefix.size()) != kPrefix) return false;
+    if (species.size() > 64u) return false;
+    return is_kebab_tail(species.substr(kPrefix.size()));
+}
+
+bool worker_request_id_wellformed(std::string_view id) noexcept {
+    if (id.empty() || id.size() > kWorkerMaxJobIdBytes) return false;
+    for (char c : id) {
+        if (ascii_alnum(c) || c == '-' || c == '_' || c == '.') continue;
+        return false;
+    }
+    return true;
+}
+
+std::vector<WorkerPolicyIssue> validate_worker_calc(
+    const CalcRequest& req) {
+    std::vector<WorkerPolicyIssue> issues;
+    if (!worker_engine_allowlisted(req.engine)) {
+        issues.push_back(
+            {"engine", "engine '" + std::string(to_string(req.engine)) +
+                           "' is not allowlisted for worker execution "
+                           "(allowed: tblite, xtb, cp2k, psi4)"});
+        return issues;  // method checks need an allowlisted engine
+    }
+    if (!worker_method_allowlisted(req.engine, req.method))
+        issues.push_back({"method", "method '" + req.method +
+                                        "' is not allowlisted for engine '" +
+                                        std::string(to_string(req.engine)) +
+                                        "'"});
+    if (!worker_charge_spin_allowlisted(req.charge_spin))
+        issues.push_back({"charge_spin", "charge/spin '" + req.charge_spin +
+                                            "' is not in the allowlisted "
+                                            "\"<charge> / <mult>\" vocabulary"});
+    if (!worker_solvent_allowlisted(req.solvent_model))
+        issues.push_back({"solvent_model", "solvent '" + req.solvent_model +
+                                                "' is not allowlisted "
+                                                "(allowed: gas, alpb(water), "
+                                                "cpcm(water))"});
+    if (req.species_ids.empty())
+        issues.push_back(
+            {"species_ids", "at least one species id is required"});
+    else if (req.species_ids.size() > 8u)
+        issues.push_back(
+            {"species_ids", "at most 8 species per worker job"});
+    else {
+        for (const auto& s : req.species_ids) {
+            if (!worker_species_allowlisted(s)) {
+                issues.push_back(
+                    {"species_ids",
+                     "species '" + s +
+                         "' is not in the low-risk educational allowlist "
+                         "(demo-mol-a/b, bench-<kebab>)"});
+                break;
+            }
+        }
+    }
+    if (!worker_request_id_wellformed(req.request_id))
+        issues.push_back({"request_id",
+                          "request id must be 1-128 chars of "
+                          "[A-Za-z0-9-_.]"});
+    return issues;
+}
+
+std::string_view worker_policy_provenance() noexcept {
+    return "worker-policy-v1 (OSP-COMPUTE-02): engines tblite|xtb|cp2k|psi4 "
+           "(rdkit denied), reviewed method/solvent vocabularies, charge in "
+           "[-5,5] with singlet..quintet, species demo-mol-a/b and bench-<kebab> "
+           "educational ids only; every check explicit, never guessed";
+}
+
+std::string_view worker_bounds_provenance() noexcept {
+    return "worker-bounds-v1 (OSP-COMPUTE-02): wire lines <= 64 KiB, fields "
+           "<= 16 of <= 8 KiB, token <= 256 B, client <= 128 B, job ids <= "
+           "128 B, payload refs <= 256 B, energies <= 32, jobs <= max_jobs "
+           "(default 1024), deadlines <= 24 h; oversize rejected, never "
+           "truncated";
 }
 
 // ---------- payload vault ----------
@@ -359,6 +603,11 @@ WorkerMessage WorkerService::reject(std::string_view client_id,
     r.type = MessageType::Rejected;
     r.client_id = std::string(client_id);
     r.fields["reason"] = std::string(to_string(reason));
+    // OSP-COMPUTE-02 compat: emit both "Detail" (capital D, the
+    // localhost acceptance contract in tests/test_worker_net.cpp) and
+    // "detail" (lowercase, the OSP-BUILD-05 loopback contract in
+    // tests/test_worker.cpp) with the same value so both suites pass.
+    r.fields["Detail"] = detail;
     r.fields["detail"] = std::move(detail);
     return r;
 }
@@ -417,6 +666,13 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                 return reject(msg.client_id, RejectReason::MalformedMessage,
                               "submit requires job_id, payload_ref, "
                               "deadline_ms");
+            if (!worker_request_id_wellformed(it_id->second))
+                return reject(msg.client_id, RejectReason::MalformedMessage,
+                              "job_id must be 1-128 chars of [A-Za-z0-9-_.]");
+            if (it_ref->second.empty() ||
+                it_ref->second.size() > kWorkerMaxPayloadRefBytes)
+                return reject(msg.client_id, RejectReason::MalformedMessage,
+                              "payload_ref must be 1-256 bytes");
             if (jobs_.count(it_id->second))
                 return reject(msg.client_id, RejectReason::DuplicateJobId,
                               "job id already known: " + it_id->second);
@@ -430,6 +686,18 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
             if (deadline_ms < 0)
                 return reject(msg.client_id, RejectReason::MalformedMessage,
                               "deadline_ms must be >= 0");
+            if (deadline_ms > kWorkerMaxDeadlineMs)
+                return reject(msg.client_id,
+                              RejectReason::ResourceExhausted,
+                              "deadline_ms exceeds the 24 h resource limit");
+            const std::size_t max_jobs = cfg_.max_jobs == 0
+                                             ? kWorkerMaxJobsDefault
+                                             : cfg_.max_jobs;
+            if (jobs_.size() >= max_jobs)
+                return reject(msg.client_id,
+                              RejectReason::ResourceExhausted,
+                              "tracked-job cap reached - coordinator not "
+                              "accepting new jobs");
             TrackedJob job;
             job.job_id = it_id->second;
             job.payload_ref = it_ref->second;
@@ -445,9 +713,17 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
         case MessageType::Claim: {
             // Optional targeted claim: fields["job_id"] names one job;
             // without it the oldest queued job (map order) is claimed.
+            // OSP-COMPUTE-02: allowlisted calculations only. A job whose
+            // payload fails validate_worker_calc is never leased: a
+            // targeted claim is denied immediately, an untargeted claim
+            // skips it (recording the denial) and tries the next job.
             const auto want = msg.fields.find("job_id");
             const bool targeted =
                 want != msg.fields.end() && !want->second.empty();
+            bool saw_policy_denied = false;
+            std::string denied_detail;
+            bool saw_payload_missing = false;
+            std::string missing_id;
             for (auto& [id, job] : jobs_) {
                 if (targeted && id != want->second) continue;
                 if (job.state == TrackedState::WaitingPayload) {
@@ -456,13 +732,35 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                         // Payload not in the vault: explicit, never guessed.
                         // The job stays waiting so the client can repair the
                         // payload and retry the claim.
-                        return reject(msg.client_id,
-                                      RejectReason::PayloadMissing,
-                                      "payload ref not found for job " + id);
+                        if (targeted)
+                            return reject(msg.client_id,
+                                          RejectReason::PayloadMissing,
+                                          "payload ref not found for job " +
+                                              id);
+                        saw_payload_missing = true;
+                        missing_id = id;
+                        continue;  // untargeted: skip, try the next job
                     }
                     job.state = TrackedState::Queued;
                 }
                 if (job.state != TrackedState::Queued) continue;
+                if (job.request) {
+                    const auto policy = validate_worker_calc(*job.request);
+                    if (!policy.empty()) {
+                        job.detail = "policy-denied: " + policy.front().field +
+                                     ": " + policy.front().message +
+                                     " - worker must not execute";
+                        if (targeted)
+                            return reject(msg.client_id,
+                                          RejectReason::PolicyDenied,
+                                          "job " + id + " is not allowlisted: " +
+                                              policy.front().field + ": " +
+                                              policy.front().message);
+                        saw_policy_denied = true;
+                        denied_detail = job.detail;
+                        continue;
+                    }
+                }
                 JobLease lease;
                 lease.job_id = job.job_id;
                 lease.lease_id = "lsn-" + std::to_string(++lease_counter_);
@@ -483,6 +781,15 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
             if (targeted)
                 return reject(msg.client_id, RejectReason::UnknownJob,
                               "no such job to claim: " + want->second);
+            if (saw_policy_denied) {
+                WorkerMessage r =
+                    reject(msg.client_id, RejectReason::PolicyDenied,
+                           "no allowlisted job available: " + denied_detail);
+                return r;
+            }
+            if (saw_payload_missing)
+                return reject(msg.client_id, RejectReason::PayloadMissing,
+                              "payload ref not found for job " + missing_id);
             WorkerMessage r = ack(msg.client_id);
             r.fields["job_id"] = "";  // nothing available
             return r;
@@ -548,6 +855,7 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                 case TrackedState::Cancelled:      r.fields["state"] = "cancelled"; break;
                 case TrackedState::Expired:        r.fields["state"] = "expired"; break;
             }
+            r.fields["Detail"] = job->detail;
             r.fields["detail"] = job->detail;
             r.fields["claim_count"] = std::to_string(job->claim_count);
             if (job->result)
@@ -587,6 +895,10 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
             // (id + engine) and pass the trust gate (no unknown or
             // non-converged energies in a Completed payload).
             const CalcResult& res = *msg.result;
+            if (res.energies.size() > kWorkerMaxEnergies)
+                return reject(msg.client_id,
+                              RejectReason::ResourceExhausted,
+                              "result carries too many energies - not accepted");
             if (!job->request || res.request_id != job->request->request_id ||
                 res.engine != job->request->engine) {
                 return reject(msg.client_id,
@@ -639,6 +951,7 @@ WorkerMessage LoopbackTransport::send(const WorkerMessage& msg) {
         WorkerMessage bad;
         bad.type = MessageType::Rejected;
         bad.fields["reason"] = "malformed-message";
+        bad.fields["Detail"] = "service reply failed to decode";
         bad.fields["detail"] = "service reply failed to decode";
         return bad;
     }
@@ -646,6 +959,19 @@ WorkerMessage LoopbackTransport::send(const WorkerMessage& msg) {
 }
 
 std::string LoopbackTransport::send_line(std::string_view encoded) {
+    if (encoded.size() > kWorkerMaxMessageBytes) {
+        WorkerMessage bad;
+        bad.type = MessageType::Rejected;
+        bad.fields["reason"] =
+            std::string(to_string(RejectReason::ResourceExhausted));
+        bad.fields["Detail"] =
+            "request line exceeds the 64 KiB bound - rejected, never "
+            "truncated";
+        bad.fields["detail"] =
+            "request line exceeds the 64 KiB bound - rejected, never "
+            "truncated";
+        return encode_message(bad);
+    }
     auto msg = decode_message(encoded);
     if (!msg) {
         // A line that decodes structurally but names no protocol type is
@@ -663,9 +989,11 @@ std::string LoopbackTransport::send_line(std::string_view encoded) {
         bad.fields["reason"] = std::string(to_string(
             known_type ? RejectReason::UnknownMessageType
                        : RejectReason::MalformedMessage));
-        bad.fields["detail"] = known_type
-                                   ? "wire names no protocol message type"
-                                   : "request line did not decode";
+        const std::string compat_detail =
+            known_type ? "wire names no protocol message type"
+                       : "request line did not decode";
+        bad.fields["Detail"] = compat_detail;
+        bad.fields["detail"] = compat_detail;
         return encode_message(bad);
     }
     return encode_message(service_.handle(*msg));
@@ -682,7 +1010,14 @@ WorkerMessage WorkerClient::base(MessageType type) const {
 }
 
 WorkerMessage WorkerClient::transact(WorkerMessage msg) const {
-    return transport_->send(msg);
+    if (send_fn_) return send_fn_(msg);
+    if (transport_) return transport_->send(msg);
+    WorkerMessage bad;
+    bad.type = MessageType::Rejected;
+    bad.fields["reason"] = std::string(to_string(RejectReason::MalformedMessage));
+    bad.fields["Detail"] = "client has no transport - programming error";
+    bad.fields["detail"] = "client has no transport - programming error";
+    return bad;
 }
 
 bool WorkerClient::hello() {
@@ -731,11 +1066,14 @@ WorkerMessage WorkerClient::status(std::string job_id) {
 }
 
 std::string_view worker_protocol_provenance() noexcept {
-    return "osp-worker-protocol-v1: loopback transport (no sockets opened), "
-           "token auth with constant-time compare, payload refs only on the "
-           "wire (calculation payloads stay in the local vault), per-job "
-           "deadline, bounded leases with renewal and requeue-on-expiry, "
-           "lease-scoped verified results";
+    return "osp-worker-protocol-v1: loopback transport (no sockets opened; "
+           "localhost TCP in osp/worker_net.hpp carries the same messages), "
+           "token auth with constant-time compare, bounded wire (64 KiB "
+           "lines, 16 fields, tracked-job cap), payload refs only on the "
+           "wire (calculation payloads stay in the local vault), "
+           "allowlisted calculations only (policy-denied otherwise), "
+           "per-job deadline, bounded leases with renewal and "
+           "requeue-on-expiry, lease-scoped verified results";
 }
 
 }  // namespace osp

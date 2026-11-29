@@ -33,6 +33,7 @@
 #include "core/osp/cuda_probe.hpp"
 #include "core/osp/compute_dispatch.hpp"
 #include "core/osp/worker.hpp"
+#include "core/osp/worker_net.hpp"
 #include "core/osp/calibration_compare.hpp"
 #include "core/osp/engine_adapters.hpp"
 #include "core/osp/external_compute.hpp"
@@ -90,6 +91,10 @@ void print_usage() {
         "       osp_cli --compute-dispatch  (deterministic first-principles\n"
         "               batch over the multicore scheduler using synthetic\n"
         "               captured-output runners; CPU fallback explicit)\n"
+        "       osp_cli --worker-net-demo  (hermetic localhost TCP worker demo:\n"
+        "               ephemeral 127.0.0.1 coordinator + typed client +\n"
+        "               allowlisted worker agent over synthetic payloads;\n"
+        "               opt-in, no public bind, nothing persists)\n"
         "       osp_cli --decode <format> <structure>     (workbench decode via the\n"
         "               active codec: RDKit when compiled, else the fixture\n"
         "               educational allowlist; same path as the Qt workbench)\n"
@@ -1034,6 +1039,92 @@ void print_compute_dispatch() {
                  "See docs/CUDA.md for native verification.\n";
 }
 
+// OSP-COMPUTE-02: hermetic localhost TCP worker demo. Starts an ephemeral
+// 127.0.0.1 coordinator, submits one allowlisted synthetic job over TCP,
+// runs it with the worker agent through a canned reviewed adapter, and
+// prints the receipt. Opt-in (flag only), localhost-only, nothing binds
+// publicly and nothing persists after the process exits.
+void print_worker_net_demo() {
+    std::cout << "=== localhost worker demo (synthetic, hermetic) ===\n";
+    osp::PayloadVault vault;
+    osp::WorkerService::Config cfg;
+    cfg.auth_token = "demo-token";
+    cfg.lease_duration = std::chrono::seconds(30);
+    osp::WorkerService service(cfg, vault);
+    osp::WorkerTcpServer server(service);
+    if (!server.start()) {
+        std::cout << "server failed to bind 127.0.0.1:0: "
+                  << server.last_error() << "\n";
+        return;
+    }
+    std::cout << "coordinator: " << server.address() << ":"
+              << server.port() << " (ephemeral, localhost-only)\n";
+    osp::WorkerTcpTransport::Config tc;
+    tc.host = "127.0.0.1";
+    tc.port = server.port();
+    osp::WorkerTcpTransport planner_tc(tc);
+    osp::WorkerTcpTransport worker_tc(tc);
+    osp::WorkerClient planner(
+        [&planner_tc](const osp::WorkerMessage& m) {
+            return planner_tc.send(m);
+        },
+        "demo-token", "cli-planner");
+    std::cout << "hello: " << (planner.hello() ? "ok" : "rejected") << "\n";
+
+    osp::CalcRequest req;
+    req.engine = osp::EngineKind::Xtb;
+    req.method = "gfn2";
+    req.charge_spin = "0 / singlet";
+    req.solvent_model = "gas";
+    req.species_ids = {"bench-h2o"};
+    req.request_id = "demo-net-h2o-req";
+    const auto policy = osp::validate_worker_calc(req);
+    std::cout << "allowlist: "
+              << (policy.empty() ? "allowlisted"
+                                 : "DENIED: " + policy.front().message)
+              << "\n";
+    const std::string ref = vault.put("demo-net-h2o", req);
+    auto sub = planner.submit("demo-net-h2o", ref, 0);
+    std::cout << "submit: "
+              << (sub.type == osp::MessageType::Ack ? "acked" : "rejected")
+              << "\n";
+
+    osp::EngineRun canned = [](const osp::CalcRequest& q) {
+        osp::CalcResult r;
+        r.request_id = q.request_id;
+        r.engine = q.engine;
+        r.status = osp::CalcStatus::Completed;
+        r.engine_version = "synthetic-cli-1.0";
+        osp::CalcEnergy e;
+        e.species_id = "bench-h2o";
+        e.energy_kj_per_mol =
+            osp::TriValue<double>{-13478.0, "synthetic:cli-demo"};
+        e.convergence = "scf-converged";
+        r.energies.push_back(e);
+        return r;
+    };
+    osp::WorkerAgent agent(
+        [&worker_tc](const osp::WorkerMessage& m) {
+            return worker_tc.send(m);
+        },
+        "demo-token", "cli-worker", vault, canned);
+    const auto outcome = agent.poll_once();
+    std::cout << "agent: had_work=" << (outcome.had_work ? "yes" : "no")
+              << " executed=" << (outcome.executed ? "yes" : "no")
+              << " accepted=" << (outcome.result_accepted ? "yes" : "no")
+              << "\n";
+    std::cout << "agent detail: " << outcome.detail << "\n";
+    auto st = planner.status("demo-net-h2o");
+    std::cout << "status: " << st.fields["state"];
+    if (st.fields.count("result_status"))
+        std::cout << " result=" << st.fields["result_status"];
+    std::cout << "\n";
+    std::cout << "net: " << osp::worker_net_provenance() << "\n";
+    std::cout << "policy: " << osp::worker_policy_provenance() << "\n";
+    std::cout << "bounds: " << osp::worker_bounds_provenance() << "\n";
+    server.stop();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1155,6 +1246,10 @@ int main(int argc, char** argv) {
         }
         if (a == "--compute-dispatch") {
             print_compute_dispatch();
+            return 0;
+        }
+        if (a == "--worker-net-demo") {
+            print_worker_net_demo();
             return 0;
         }
         if (a == "--compute-demo") {

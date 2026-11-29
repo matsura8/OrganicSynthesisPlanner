@@ -1,13 +1,18 @@
 // Organic Synthesis Planner - opt-in remote compute worker protocol
-// (OSP-BUILD-05).
+// (OSP-BUILD-05, hardened OSP-COMPUTE-02).
 // SPDX-License-Identifier: Apache-2.0
 //
 // The roadmap's "independent opt-in C++ compute worker with typed jobs,
 // authenticated transport, resource limits, retry and result-validation
-// semantics". This milestone implements the PROTOCOL and an in-process
+// semantics". OSP-BUILD-05 implemented the PROTOCOL and an in-process
 // loopback transport (the authorized isolated test environment): the same
 // message types, authentication, leases, cancellation and result validation
-// a later socket transport will carry, without opening any port by default.
+// a socket transport carries, without opening any port by default.
+// OSP-COMPUTE-02 adds bounded transport limits, a reviewed-calculation
+// allowlist and resource caps to this same protocol, plus an opt-in
+// localhost-only TCP transport (see osp/worker_net.hpp) carrying the exact
+// same encoded messages. Nothing listens or connects unless the caller
+// constructs a transport and a WorkerService explicitly.
 //
 // Rules:
 //  * Opt-in: nothing listens or connects unless the caller constructs a
@@ -18,11 +23,18 @@
 //  * Authenticated: every client message carries a token; the service
 //    checks it with a constant-time comparison and answers unauthorised
 //    without touching the scheduler. The token is never echoed back.
+//  * Bounded: every wire line, field, token and result is size-capped
+//    (see kWorkerMax* below); oversize input is rejected, never truncated.
 //  * Calculation payloads are private by default: the wire carries only
 //    opaque payload_ref handles; the payload itself lives in a local
 //    PayloadVault and never crosses the transport.
+//  * Allowlisted calculations only: a claimed job's CalcRequest must pass
+//    validate_worker_calc (reviewed engines, methods, solvents, charges and
+//    low-risk educational species); otherwise the claim is denied with
+//    policy-denied and the worker must not execute it.
 //  * Per-job limits: deadline (milliseconds) travels with the job; the
-//    service enforces it through the scheduler and the lease clock.
+//    service enforces it through the scheduler and the lease clock. The
+//    service also caps tracked jobs (Config::max_jobs).
 //  * Leases: a claimed job is leased for a bounded duration; the lease must
 //    be renewed or the job returns to the queue (retry semantics), and a
 //    result is only accepted from the current lease holder.
@@ -32,7 +44,9 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -45,6 +59,24 @@
 #include "core/osp/scheduler.hpp"
 
 namespace osp {
+
+// ---------- bounded-transport limits (OSP-COMPUTE-02) ----------
+//
+// Every wire line, field and tracked-job count is capped. Oversize input is
+// rejected with an explicit reason, never truncated or silently dropped.
+// The defaults are generous for the allowlisted educational workloads
+// (H2/H2O/CH4 single points, demo molecules) and tight enough to bound
+// memory on a localhost coordinator.
+inline constexpr std::size_t kWorkerMaxMessageBytes = 64u * 1024u;
+inline constexpr std::size_t kWorkerMaxFields = 16u;
+inline constexpr std::size_t kWorkerMaxFieldBytes = 8u * 1024u;
+inline constexpr std::size_t kWorkerMaxTokenBytes = 256u;
+inline constexpr std::size_t kWorkerMaxClientIdBytes = 128u;
+inline constexpr std::size_t kWorkerMaxJobIdBytes = 128u;
+inline constexpr std::size_t kWorkerMaxPayloadRefBytes = 256u;
+inline constexpr std::size_t kWorkerMaxEnergies = 32u;
+inline constexpr std::size_t kWorkerMaxJobsDefault = 1024u;
+inline constexpr long long kWorkerMaxDeadlineMs = 86400000LL;  // 24 h
 
 // ---------- message model ----------
 
@@ -86,6 +118,8 @@ enum class RejectReason : std::uint8_t {
     PayloadMissing,
     ResultValidationFailed,
     DuplicateJobId,
+    PolicyDenied,       // OSP-COMPUTE-02: calculation not allowlisted
+    ResourceExhausted,  // OSP-COMPUTE-02: bounds / caps exceeded
 };
 
 [[nodiscard]] constexpr std::string_view to_string(RejectReason r) noexcept {
@@ -99,6 +133,8 @@ enum class RejectReason : std::uint8_t {
         case RejectReason::PayloadMissing:          return "payload-missing";
         case RejectReason::ResultValidationFailed:  return "result-validation-failed";
         case RejectReason::DuplicateJobId:          return "duplicate-job-id";
+        case RejectReason::PolicyDenied:            return "policy-denied";
+        case RejectReason::ResourceExhausted:       return "resource-exhausted";
     }
     return "invalid";
 }
@@ -152,6 +188,50 @@ struct JobLease {
     }
 };
 
+// ---------- reviewed-calculation allowlist (OSP-COMPUTE-02) ----------
+//
+// The worker only runs allowlisted calculations through the reviewed
+// adapter seams (run_calculation / run_external). The coordinator enforces
+// the same policy at claim time so a non-allowlisted job is never handed
+// out. Allowlists cover low-risk educational workloads only:
+//
+//  * engines: tblite, xtb, cp2k, psi4 (rdkit is a structure codec, not a
+//    compute engine, and is denied here);
+//  * methods: tblite/xtb gfn2|gfn1; cp2k B3LYP|PBE on def2-SVP|
+//    DZVP-MOLOPT-SR-GTH with none|grimme-d3|grimme-d4 dispersion suffixes;
+//    psi4 scf|b3lyp|mp2 on sto-3g|cc-pvdz|def2-svp;
+//  * solvents: gas, alpb(water), cpcm(water) (either case for the prefix);
+//  * charge/spin: "<charge> / <mult>" with charge in [-5,5] and mult in
+//    singlet..quintet (the format_charge_spin vocabulary);
+//  * species: demo-mol-a, demo-mol-b, or bench-<kebab> educational ids;
+//  * request ids: 1-128 chars of [A-Za-z0-9-_.], non-empty.
+//
+// Empty issue list == allowlisted and runnable.
+struct WorkerPolicyIssue {
+    std::string field;
+    std::string message;
+};
+
+[[nodiscard]] std::vector<EngineKind> worker_allowlisted_engines();
+[[nodiscard]] bool worker_engine_allowlisted(EngineKind engine) noexcept;
+[[nodiscard]] std::vector<std::string> worker_allowlisted_methods(
+    EngineKind engine);
+[[nodiscard]] bool worker_method_allowlisted(
+    EngineKind engine, std::string_view method);
+[[nodiscard]] std::vector<std::string> worker_allowlisted_solvents();
+[[nodiscard]] bool worker_solvent_allowlisted(
+    std::string_view solvent) noexcept;
+[[nodiscard]] bool worker_charge_spin_allowlisted(
+    std::string_view charge_spin) noexcept;
+[[nodiscard]] bool worker_species_allowlisted(
+    std::string_view species) noexcept;
+[[nodiscard]] bool worker_request_id_wellformed(
+    std::string_view request_id) noexcept;
+[[nodiscard]] std::vector<WorkerPolicyIssue> validate_worker_calc(
+    const CalcRequest& request);
+[[nodiscard]] std::string_view worker_policy_provenance() noexcept;
+[[nodiscard]] std::string_view worker_bounds_provenance() noexcept;
+
 // ---------- service ----------
 
 // The opt-in worker service: owns the scheduler, the vault and the lease
@@ -164,6 +244,7 @@ class WorkerService {
         std::chrono::milliseconds lease_duration{std::chrono::seconds(30)};
         unsigned workers{2};                  // scheduler pool size
         std::string service_name{"osp-worker"};
+        std::size_t max_jobs{kWorkerMaxJobsDefault};  // tracked-job cap
     };
 
     WorkerService(Config cfg, PayloadVault& vault);
@@ -257,13 +338,21 @@ class LoopbackTransport {
 
 // Small typed client over a transport: hides the message plumbing, keeps
 // the token client-side. All operations are explicit calls; nothing runs
-// in the background.
+// in the background. The loopback constructor covers the in-process
+// transport; the generic constructor covers any request/reply transport
+// with the same semantics (notably the OSP-COMPUTE-02 localhost TCP
+// transport), via a caller-supplied transact function.
 class WorkerClient {
   public:
     WorkerClient(LoopbackTransport& transport, std::string token,
                  std::string client_id)
         : transport_(&transport), token_(std::move(token)),
           client_id_(std::move(client_id)) {}
+
+    WorkerClient(std::function<WorkerMessage(const WorkerMessage&)> send_fn,
+                 std::string token, std::string client_id)
+        : transport_(nullptr), send_fn_(std::move(send_fn)),
+          token_(std::move(token)), client_id_(std::move(client_id)) {}
 
     // Handshake; returns false on rejection (e.g. wrong token).
     bool hello();
@@ -288,7 +377,8 @@ class WorkerClient {
     // Client-side cancellation.
     WorkerMessage cancel(std::string job_id);
 
-    // Ask for one job's status (fields["state"], fields["detail"]).
+    // Ask for one job's status (fields["state"], fields["Detail"] plus a
+    // lowercase "detail" alias for OSP-BUILD-05 loopback clients).
     WorkerMessage status(std::string job_id);
 
     // Test-visible aliases (used by the auth check to inspect the raw
@@ -302,7 +392,8 @@ class WorkerClient {
     WorkerMessage base(MessageType type) const;
     WorkerMessage transact(WorkerMessage msg) const;
 
-    LoopbackTransport* transport_;
+    LoopbackTransport* transport_{nullptr};
+    std::function<WorkerMessage(const WorkerMessage&)> send_fn_;
     std::string token_;
     std::string client_id_;
 };

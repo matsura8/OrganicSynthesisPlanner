@@ -28,6 +28,7 @@ add_executable(osp_tests
   test_step_evidence.cpp
   test_accounting.cpp
   test_compute_dispatch.cpp
+  test_worker_net.cpp
 )
 target_link_libraries(osp_tests PRIVATE osp_core)
 if(MSVC)

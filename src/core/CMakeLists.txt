@@ -31,7 +31,14 @@ add_library(osp_core
   step_evidence.cpp
   accounting.cpp
   compute_dispatch.cpp
+  worker_net.cpp
 )
+# OSP-COMPUTE-02: the opt-in localhost TCP transport uses Winsock2 on
+# Windows (system library, no third-party dependency). POSIX hosts need no
+# extra link (sockets live in libc).
+if(WIN32)
+  target_link_libraries(osp_core PUBLIC ws2_32)
+endif()
 target_include_directories(osp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_features(osp_core PUBLIC cxx_std_20)
 # The RDKit adapter source is always compiled, but the real RDKit code path

@@ -153,6 +153,22 @@ separate from utility totals, unknowns stay explicit with provenance and
 units, and no network, GPU, credentials, cache files or generated
 artifacts are used or committed.
 
+## Opt-in network compute worker increment (OSP-COMPUTE-02, synthetic only)
+
+The hardened protocol (`src/core/osp/worker.hpp`,
+`src/core/worker.cpp`), the localhost transport plus worker agent
+(`src/core/osp/worker_net.hpp`, `src/core/worker_net.cpp`), the CLI verb
+(`--worker-net-demo` in `src/cli/main.cpp`), the checks
+(`tests/test_worker_net.cpp`, unchanged `tests/test_worker.cpp`,
+`docs/WORKER-NETWORK.md`) and the build wiring
+(`src/core/CMakeLists.txt`, `tests/CMakeLists.txt`) are project source
+(Apache-2.0). All job payloads are in-code illustrative synthetic
+low-risk educational records (bench/demo species, `gfn2` methods,
+Apache-2.0, no third-party chemistry copied). Winsock2 (`ws2_32`) on
+Windows is a system library, not a redistributed dependency; POSIX hosts
+use libc sockets. No public bind, service install, TLS, live engines,
+credentials, cache files or generated artifacts are used or committed.
+
 ## Multicore and optional CUDA increment (OSP-COMPUTE-01, synthetic only)
 
 The dispatch layer (`src/core/osp/compute_dispatch.hpp`,

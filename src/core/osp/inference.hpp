@@ -1,4 +1,5 @@
-// Organic Synthesis Planner - local evidence-assistant inference adapter (OSP-BUILD-06).
+// Organic Synthesis Planner - local evidence-assistant inference adapter
+// (OSP-BUILD-06, hardened by OSP-MODEL-01).
 // SPDX-License-Identifier: Apache-2.0
 //
 // A structured, dependency-free seam between the planner and a private local
@@ -12,13 +13,16 @@
 //   * Deterministic first draft: adapter tests use a test double, never a live
 //     model, so the build and CTest pass fully offline with no GPU.
 //   * The endpoint is private and configurable (never hard-coded, never probed
-//     from elsewhere).
+//     from elsewhere). Host/port overrides come from the process environment
+//     only; reports and exports use the redacted label (no host:port).
 //   * The assistant's answer is NEVER trusted as chemistry. Every scientific
 //     claim must be independently validated by the application against a
 //     reviewed source ID before it is presented; an unvalidated claim is
 //     reported as unvalidated, never as a prediction.
 //   * Supported-chemistry scope is enforced: an out-of-scope query is refused
 //     before the model is ever called.
+//   * The assistant may explicitly abstain (`ABSTAIN: <reason>`); abstention
+//     is a first-class outcome, distinct from malformed output.
 //   * No fine-tuning / training / public publishing in this milestone.
 #pragma once
 
@@ -44,6 +48,7 @@ enum class InferenceStatus {
     Malformed,    // endpoint answered but the payload was empty or unparseable
     Refused,      // application-level gate rejected the request pre-flight
     OverBudget,   // request would exceed the configured context/token budget
+    Abstained,    // the assistant explicitly declined (ABSTAIN line, no claims)
 };
 
 // Human-readable, stable status token for CLI/report output.
@@ -79,6 +84,7 @@ struct InferenceResult {
     std::string provenance;    // dataset/adapter provenance label
     std::vector<InferenceClaim> claims;
     std::string note;          // adapter diagnostics (never a scientific claim)
+    std::string abstention_reason;  // non-empty only when status == Abstained
 
     bool ok() const { return status == InferenceStatus::Ok; }
 
@@ -145,8 +151,9 @@ ChemistryScope classify_scope(std::string_view query);
 //   1. scope gate (EmptyQuery / OutOfScope -> Refused, model never called)
 //   2. budget gate (max_tokens <= 0 or over context budget -> OverBudget)
 //   3. transport (no callable -> Unreachable)
-//   4. parse (empty/unparseable payload -> Malformed)
-//   5. otherwise Ok with parsed claims, all initially unvalidated
+//   4. abstention (ABSTAIN line(s) with no CLAIM lines -> Abstained)
+//   5. parse (empty/unparseable payload -> Malformed)
+//   6. otherwise Ok with parsed claims, all initially unvalidated
 InferenceResult run_evidence_assist(const InferenceRequest& request,
                                     const InferenceCall& call,
                                     const InferenceEndpointConfig& config);
@@ -174,5 +181,114 @@ std::vector<InferenceClaim> parse_claims(std::string_view answer,
 // resolves in `known_source_ids`). Never infers truth from the model itself.
 void validate_claims(InferenceResult& result,
                      const std::vector<std::string>& known_source_ids);
+
+// ---------- model-side abstention (OSP-MODEL-01) ----------
+
+// The assistant may explicitly decline to answer with a line:
+//   ABSTAIN: <reason>
+// Returns the trimmed reason of the first ABSTAIN line, or std::nullopt when
+// the answer carries none. Case-insensitive marker, deterministic.
+std::optional<std::string> parse_abstention(std::string_view answer);
+
+// ---------- validated structured output (OSP-MODEL-01) ----------
+
+// One strict schema problem. `line` is the 1-based physical line number, or
+// 0 for answer-level problems (empty answer, mixed CLAIM + ABSTAIN).
+struct StructuredIssue {
+    int line{0};
+    std::string field;
+    std::string message;
+};
+
+// Strict schema check over the assistant answer. The lenient `parse_claims`
+// path above stays the runtime parser (deterministic, auditable); this
+// validator is the offline conformance gate used by evaluation and export.
+// Rules:
+//   * every non-blank line must be a CLAIM line or an ABSTAIN line;
+//   * a CLAIM line needs non-empty text and `| SOURCE: <id>` with a
+//     non-empty id that the caller offered (`allowed_source_ids`);
+//   * duplicate (text, source) claims are rejected;
+//   * an ABSTAIN line needs a non-empty reason;
+//   * the answer must carry at least one CLAIM or ABSTAIN line, and must not
+//     mix CLAIM and ABSTAIN lines.
+// Empty result == conformant. Pure, offline, deterministic.
+std::vector<StructuredIssue> validate_structured_answer(
+    std::string_view answer,
+    const std::vector<std::string>& allowed_source_ids);
+
+// ---------- citation checks (OSP-MODEL-01) ----------
+
+// Per-claim citation verdict against a registry of source ids the caller
+// actually holds. `CitedKnown` is necessary but not sufficient for
+// presentation: the application must still run `validate_claims` (or the
+// licensed-index gate in osp/model_eval.hpp) before showing anything.
+enum class CitationVerdict {
+    CitedKnown,   // cited and resolvable in the caller's registry
+    Uncited,      // no source id attached (never validated)
+    UnknownSource,  // cites an id the caller does not hold
+};
+
+const char* to_string(CitationVerdict verdict);
+
+struct CitationCheck {
+    std::size_t claim_index{0};
+    CitationVerdict verdict{CitationVerdict::Uncited};
+    std::string source_id;
+    std::string detail;
+};
+
+// One check per claim, in claim order. Pure, offline, deterministic.
+std::vector<CitationCheck> check_citations(
+    const std::vector<InferenceClaim>& claims,
+    const std::vector<std::string>& known_source_ids);
+
+// ---------- private endpoint configuration (OSP-MODEL-01) ----------
+
+// Redacted endpoint label for reports, eval receipts and tuning exports:
+// runtime/model/profile WITHOUT host:port, so the private endpoint address
+// never leaves the operator workstation in a file.
+std::string redacted_endpoint_label(const InferenceEndpointConfig& config);
+
+// Environment snapshot for deterministic config overrides (pure, testable).
+struct EndpointEnv {
+    std::optional<std::string> host;       // OSP_INFERENCE_HOST
+    std::optional<std::string> port_text;  // OSP_INFERENCE_PORT (decimal)
+};
+
+struct EndpointConfigIssue {
+    std::string field;
+    std::string message;
+};
+
+// Apply env overrides onto a config. Unset fields keep their defaults; an
+// empty host or an invalid port (not decimal 1-65535) yields one issue and
+// keeps the default. Pure, offline, deterministic.
+std::vector<EndpointConfigIssue> apply_endpoint_env(
+    InferenceEndpointConfig& config, const EndpointEnv& env);
+
+// Read OSP_INFERENCE_HOST / OSP_INFERENCE_PORT from the process environment
+// and apply them via `apply_endpoint_env`. Reads the environment only: never
+// probes the network, never touches the filesystem. Endpoint files and env
+// exports stay outside Git (see .gitignore).
+std::vector<EndpointConfigIssue> load_private_endpoint_config(
+    InferenceEndpointConfig& config);
+
+// ---------- richer deterministic test doubles (OSP-MODEL-01) ----------
+
+// Scripted double: the i-th call (0-based) returns script[i]; calls past the
+// end repeat the last entry. An empty script behaves like nullopt
+// (unreachable) for every call. Copies share the call position, so the
+// sequence is deterministic under copies; single-threaded use only.
+InferenceCall make_scripted_double(
+    std::vector<std::optional<std::string>> script);
+
+// Abstaining double: every prompt yields "ABSTAIN: <reason>".
+InferenceCall make_abstaining_double(std::string reason);
+
+// Prompt recorder for doubles: the returned call delegates to `inner` while
+// appending every prompt to `prompts`. The caller keeps `prompts` alive for
+// the whole exchange. Used to prove pre-flight gates never call the model.
+InferenceCall make_recording_double(InferenceCall inner,
+                                    std::vector<std::string>& prompts);
 
 }  // namespace osp

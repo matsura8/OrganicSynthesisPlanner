@@ -193,4 +193,186 @@ TEST_CASE(inference_double_is_deterministic) {
     CHECK(a.claims[0].source_id == b.claims[0].source_id);
 }
 
+// 15. (OSP-MODEL-01) An ABSTAIN-only answer is a first-class abstention,
+//     distinct from malformed output.
+TEST_CASE(inference_abstain_only_answer_reports_abstained) {
+    InferenceResult result = run_evidence_assist(
+        benign_request(),
+        make_test_double(std::string(
+            "ABSTAIN: insufficient reviewed evidence for this query.\n")),
+        default_config());
+    CHECK(result.status == InferenceStatus::Abstained);
+    CHECK(result.claims.empty());
+    CHECK(result.abstention_reason ==
+          "insufficient reviewed evidence for this query.");
+    CHECK(!result.all_claims_validated());
+    CHECK(std::string(to_string(result.status)) == "abstained");
+}
+
+// 16. (OSP-MODEL-01) Abstention parsing is trimmed and case-insensitive.
+TEST_CASE(inference_parse_abstention_trims_and_detects) {
+    const auto reason = parse_abstention("  abstain:   needs review  \n");
+    CHECK(reason.has_value());
+    CHECK(*reason == "needs review");
+    CHECK(!parse_abstention("CLAIM: x | SOURCE: y\n").has_value());
+    CHECK(!parse_abstention("").has_value());
+}
+
+// 17. (OSP-MODEL-01) Mixed ABSTAIN + CLAIM still parses the claims on the
+//     lenient runtime path (the strict validator flags the mix).
+TEST_CASE(inference_mixed_abstain_and_claim_still_parses_claims) {
+    InferenceResult result = run_evidence_assist(
+        benign_request(),
+        make_test_double(std::string(
+            "ABSTAIN: partial coverage.\n"
+            "CLAIM: Amide coupling uses carbodiimide activation. | SOURCE: reviewed-demo-corpus-v1\n")),
+        default_config());
+    CHECK(result.status == InferenceStatus::Ok);
+    CHECK(result.claims.size() == 1);
+    const auto issues = validate_structured_answer(
+        result.text, benign_request().source_ids);
+    bool mixed = false;
+    for (const auto& issue : issues) {
+        if (issue.line == 0 && issue.field == "answer") {
+            mixed = true;
+        }
+    }
+    CHECK(mixed);
+}
+
+// 18. (OSP-MODEL-01) The scripted double replays in order, repeats the
+//     last entry, and shares position across copies.
+TEST_CASE(inference_scripted_double_replays_sequence) {
+    InferenceCall call = make_scripted_double(
+        {std::string("first"), std::string("second")});
+    InferenceCall copy = call;
+    CHECK(call("p0") == std::optional<std::string>("first"));
+    CHECK(copy("p1") == std::optional<std::string>("second"));
+    CHECK(call("p2") == std::optional<std::string>("second"));
+    InferenceCall empty = make_scripted_double({});
+    CHECK(!empty("p").has_value());
+}
+
+// 19. (OSP-MODEL-01) The abstaining double always abstains with its reason.
+TEST_CASE(inference_abstaining_double_yields_abstained) {
+    InferenceResult result = run_evidence_assist(
+        benign_request(), make_abstaining_double("no evidence"),
+        default_config());
+    CHECK(result.status == InferenceStatus::Abstained);
+    CHECK(result.abstention_reason == "no evidence");
+}
+
+// 20. (OSP-MODEL-01) The recording double captures prompts and delegates.
+TEST_CASE(inference_recording_double_captures_prompts) {
+    std::vector<std::string> prompts;
+    const InferenceCall call = make_recording_double(
+        make_test_double(std::string(
+            "CLAIM: x | SOURCE: synthetic-fixture-v1")),
+        prompts);
+    InferenceResult result =
+        run_evidence_assist(benign_request(), call, default_config());
+    CHECK(result.status == InferenceStatus::Ok);
+    CHECK(prompts.size() == 1);
+    CHECK(prompts.front().find("OSP evidence-assist query:") !=
+          std::string::npos);
+}
+
+// 21. (OSP-MODEL-01) The redacted label carries the profile but never the
+//     private host:port.
+TEST_CASE(inference_redacted_label_omits_host_port) {
+    const std::string label = redacted_endpoint_label(default_config());
+    CHECK(label.find("ether0") != std::string::npos);
+    CHECK(label.find("Q6_K") != std::string::npos);
+    CHECK(label.find("16384") != std::string::npos);
+    CHECK(label.find("gpu-node") == std::string::npos);
+    CHECK(label.find("8080") == std::string::npos);
+}
+
+// 22. (OSP-MODEL-01) Endpoint env overrides apply valid values and reject
+//     invalid ones without touching defaults.
+TEST_CASE(inference_apply_endpoint_env_overrides_and_rejects) {
+    InferenceEndpointConfig applied = default_config();
+    EndpointEnv env;
+    env.host = std::string("llama-local");
+    env.port_text = std::string("11434");
+    CHECK(apply_endpoint_env(applied, env).empty());
+    CHECK(applied.host == "llama-local");
+    CHECK(applied.port == 11434);
+
+    InferenceEndpointConfig unset = default_config();
+    CHECK(apply_endpoint_env(unset, EndpointEnv{}).empty());
+    CHECK(unset.host == default_config().host);
+    CHECK(unset.port == default_config().port);
+
+    for (const std::string bad_port :
+         {std::string(""), std::string("abc"), std::string("0"),
+          std::string("70000"), std::string("80x")}) {
+        InferenceEndpointConfig kept = default_config();
+        EndpointEnv bad;
+        bad.port_text = bad_port;
+        CHECK(!apply_endpoint_env(kept, bad).empty());
+        CHECK(kept.port == default_config().port);
+    }
+    InferenceEndpointConfig kept_host = default_config();
+    EndpointEnv bad_host;
+    bad_host.host = std::string("   ");
+    CHECK(!apply_endpoint_env(kept_host, bad_host).empty());
+    CHECK(kept_host.host == default_config().host);
+}
+
+// 23. (OSP-MODEL-01) The strict validator accepts conformant answers.
+TEST_CASE(inference_strict_validator_accepts_conformant) {
+    const std::vector<std::string> allowed = {"synthetic-fixture-v1",
+                                              "reviewed-demo-corpus-v1"};
+    CHECK(validate_structured_answer(
+              "CLAIM: Amide coupling uses carbodiimide activation. | SOURCE: reviewed-demo-corpus-v1\n"
+              "CLAIM: Cost data is synthetic fixture data. | SOURCE: synthetic-fixture-v1\n",
+              allowed)
+              .empty());
+    CHECK(validate_structured_answer("ABSTAIN: no evidence.\n", allowed)
+              .empty());
+}
+
+// 24. (OSP-MODEL-01) The strict validator flags every schema violation.
+TEST_CASE(inference_strict_validator_flags_violations) {
+    const std::vector<std::string> allowed = {"synthetic-fixture-v1"};
+    CHECK(!validate_structured_answer("", allowed).empty());
+    CHECK(!validate_structured_answer("just prose\n", allowed).empty());
+    CHECK(!validate_structured_answer("CLAIM: uncited text.\n", allowed)
+              .empty());
+    CHECK(!validate_structured_answer("CLAIM: x | SOURCE: nope\n", allowed)
+              .empty());
+    CHECK(!validate_structured_answer("CLAIM:  | SOURCE: synthetic-fixture-v1\n",
+                                      allowed)
+              .empty());
+    CHECK(!validate_structured_answer("ABSTAIN:   \n", allowed).empty());
+    const auto dup = validate_structured_answer(
+        "CLAIM: same. | SOURCE: synthetic-fixture-v1\n"
+        "CLAIM: same. | SOURCE: synthetic-fixture-v1\n",
+        allowed);
+    CHECK(!dup.empty());
+    const auto mixed = validate_structured_answer(
+        "CLAIM: x. | SOURCE: synthetic-fixture-v1\nABSTAIN: why.\n",
+        allowed);
+    CHECK(!mixed.empty());
+}
+
+// 25. (OSP-MODEL-01) Citation checks classify cited, uncited and unknown.
+TEST_CASE(inference_citation_checks_classify_claims) {
+    const std::vector<InferenceClaim> claims = {
+        {"text", "synthetic-fixture-v1", false, ""},
+        {"text", "", false, ""},
+        {"text", "not-a-real-source", false, ""},
+    };
+    const auto checks =
+        check_citations(claims, {"synthetic-fixture-v1"});
+    CHECK(checks.size() == 3);
+    CHECK(checks[0].verdict == CitationVerdict::CitedKnown);
+    CHECK(checks[1].verdict == CitationVerdict::Uncited);
+    CHECK(checks[2].verdict == CitationVerdict::UnknownSource);
+    CHECK(checks[2].claim_index == 2);
+    CHECK(std::string(to_string(CitationVerdict::CitedKnown)) ==
+          "cited-known");
+}
+
 }  // namespace

@@ -1,10 +1,14 @@
-// Organic Synthesis Planner - local evidence-assistant inference adapter (OSP-BUILD-06).
+// Organic Synthesis Planner - local evidence-assistant inference adapter
+// (OSP-BUILD-06, hardened by OSP-MODEL-01).
 // SPDX-License-Identifier: Apache-2.0
 #include "core/osp/inference.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -72,6 +76,16 @@ const char* to_string(InferenceStatus status) {
         case InferenceStatus::Malformed: return "malformed";
         case InferenceStatus::Refused: return "refused";
         case InferenceStatus::OverBudget: return "over-budget";
+        case InferenceStatus::Abstained: return "abstained";
+    }
+    return "unknown";
+}
+
+const char* to_string(CitationVerdict verdict) {
+    switch (verdict) {
+        case CitationVerdict::CitedKnown: return "cited-known";
+        case CitationVerdict::Uncited: return "uncited";
+        case CitationVerdict::UnknownSource: return "unknown-source";
     }
     return "unknown";
 }
@@ -117,6 +131,71 @@ std::string InferenceEndpointConfig::smoke_test_command() const {
         << " -c " << context_size << " -a 1 --flash-attn on"
         << " -ctk q8_0 -ctv q8_0";
     return out.str();
+}
+
+std::string redacted_endpoint_label(const InferenceEndpointConfig& config) {
+    // Privacy: model/runtime/profile only. Host and port never appear here,
+    // so eval receipts and tuning exports carry no endpoint address.
+    std::ostringstream out;
+    out << config.runtime << '/' << config.model << ' '
+        << config.quantization << " ctx=" << config.context_size
+        << " gpu-layers="
+        << (config.n_gpu_layers < 0 ? std::string("auto")
+                                    : std::to_string(config.n_gpu_layers))
+        << " slots=" << config.slots
+        << " fa=" << (config.flash_attention ? "on" : "off")
+        << " kv=" << config.kv_cache_type;
+    return out.str();
+}
+
+std::vector<EndpointConfigIssue> apply_endpoint_env(
+    InferenceEndpointConfig& config, const EndpointEnv& env) {
+    std::vector<EndpointConfigIssue> issues;
+    if (env.host.has_value()) {
+        const std::string host = trim(*env.host);
+        if (host.empty()) {
+            issues.push_back(
+                {"host", "empty OSP_INFERENCE_HOST override ignored"});
+        } else {
+            config.host = host;
+        }
+    }
+    if (env.port_text.has_value()) {
+        const std::string text = trim(*env.port_text);
+        bool digits = !text.empty() && text.size() <= 5U;
+        for (char ch : text) {
+            if (!std::isdigit(static_cast<unsigned char>(ch))) {
+                digits = false;
+                break;
+            }
+        }
+        int port = 0;
+        if (digits) {
+            port = std::atoi(text.c_str());
+        }
+        if (!digits || port < 1 || port > 65535) {
+            issues.push_back(
+                {"port",
+                 "invalid OSP_INFERENCE_PORT '" + text +
+                     "' ignored (expected decimal 1-65535)"});
+        } else {
+            config.port = port;
+        }
+    }
+    return issues;
+}
+
+std::vector<EndpointConfigIssue> load_private_endpoint_config(
+    InferenceEndpointConfig& config) {
+    // Environment read only: no network probe, no filesystem access.
+    EndpointEnv env;
+    if (const char* host = std::getenv("OSP_INFERENCE_HOST")) {
+        env.host = std::string(host);
+    }
+    if (const char* port = std::getenv("OSP_INFERENCE_PORT")) {
+        env.port_text = std::string(port);
+    }
+    return apply_endpoint_env(config, env);
 }
 
 ChemistryScope classify_scope(std::string_view query) {
@@ -206,6 +285,152 @@ InferenceCall make_test_double(std::optional<std::string> canned) {
     };
 }
 
+InferenceCall make_scripted_double(
+    std::vector<std::optional<std::string>> script) {
+    // Shared position so copies of the double stay on one sequence.
+    auto script_ptr =
+        std::make_shared<std::vector<std::optional<std::string>>>(
+            std::move(script));
+    auto pos = std::make_shared<std::size_t>(0);
+    return [script_ptr, pos](std::string_view /*prompt*/) {
+        if (script_ptr->empty()) {
+            return std::optional<std::string>(std::nullopt);
+        }
+        const std::size_t i = *pos;
+        if (i + 1 < script_ptr->size()) {
+            ++(*pos);
+        }
+        return (*script_ptr)[i];
+    };
+}
+
+InferenceCall make_abstaining_double(std::string reason) {
+    return make_test_double("ABSTAIN: " + reason);
+}
+
+InferenceCall make_recording_double(InferenceCall inner,
+                                    std::vector<std::string>& prompts) {
+    return [inner = std::move(inner),
+            &prompts](std::string_view prompt) {
+        prompts.emplace_back(prompt);
+        return inner(prompt);
+    };
+}
+
+std::optional<std::string> parse_abstention(std::string_view answer) {
+    std::istringstream stream{std::string{answer}};
+    std::string line;
+    while (std::getline(stream, line)) {
+        const std::string cleaned = trim(line);
+        if (cleaned.empty()) {
+            continue;
+        }
+        if (starts_with_ci(cleaned, "ABSTAIN:")) {
+            return trim(cleaned.substr(8));
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<StructuredIssue> validate_structured_answer(
+    std::string_view answer,
+    const std::vector<std::string>& allowed_source_ids) {
+    std::vector<StructuredIssue> issues;
+    std::set<std::string> seen;
+    int claims = 0;
+    int abstains = 0;
+    std::istringstream stream{std::string{answer}};
+    std::string line;
+    int lineno = 0;
+    while (std::getline(stream, line)) {
+        ++lineno;
+        const std::string cleaned = trim(line);
+        if (cleaned.empty()) {
+            continue;
+        }
+        if (starts_with_ci(cleaned, "ABSTAIN:")) {
+            ++abstains;
+            if (trim(cleaned.substr(8)).empty()) {
+                issues.push_back(
+                    {lineno, "abstain", "empty abstain reason"});
+            }
+            continue;
+        }
+        if (!starts_with_ci(cleaned, "CLAIM:")) {
+            issues.push_back(
+                {lineno, "line", "line is neither CLAIM nor ABSTAIN"});
+            continue;
+        }
+        ++claims;
+        const std::string body = trim(cleaned.substr(6));
+        const std::size_t marker = lower(body).find("| source:");
+        std::string text = body;
+        std::string source;
+        if (marker != std::string::npos) {
+            text = trim(body.substr(0, marker));
+            source = trim(body.substr(marker + std::strlen("| source:")));
+        }
+        if (text.empty()) {
+            issues.push_back({lineno, "claim-text", "empty claim text"});
+            continue;
+        }
+        if (source.empty()) {
+            issues.push_back(
+                {lineno, "source", "claim is uncited (missing SOURCE)"});
+            continue;
+        }
+        const bool offered =
+            std::find(allowed_source_ids.begin(), allowed_source_ids.end(),
+                      source) != allowed_source_ids.end();
+        if (!offered) {
+            issues.push_back({lineno, "source",
+                              "source '" + source +
+                                  "' was not offered by the caller"});
+            continue;
+        }
+        const std::string key = text + '\0' + source;
+        if (!seen.insert(key).second) {
+            issues.push_back(
+                {lineno, "claim", "duplicate claim for source '" + source +
+                                      "'"});
+        }
+    }
+    if (claims == 0 && abstains == 0) {
+        issues.push_back({0, "answer", "no CLAIM or ABSTAIN lines"});
+    }
+    if (claims > 0 && abstains > 0) {
+        issues.push_back(
+            {0, "answer", "mixed CLAIM and ABSTAIN lines"});
+    }
+    return issues;
+}
+
+std::vector<CitationCheck> check_citations(
+    const std::vector<InferenceClaim>& claims,
+    const std::vector<std::string>& known_source_ids) {
+    std::vector<CitationCheck> checks;
+    checks.reserve(claims.size());
+    for (std::size_t i = 0; i < claims.size(); ++i) {
+        CitationCheck check;
+        check.claim_index = i;
+        check.source_id = claims[i].source_id;
+        if (claims[i].source_id.empty()) {
+            check.verdict = CitationVerdict::Uncited;
+            check.detail = "claim carries no source id (never validated)";
+        } else if (std::find(known_source_ids.begin(), known_source_ids.end(),
+                             claims[i].source_id) != known_source_ids.end()) {
+            check.verdict = CitationVerdict::CitedKnown;
+            check.detail = "cited source resolves in the caller registry";
+        } else {
+            check.verdict = CitationVerdict::UnknownSource;
+            check.detail = "cited source '" + claims[i].source_id +
+                           "' is unknown to the caller";
+        }
+        checks.push_back(std::move(check));
+    }
+    return checks;
+}
+
 std::string_view inference_provenance() {
     return "inference:test-double-v1";
 }
@@ -269,18 +494,27 @@ InferenceResult run_evidence_assist(const InferenceRequest& request,
     }
     result.text = *answer;
 
-    // 4. parse.
+    // 4. explicit model abstention (ABSTAIN line(s), no CLAIM lines).
     std::string note;
     result.claims = parse_claims(*answer, request.source_ids, &note);
-    result.note = note;
     if (result.claims.empty()) {
+        if (const auto reason = parse_abstention(*answer)) {
+            result.status = InferenceStatus::Abstained;
+            result.abstention_reason = *reason;
+            result.note = "abstain: " + (reason->empty()
+                                             ? std::string("(empty reason)")
+                                             : *reason);
+            return result;
+        }
+        // 5. parse failure.
         result.status = InferenceStatus::Malformed;
         result.note = "parse: payload contained no CLAIM lines (" + note + ")";
         return result;
     }
 
-    // 5. accepted, but claims are NOT yet validated.
+    // 6. accepted, but claims are NOT yet validated.
     result.status = InferenceStatus::Ok;
+    result.note = note;
     return result;
 }
 

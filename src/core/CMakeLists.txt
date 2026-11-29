@@ -32,6 +32,7 @@ add_library(osp_core
   accounting.cpp
   compute_dispatch.cpp
   worker_net.cpp
+  model_eval.cpp
 )
 # OSP-COMPUTE-02: the opt-in localhost TCP transport uses Winsock2 on
 # Windows (system library, no third-party dependency). POSIX hosts need no

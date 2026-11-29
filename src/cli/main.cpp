@@ -38,6 +38,8 @@
 #include "core/osp/engine_adapters.hpp"
 #include "core/osp/external_compute.hpp"
 #include "core/osp/eval_extract.hpp"
+#include "core/osp/inference.hpp"
+#include "core/osp/model_eval.hpp"
 #include "core/osp/recipe_ladder.hpp"
 
 namespace {
@@ -95,6 +97,17 @@ void print_usage() {
         "               ephemeral 127.0.0.1 coordinator + typed client +\n"
         "               allowlisted worker agent over synthetic payloads;\n"
         "               opt-in, no public bind, nothing persists)\n"
+        "       osp_cli --inference-demo     (one synthetic evidence-assist\n"
+        "               exchange through a test double: status, claims,\n"
+        "               validation, strict schema check; offline)\n"
+        "       osp_cli --inference-eval     (offline model-eval-v1 suite over\n"
+        "               test doubles: refusals, abstention, citations;\n"
+        "               prints per-case results + digest; offline)\n"
+        "       osp_cli --inference-export <path>  (stage validated exchanges\n"
+        "               as tuning JSONL for a FUTURE fine-tune; training\n"
+        "               stays disabled; keep the file outside Git; offline)\n"
+        "       osp_cli --inference-readiness  (static readiness checklist +\n"
+        "               operator smoke command; never probes; offline)\n"
         "       osp_cli --decode <format> <structure>     (workbench decode via the\n"
         "               active codec: RDKit when compiled, else the fixture\n"
         "               educational allowlist; same path as the Qt workbench)\n"
@@ -1125,6 +1138,138 @@ void print_worker_net_demo() {
     server.stop();
 }
 
+// OSP-MODEL-01: one synthetic evidence-assist exchange through a test
+// double. Prints status, parsed claims, application-side validation, the
+// strict schema verdict and the redacted endpoint label. The live endpoint
+// is never called (no transport is constructed here).
+void print_inference_demo() {
+    osp::InferenceEndpointConfig config;
+    for (const auto& issue : osp::load_private_endpoint_config(config))
+        std::cerr << "[endpoint:" << issue.field << "] " << issue.message
+                  << "\n";
+    osp::InferenceRequest request;
+    request.query =
+        "Which reviewed reagents support the amide coupling route step?";
+    request.source_ids = {"permitted-lit-v1"};
+    const std::string canned =
+        "CLAIM: Amide coupling uses carbodiimide activation in the reviewed "
+        "route step. | SOURCE: permitted-lit-v1\n"
+        "CLAIM: Reagent costs in the fixture set are synthetic illustrative "
+        "values. | SOURCE: permitted-lit-v1\n";
+    osp::InferenceResult result = osp::run_evidence_assist(
+        request, osp::make_test_double(canned), config);
+    osp::validate_claims(result, {"permitted-lit-v1"});
+    const auto strict =
+        osp::validate_structured_answer(canned, request.source_ids);
+
+    std::cout << "=== inference demo (synthetic, test double only) ===\n";
+    std::cout << "status:   " << osp::to_string(result.status) << "\n";
+    std::cout << "endpoint: " << osp::redacted_endpoint_label(config)
+              << "\n";
+    std::cout << "provenance: " << result.provenance << "\n";
+    std::cout << "note: " << result.note << "\n";
+    int n = 0;
+    for (const auto& claim : result.claims) {
+        std::cout << "  claim " << ++n << ": "
+                  << (claim.validated ? "validated" : "UNVALIDATED") << " ["
+                  << (claim.source_id.empty() ? "(uncited)"
+                                              : claim.source_id)
+                  << "] " << claim.text << "\n";
+        std::cout << "    check: " << claim.validation_note << "\n";
+    }
+    std::cout << "strict schema: "
+              << (strict.empty() ? "conformant"
+                                 : "NON-CONFORMANT") << " ("
+              << strict.size() << " issue(s))\n";
+    for (const auto& issue : strict)
+        std::cout << "    [line " << issue.line << "] " << issue.field
+                  << ": " << issue.message << "\n";
+    std::cout << "all validated: "
+              << (result.all_claims_validated() ? "yes" : "no") << "\n";
+    std::cout << "live endpoint: never called (test double only)\n";
+}
+
+// OSP-MODEL-01: offline model-eval-v1 suite over per-case test doubles.
+// Prints per-case results, aggregate counts, citation precision and the
+// canonical digest. Fully offline; the harness builds its own doubles.
+void print_inference_eval() {
+    const osp::ModelEvalSuite suite = osp::make_model_eval_suite();
+    for (const auto& issue : osp::validate_model_eval_suite(suite))
+        std::cerr << "[validate:model-eval] " << issue.case_id << ": "
+                  << issue.field << ": " << issue.message << "\n";
+    const osp::InferenceEndpointConfig config;  // pinned profile; the eval
+                                                // never dials the endpoint
+    const osp::ModelEvalReport report = osp::run_model_eval(suite, config);
+    std::cout << "=== offline inference eval (synthetic, doubles only) ===\n";
+    std::cout << osp::format_model_eval(report);
+    std::cout << "digest: " << osp::model_eval_digest(report) << "\n";
+}
+
+// OSP-MODEL-01: stage validated exchanges as tuning JSONL for a FUTURE
+// operator-run fine-tune. Training stays disabled; the file must be kept
+// outside Git (see .gitignore). Fully offline.
+int run_inference_export(const std::string& path) {
+    const osp::InferenceEndpointConfig config;
+    const osp::RetrievalIndex index = osp::make_licensed_demo_index();
+
+    osp::InferenceRequest ok_request;
+    ok_request.query =
+        "Which reviewed reagents support the amide coupling route step?";
+    ok_request.source_ids = {"permitted-lit-v1"};
+    osp::InferenceResult ok_result = osp::run_evidence_assist(
+        ok_request,
+        osp::make_test_double(
+            "CLAIM: Amide coupling uses carbodiimide activation in the "
+            "reviewed route step. | SOURCE: permitted-lit-v1\n"),
+        config);
+    osp::validate_claims(ok_result, {"permitted-lit-v1"});
+
+    osp::InferenceRequest denied_request;
+    denied_request.query =
+        "Which reviewed reagents support the amide coupling route step?";
+    denied_request.source_ids = {"ord-snapshot-v1"};
+    osp::InferenceResult denied_result = osp::run_evidence_assist(
+        denied_request,
+        osp::make_test_double(
+            "CLAIM: Amide coupling uses carbodiimide activation in the "
+            "reviewed route step. | SOURCE: ord-snapshot-v1\n"),
+        config);
+    osp::validate_claims(denied_result, {"ord-snapshot-v1"});
+
+    const std::vector<osp::TuningExchange> exchanges = {
+        {"tune-eval-amide-cited", ok_request, ok_result},
+        {"tune-demo-ord-denied", denied_request, denied_result},
+    };
+    const osp::TuningExportReport report =
+        osp::export_tuning_jsonl(exchanges, index, config);
+
+    std::ofstream f(path, std::ios::binary);
+    if (!f) {
+        std::cerr << "error: cannot open " << path << " for writing\n";
+        return 2;
+    }
+    f << report.jsonl;
+    std::cout << "=== tuning export staging (no training performed) ===\n";
+    std::cout << "wrote: " << path << " (" << report.n_exported
+              << " exported, " << report.n_skipped << " skipped)\n";
+    std::cout << "provenance: " << report.provenance << "\n";
+    for (const auto& reason : report.skip_reasons)
+        std::cout << "  skip: " << reason << "\n";
+    std::cout << "keep this file outside Git (see .gitignore).\n";
+    return 0;
+}
+
+// OSP-MODEL-01: static readiness checklist + operator smoke command.
+// Never probes the endpoint, the filesystem or a GPU.
+void print_inference_readiness() {
+    osp::InferenceEndpointConfig config;
+    for (const auto& issue : osp::load_private_endpoint_config(config))
+        std::cerr << "[endpoint:" << issue.field << "] " << issue.message
+                  << "\n";
+    std::cout << "=== model readiness (static checklist, no probing) ===\n";
+    std::cout << osp::format_readiness(osp::assess_model_readiness(config));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1250,6 +1395,23 @@ int main(int argc, char** argv) {
         }
         if (a == "--worker-net-demo") {
             print_worker_net_demo();
+            return 0;
+        }
+        if (a == "--inference-demo") {
+            print_inference_demo();
+            return 0;
+        }
+        if (a == "--inference-eval") {
+            print_inference_eval();
+            return 0;
+        }
+        if (a == "--inference-export") {
+            std::string path;
+            if (!next(path)) return 2;
+            return run_inference_export(path);
+        }
+        if (a == "--inference-readiness") {
+            print_inference_readiness();
             return 0;
         }
         if (a == "--compute-demo") {

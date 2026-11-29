@@ -410,6 +410,41 @@ session**; all checks below are pending the supervising runner on Linux host
   stays out of scope (public bind, TLS, service startup, live engines):
   see `docs/WORKER-NETWORK.md`.
 
+## What was exercised (OSP-MODEL-01 receipt - pending supervisor runs)
+
+OSP-MODEL-01 (finished local inference adapter: model-side abstention,
+strict structured-output validation, citation checks, private endpoint
+configuration via env with redacted reports, richer test doubles; plus
+offline `model-eval-v1` suite + harness, tuning-JSONL staging with a
+training-permission gate and a staging-only interlock, and a static
+readiness checklist with real operator prerequisites - no live calls,
+downloads, hosted endpoints or training) was implemented on branch
+`muse/osp-roadmap` with edits left in the working tree. The author's
+host still has **Muse's Bash tool disabled** (Bubblewrap cannot start
+it), so **no compiler, CMake, CTest or Git command was run in this
+session**; all checks below are pending the supervising runner on Linux host
+(Linux) and Windows (Windows CMD with drive-letter paths):
+
+- Core-only offline build + `ctest` (no Qt/RDKit/CUDA, no model, no
+  network): `cmake -S . -B build`, `cmake --build build`,
+  `ctest --test-dir build` - must pass incl. the new
+  `test_model_eval` (suite validity, 10/10 harness with exact
+  aggregates, never-called gates, digest determinism, redacted
+  reports, index-gated validation, prompt rebuild, export happy
+  path/skips/interlock/escaping, record validation, readiness) plus
+  the extended `test_inference` cases 15-25 (abstention, strict
+  validator, citation checks, private config, richer doubles) and the
+  unchanged suites (adapter, retrieval, route, compute preserved).
+- CLI (hermetic, synthetic only):
+  `osp_cli --inference-demo` (one canned exchange, strict verdict),
+  `osp_cli --inference-eval` (10/10, precision 0.500, digest),
+  `osp_cli --inference-readiness` (READY-TO-CONNECT + smoke command,
+  never probes),
+  `osp_cli --inference-export /tmp/osp-tuning.jsonl` (1 exported +
+  1 training-denied skip; keep outside Git).
+- Details, pinned ether0 Q6_K profile, endpoint privacy, eval/export
+  gates and operator prerequisites: see `docs/MODEL-READINESS.md`.
+
 ## Licensing
 
 - Source: Apache-2.0 (`LICENSE`, SPDX headers on every file).

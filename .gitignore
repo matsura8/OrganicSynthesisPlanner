@@ -30,3 +30,13 @@ osp-cas-cache.tsv
 .env
 OSP_*_API_KEY
 *_API_KEY.txt
+
+# OSP-MODEL-01: private inference endpoint config, tuning-export JSONL and
+# eval receipts stay outside Git. Endpoint host/port come from the process
+# environment (OSP_INFERENCE_HOST/PORT) or operator-local files, never
+# committed; exports and receipts carry the redacted label (no host:port).
+osp-inference-endpoint.*
+OSP_INFERENCE_*
+*-tuning.jsonl
+*.tuning.jsonl
+osp-eval-*.txt

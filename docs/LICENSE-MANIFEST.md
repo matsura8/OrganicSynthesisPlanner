@@ -169,6 +169,31 @@ Windows is a system library, not a redistributed dependency; POSIX hosts
 use libc sockets. No public bind, service install, TLS, live engines,
 credentials, cache files or generated artifacts are used or committed.
 
+## Private inference and fine-tuning readiness increment (OSP-MODEL-01, synthetic only)
+
+The hardened adapter (`src/core/osp/inference.hpp`,
+`src/core/inference.cpp`: abstention, strict structured validation,
+citation checks, private env-based endpoint config with redacted
+labels, scripted/abstaining/recording doubles), the offline
+evaluation/export/readiness layer (`src/core/osp/model_eval.hpp`,
+`src/core/model_eval.cpp`: `model-eval-v1` suite + harness,
+licensed-index citation gate, tuning-JSONL staging with a
+training-permission gate and a staging-only interlock, static
+readiness checklist), the CLI verbs (`--inference-demo`,
+`--inference-eval`, `--inference-export`, `--inference-readiness` in
+`src/cli/main.cpp`), the checks (`tests/test_model_eval.cpp`,
+extended `tests/test_inference.cpp`, `docs/MODEL-READINESS.md`) and
+the build wiring (`src/core/CMakeLists.txt`,
+`tests/CMakeLists.txt`, `.gitignore`) are project source
+(Apache-2.0). All suite queries, canned answers, prompts, records
+and labels are in-code illustrative synthetic low-risk educational
+fixtures (Apache-2.0, no third-party chemistry, prices or
+literature copied). No live model calls, weights downloads, hosted
+endpoints, GPU use, training runs, credentials, endpoint files,
+exports or generated artifacts are staged or committed; llama.cpp
+(MIT) and the ether0 weights (model license per release) stay
+operator-provided prerequisites outside the repository.
+
 ## Multicore and optional CUDA increment (OSP-COMPUTE-01, synthetic only)
 
 The dispatch layer (`src/core/osp/compute_dispatch.hpp`,

@@ -13,6 +13,7 @@ add_executable(osp_tests
   test_engine_adapters.cpp
   test_search.cpp
   test_retrieval.cpp
+  test_licensed_retrieval.cpp
   test_baselines.cpp
   test_scheduler.cpp
   test_worker.cpp

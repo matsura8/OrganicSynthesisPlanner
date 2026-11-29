@@ -29,7 +29,7 @@ validation host; **planned** = later milestone, not linked yet.
 | RDKit C++ | BSD-3-Clause (with its own third-party notices) | optional/planned - parsing adapter is milestone 1 |
 | CAS Common Chemistry API | terms of use respected, opt-in (terms + API key, never called without opt-in) | OSP-APP-02 transport (offline by default, doubles in tests; live mapping future) |
 | DSSTox / PubChem | source-aware provenance required, keys outside Git | OSP-APP-02 transports (offline by default, doubles in tests; live mapping future) |
-| ORD / Lowe / open literature corpora | per-dataset permissions, operation-specific | planned (milestone 2 local RAG) |
+| ORD / Lowe / open literature corpora | per-dataset permissions, operation-specific | OSP-APP-03 licensed retrieval (synthetic demo records only, offline; no external corpora staged) |
 | ether0 via llama.cpp (Q6_K) | MIT (llama.cpp); model license per release | planned (milestone 5, opt-in, private endpoint) |
 
 No GPL/AGPL dependency is currently linked. The Qt LGPL obligation is
@@ -82,3 +82,20 @@ checksum-valid keys used to exercise validation. No live DSSTox/PubChem/CAS
 requests are made by the build or tests, no API keys or cache files are
 committed (see `.gitignore`), and CAS Common Chemistry stays opt-in pending
 its API terms.
+
+## Licensed retrieval increment (OSP-APP-03, synthetic only)
+
+The licensed index (`src/core/osp/retrieval.hpp`,
+`src/core/retrieval.cpp`), the licensed demo fixtures
+(`make_licensed_demo_index`), the CLI verbs
+(`--retrieve-licensed`, `--list-licensed-sources`), the checks
+(`tests/test_licensed_retrieval.cpp`, `docs/LICENSED-RETRIEVAL.md`) and
+the legacy-demo local-retrieval opt-in (`src/core/search_fixtures.cpp`)
+are project source (Apache-2.0). All ORD/Lowe/permitted-literature
+records, license labels, terms refs and review refs are in-code
+illustrative synthetic fixtures (Apache-2.0, no third-party text
+copied); quote, local-retrieval, training and redistribution permissions
+default to deny, unknown sources are denied, and versioned provenance
+plus review/attribution are enforced at import and query time. No
+external corpora, credentials, cache files or generated artifacts are
+staged or committed.

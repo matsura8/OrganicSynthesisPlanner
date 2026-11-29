@@ -7,6 +7,8 @@
 // and permission-labelled synthetic evidence documents.
 #include "core/osp/search_fixtures.hpp"
 
+#include <utility>
+
 namespace osp {
 
 std::string_view demo_corpus_provenance() noexcept {
@@ -107,16 +109,34 @@ RetrievalIndex make_demo_retrieval_index() {
     idx.name = "demo-retrieval-v1";
     idx.provenance = std::string(demo_retrieval_provenance());
 
-    // Permission table (synthetic terms references).
-    idx.permissions.push_back(
-        {"ord-snapshot-v1", SourcePermissions{true, true, true,
-                                              "terms:demo-ord-cc-by-4.0"}});
-    idx.permissions.push_back(
-        {"lowe-v1", SourcePermissions{true, true, false,
-                                      "terms:demo-lowe-index-display-only"}});
-    idx.permissions.push_back(
-        {"restricted-lit-v1", SourcePermissions{false, false, false,
-                                                "terms:demo-restricted-no-index"}});
+    // Permission table (synthetic terms references). OSP-APP-03 keeps this
+    // legacy demo unversioned (no review/attribution enforcement) but opts
+    // the two indexable sources into local retrieval so the pinned
+    // baselines (3 indexed docs) hold under the index+retrieval gate.
+    {
+        SourcePermissions ord;
+        ord.allow_index = true;
+        ord.allow_display = true;
+        ord.allow_quote = true;
+        ord.terms_ref = "terms:demo-ord-cc-by-4.0";
+        ord.allow_local_retrieval = true;
+        idx.permissions.emplace_back("ord-snapshot-v1", std::move(ord));
+        SourcePermissions lowe;
+        lowe.allow_index = true;
+        lowe.allow_display = true;
+        lowe.allow_quote = false;
+        lowe.terms_ref = "terms:demo-lowe-index-display-only";
+        lowe.allow_local_retrieval = true;
+        idx.permissions.emplace_back("lowe-v1", std::move(lowe));
+        SourcePermissions restricted;
+        restricted.allow_index = false;
+        restricted.allow_display = false;
+        restricted.allow_quote = false;
+        restricted.terms_ref = "terms:demo-restricted-no-index";
+        restricted.allow_local_retrieval = false;
+        idx.permissions.emplace_back("restricted-lit-v1",
+                                     std::move(restricted));
+    }
     // "unknown-lit-v1" intentionally has NO permission record.
 
     idx.docs.push_back({"doc-ord-0", "ord-snapshot-v1",

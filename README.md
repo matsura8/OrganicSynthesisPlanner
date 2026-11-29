@@ -196,6 +196,35 @@ with drive-letter paths):
 - Details, file format, URL/payload shapes, opt-in rules and limitations:
   see `docs/CAS-LOOKUP.md`.
 
+## What was exercised (OSP-APP-03 receipt - pending supervisor runs)
+
+OSP-APP-03 (licensed local RAG: approved ORD/Lowe/permitted-lit records,
+quote/local-retrieval/training/redistribution permissions, versioned
+provenance, review/attribution enforcement, synthetic deny/unknown cases)
+was implemented on branch `muse/osp-roadmap` with edits left in the
+working tree. The author's host still has **Muse's Bash tool disabled**
+(Bubblewrap cannot start it), so **no compiler, CMake, CTest or Git
+command was run in this session**; all checks below are pending the
+supervising runner on Linux host (Linux) and Windows (Windows CMD with
+drive-letter paths):
+
+- Core-only offline build + `ctest` (no Qt/RDKit, no network): `cmake -S .
+  -B build`, `cmake --build build`, `ctest --test-dir build` - must pass
+  incl. the new `test_licensed_retrieval` (all-operation checks,
+  index/retrieval skip gates, per-hit training/redistribution,
+  review/attribution enforcement, provenance preservation, import
+  validation, determinism) plus the unchanged `test_retrieval` /
+  `test_baselines` / `test_assessments` suites (legacy demo behavior
+  preserved).
+- CLI (offline, synthetic only):
+  `osp_cli --list-licensed-sources`,
+  `osp_cli --retrieve-licensed "esterification"` (8 indexed / 3 skipped,
+  deny/unknown never appear),
+  `osp_cli --retrieve-licensed "missingreviewtoken"` (review denial),
+  `osp_cli --retrieve "esterification"` (legacy demo, unchanged hits).
+- Details, permission matrix, provenance rules and limitations: see
+  `docs/LICENSED-RETRIEVAL.md`.
+
 ## Licensing
 
 - Source: Apache-2.0 (`LICENSE`, SPDX headers on every file).

@@ -61,6 +61,11 @@ void print_usage() {
         "               uncertainty; --objective and --prefer-safer-reagents apply)\n"
         "       osp_cli --retrieve <query>     (local demo retrieval index with\n"
         "               source/operation permission metadata)\n"
+        "       osp_cli --retrieve-licensed <query>  (licensed ORD/Lowe/\n"
+        "               permitted-lit demo index with versioned provenance,\n"
+        "               review/attribution and training/redistribution flags)\n"
+        "       osp_cli --list-licensed-sources  (approved retrieval sources\n"
+        "               with permissions, version, license and provenance)\n"
         "       osp_cli --recipe-ladder [--holdout <dim>]  (fixed semi/DFT/wavefunction\n"
         "               baselines vs interpretable selector on synthetic molecular\n"
         "               fixtures; grouped holdout metrics + actual engine availability)\n"
@@ -234,7 +239,90 @@ int run_retrieve(const std::string& query) {
                   << (h.quote_permission == osp::PermissionDecision::Permitted
                           ? h.quote : std::string("(quoting denied by source permission)"))
                   << "\n";
+        std::cout << "    perms: local-retrieval="
+                  << osp::to_string(h.local_retrieval)
+                  << " training=" << osp::to_string(h.training)
+                  << " redistribution=" << osp::to_string(h.redistribution)
+                  << "\n";
     }
+    return 0;
+}
+
+// Licensed retrieval demo (OSP-APP-03): approved ORD/Lowe/permitted-lit
+// records with versioned provenance, review/attribution enforcement and
+// per-operation training/redistribution flags. Synthetic only, offline.
+int run_retrieve_licensed(const std::string& query) {
+    const osp::RetrievalIndex idx = osp::make_licensed_demo_index();
+    for (const auto& issue : osp::validate_licensed_index(idx))
+        std::cerr << "[validate:licensed] " << issue.doc_id << ": "
+                  << issue.field << ": " << issue.message << "\n";
+    const osp::RetrievalResult res = osp::retrieve(idx, query);
+    std::cout << "=== licensed retrieval (synthetic ORD/Lowe/lit records) ===\n";
+    std::cout << "query: " << query << "\n";
+    std::cout << "provenance: " << res.provenance << "\n";
+    std::cout << "indexed docs: " << res.indexed_docs
+              << "  skipped (permission/unknown): " << res.skipped_unpermitted
+              << "\n";
+    if (res.hits.empty()) {
+        std::cout << "no permitted hits for this query.\n";
+        return 0;
+    }
+    int rank = 0;
+    for (const auto& h : res.hits) {
+        std::cout << "\n#" << ++rank << " " << h.doc_id << "  source=" << h.source
+                  << "  score=" << h.score << "\n";
+        std::cout << "    title: "
+                  << (h.display == osp::PermissionDecision::Permitted
+                          ? h.title
+                          : std::string("(display denied: permission/review)"))
+                  << "\n";
+        std::cout << "    attribution: " << osp::format_licensed_attribution(h)
+                  << "\n";
+        std::cout << "    quote: "
+                  << (h.quote_permission == osp::PermissionDecision::Permitted
+                          ? h.quote
+                          : std::string("(quoting denied: permission/review)"))
+                  << "\n";
+        std::cout << "    perms: display=" << osp::to_string(h.display)
+                  << " quote=" << osp::to_string(h.quote_permission)
+                  << " local-retrieval=" << osp::to_string(h.local_retrieval)
+                  << " training=" << osp::to_string(h.training)
+                  << " redistribution=" << osp::to_string(h.redistribution)
+                  << "\n";
+    }
+    return 0;
+}
+
+int run_list_licensed_sources() {
+    const osp::RetrievalIndex idx = osp::make_licensed_demo_index();
+    std::cout << "=== licensed retrieval sources (synthetic, offline) ===\n";
+    std::cout << "index: " << idx.name << "\n";
+    std::cout << "provenance: " << idx.provenance << "\n";
+    for (const auto& [key, perm] : idx.permissions) {
+        std::cout << "\n- " << key << " version="
+                  << (perm.source_version.empty() ? "(unversioned)"
+                                                  : perm.source_version)
+                  << "\n";
+        std::cout << "    license: "
+                  << (perm.license.empty() ? "(none)" : perm.license) << "\n";
+        std::cout << "    terms: " << perm.terms_ref << "\n";
+        std::cout << "    provenance: "
+                  << (perm.provenance.empty() ? "(none)" : perm.provenance)
+                  << "\n";
+        std::cout << "    requires: review="
+                  << (perm.requires_review ? "yes" : "no")
+                  << " attribution=" << (perm.requires_attribution ? "yes" : "no")
+                  << "\n";
+        std::cout << "    allow: index=" << (perm.allow_index ? "yes" : "no")
+                  << " display=" << (perm.allow_display ? "yes" : "no")
+                  << " quote=" << (perm.allow_quote ? "yes" : "no")
+                  << " local-retrieval="
+                  << (perm.allow_local_retrieval ? "yes" : "no")
+                  << " training=" << (perm.allow_training ? "yes" : "no")
+                  << " redistribution="
+                  << (perm.allow_redistribution ? "yes" : "no") << "\n";
+    }
+    std::cout << "\nnote: unknown-lit-v1 has no registry entry (unknown denied).\n";
     return 0;
 }
 
@@ -672,6 +760,14 @@ int main(int argc, char** argv) {
             std::string query;
             if (!next(query)) return 2;
             return run_retrieve(query);
+        }
+        if (a == "--retrieve-licensed") {
+            std::string query;
+            if (!next(query)) return 2;
+            return run_retrieve_licensed(query);
+        }
+        if (a == "--list-licensed-sources") {
+            return run_list_licensed_sources();
         }
         if (a == "--compute-demo") {
             // OSP-BUILD-05: multicore scheduler + CUDA capability receipt

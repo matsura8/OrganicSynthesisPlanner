@@ -12,6 +12,8 @@
 #include <string>
 
 #include "core/osp/external_compute.hpp"
+#include "core/osp/geometry.hpp"
+#include "core/osp/structure_check.hpp"
 #include "engines/osp/xtb_runner.hpp"
 
 #ifdef _WIN32
@@ -236,4 +238,117 @@ TEST_CASE(xtb_live_single_point_when_available) {
     CHECK_EQ(r.energies.size(), 1u);
     // GFN2-xTB water near -5.07 Eh (about -13312 kJ/mol).
     CHECK(std::fabs(*r.energies[0].energy_kj_per_mol.value - (-13312.0)) < 30.0);
+}
+
+// ---------- OSP-ENGINE-02: geometry optimisation of drawn molecules ----------
+
+namespace {
+
+Molecule acetic_acid_heavy() {
+    Molecule m;
+    m.id = "drawn-acid";
+    m.name = "acetic acid";
+    m.stereo = StereoStatus::Absent;
+    for (const char* e : {"C", "C", "O", "O"})
+        m.atoms.push_back({e, static_cast<int>(m.atoms.size()), false, {}, 0, false});
+    m.bonds = {{0, 1, BondOrder::Single, BondStereo::None},
+               {1, 2, BondOrder::Double, BondStereo::None},
+               {1, 3, BondOrder::Single, BondStereo::None}};
+    return m;
+}
+
+// Excerpts of a real xtb 6.8.0 --opt run (acetic acid).
+const char* kOptOk =
+    "   * xtb version 6.8.0 (conda-forge)\n"
+    "   *** GEOMETRY OPTIMIZATION CONVERGED AFTER 6 ITERATIONS ***\n"
+    "   *** convergence criteria satisfied after 2 iterations ***\n"
+    "optimized geometry written to: xtbopt.xyz\n"
+    "          | TOTAL ENERGY              -14.459942210776 Eh   |\n";
+const char* kOptFail =
+    "   * xtb version 6.8.0 (conda-forge)\n"
+    "   *** FAILED TO CONVERGE GEOMETRY OPTIMIZATION IN 2 ITERATIONS ***\n"
+    "          | TOTAL ENERGY              -14.458000000000 Eh   |\n";
+
+}  // namespace
+
+TEST_CASE(xtb_opt_log_parser_requires_converged_optimisation) {
+    const auto ok = parse_xtb_opt_output(kOptOk, "normal termination of xtb\n", 0);
+    CHECK(ok.converged);
+    CHECK_EQ(ok.iterations, 6);
+    CHECK(std::fabs(*ok.energy_eh - (-14.459942210776)) < 1e-12);
+    CHECK_EQ(ok.engine_version, std::string("6.8.0"));
+    // xtb exits 0 with normal termination even when the optimisation fails.
+    const auto fail = parse_xtb_opt_output(kOptFail, "normal termination of xtb\n", 0);
+    CHECK(!fail.converged);
+    CHECK(fail.detail.find("did not converge in 2 cycles") != std::string::npos);
+    const auto crash = parse_xtb_opt_output(kOptOk, "abnormal termination of xtb\n", 1);
+    CHECK(!crash.converged);
+}
+
+TEST_CASE(xtb_xyz_reader_checks_count_and_elements) {
+    const std::string xyz = "2\ncomment\nO 0 0 0\nH 0 0 0.96\n";
+    const auto c = parse_xyz_coordinates(xyz, {"O", "H"});
+    CHECK(c.has_value());
+    CHECK(std::fabs((*c)[1][2] - 0.96) < 1e-12);
+    CHECK(!parse_xyz_coordinates(xyz, {"H", "O"}).has_value());
+    CHECK(!parse_xyz_coordinates(xyz, {"O", "H", "H"}).has_value());
+    CHECK(!parse_xyz_coordinates("x\n", {}).has_value());
+}
+
+TEST_CASE(xtb_opt_prepares_hydrogens_and_refuses_bad_input) {
+    // Explicit hydrogens: acetic acid heavy atoms + 4 H, 7 bonds.
+    const Molecule acid = acetic_acid_heavy();
+    const Molecule full = with_explicit_hydrogens(acid, check_structure(acid));
+    CHECK_EQ(full.atoms.size(), 8u);
+    CHECK_EQ(full.bonds.size(), 7u);
+    CHECK(check_structure(full).ok());
+    CHECK_EQ(check_structure(full).implicit_hydrogens, 0);
+    const auto start = optimize_geometry(full);
+    CHECK(validate_xyz(geometry_to_xyz(start, "t")).empty());
+
+    XtbRunnerOptions none;  // no xtb path: refusals must not need it
+    none.scratch_root = default_xtb_scratch_root() + "-test";
+    Molecule bad = acid;
+    bad.bonds.push_back({1, 0, BondOrder::Double, BondStereo::None});  // duplicate
+    CHECK(optimize_with_xtb(bad, none).detail.find("fix the structure first") !=
+          std::string::npos);
+    Molecule chloro = acid;
+    chloro.atoms[0].element = "Cl";
+    chloro.bonds.erase(chloro.bonds.begin());  // Cl unbonded -> warning only
+    chloro.atoms.pop_back();
+    chloro.bonds.pop_back();
+    const auto cl = optimize_with_xtb(chloro, none);
+    CHECK(!cl.ok);
+    CHECK(cl.detail.find("xtb cannot take this molecule") != std::string::npos);
+    const auto nox = optimize_with_xtb(acid, none);
+    CHECK(!nox.ok);
+    CHECK(nox.detail.find("xtb not found") != std::string::npos);
+}
+
+TEST_CASE(geometry_measure_supplied_coordinates) {
+    Molecule w;
+    w.atoms = {{"O", 0, false, {}, 0, false}, {"H", 1, false, {}, 0, false},
+               {"H", 2, false, {}, 0, false}};
+    w.bonds = {{0, 1, BondOrder::Single, BondStereo::None},
+               {0, 2, BondOrder::Single, BondStereo::None}};
+    const auto g = measure_geometry(
+        w, {{0.0, 0.0, 0.1173}, {0.0, 0.7572, -0.4692}, {0.0, -0.7572, -0.4692}});
+    CHECK(g.ok);
+    CHECK(std::fabs(g.bonds[0].length - 0.9572) < 0.001);
+    CHECK(std::fabs(g.angles[0].degrees - 104.5) < 0.2);
+    CHECK(!measure_geometry(w, {{0, 0, 0}}).ok);
+}
+
+TEST_CASE(xtb_live_optimisation_when_available) {
+    XtbRunnerOptions opt;
+    opt.xtb_path = locate_xtb().value_or("");
+    if (opt.xtb_path.empty()) return;  // no xtb on this host
+    opt.scratch_root = default_xtb_scratch_root() + "-test";
+    opt.timeout_ms = 300000;
+    const XtbOptResult r = optimize_with_xtb(acetic_acid_heavy(), opt);
+    CHECK(r.ok);
+    CHECK_EQ(r.geometry.atoms.size(), 8u);
+    CHECK(std::fabs(r.energy_eh - (-14.46)) < 0.05);
+    // C=O (bond index 1) near 1.20-1.22 A after GFN2 optimisation.
+    CHECK(r.geometry.bonds[1].length > 1.18 && r.geometry.bonds[1].length < 1.24);
 }

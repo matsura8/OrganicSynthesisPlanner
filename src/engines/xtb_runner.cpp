@@ -6,7 +6,11 @@
 // CCCBDB experimental geometry tables), written out with explicit hydrogens.
 #include "engines/osp/xtb_runner.hpp"
 
+#include "core/osp/structure_check.hpp"
+
 #include <algorithm>
+#include <iomanip>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -564,6 +568,220 @@ EngineRun make_xtb_engine_run(const XtbRunnerOptions& opt, ExternalRunner runner
                      " single point(s) at reference geometries";
         return out;
     };
+}
+
+XtbOptLog parse_xtb_opt_output(std::string_view so, std::string_view se, int exit_code) {
+    XtbOptLog log;
+    auto has = [&](std::string_view t) {
+        return so.find(t) != std::string_view::npos || se.find(t) != std::string_view::npos;
+    };
+    if (const auto at = so.find("xtb version"); at != std::string_view::npos) {
+        std::string_view rest = so.substr(at + 11);
+        while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
+        log.engine_version = std::string(rest.substr(0, rest.find_first_of(" \r\n")));
+    }
+    log.normal_termination = exit_code == 0 && has("normal termination") &&
+                             !has("abnormal termination");
+    auto iterations_after = [&](std::string_view marker) {
+        const auto at = so.find(marker);
+        if (at == std::string_view::npos) return -1;
+        std::istringstream is(std::string(so.substr(at + marker.size(), 16)));
+        int n = 0;
+        return (is >> n) ? n : 0;
+    };
+    const int ok_iter = iterations_after("GEOMETRY OPTIMIZATION CONVERGED AFTER");
+    const int bad_iter = iterations_after("FAILED TO CONVERGE GEOMETRY OPTIMIZATION IN");
+    // The last TOTAL ENERGY box is the final single point.
+    if (const auto at = so.rfind("TOTAL ENERGY"); at != std::string_view::npos) {
+        std::istringstream is(std::string(so.substr(at + 12, so.find('\n', at) - at - 12)));
+        double v = 0.0;
+        std::string unit;
+        if (is >> v >> unit && unit == "Eh") log.energy_eh = v;
+    }
+    if (!log.normal_termination) {
+        log.detail = "xtb did not terminate normally (exit code " + std::to_string(exit_code) +
+                     ")";
+    } else if (bad_iter >= 0) {
+        log.iterations = bad_iter;
+        log.detail = "xtb geometry optimisation did not converge in " +
+                     std::to_string(bad_iter) + " cycles - geometry not trusted";
+    } else if (ok_iter >= 0 && log.energy_eh) {
+        log.converged = true;
+        log.iterations = ok_iter;
+        log.detail = "xtb geometry optimisation converged after " + std::to_string(ok_iter) +
+                     " cycles";
+    } else {
+        log.detail = "xtb log lacks the optimisation convergence line or final energy";
+    }
+    return log;
+}
+
+std::optional<std::vector<std::array<double, 3>>> parse_xyz_coordinates(
+    std::string_view xyz, const std::vector<std::string>& expected) {
+    std::istringstream is{std::string(xyz)};
+    std::string line;
+    if (!std::getline(is, line)) return std::nullopt;
+    std::size_t n = 0;
+    try {
+        n = static_cast<std::size_t>(std::stoul(line));
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+    if (n == 0 || n > 10000 || (!expected.empty() && n != expected.size())) return std::nullopt;
+    std::getline(is, line);  // comment
+    std::vector<std::array<double, 3>> out;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!std::getline(is, line)) return std::nullopt;
+        std::istringstream ls(line);
+        std::string e;
+        std::array<double, 3> p{};
+        if (!(ls >> e >> p[0] >> p[1] >> p[2])) return std::nullopt;
+        if (!expected.empty()) {
+            std::string want = expected[i] == "*" ? "C" : expected[i];
+            auto lower = [](std::string s) {
+                for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                return s;
+            };
+            if (lower(e) != lower(want)) return std::nullopt;
+        }
+        out.push_back(p);
+    }
+    return out;
+}
+
+namespace {
+
+int atomic_number(const std::string& e) {
+    static const std::map<std::string, int> kZ = {
+        {"H", 1}, {"B", 5}, {"C", 6}, {"N", 7}, {"O", 8}, {"F", 9}, {"Si", 14}, {"P", 15},
+        {"S", 16}, {"Cl", 17}, {"Br", 35}, {"I", 53}, {"Na", 11}, {"K", 19}, {"Li", 3},
+        {"Mg", 12}, {"Se", 34}};
+    const auto it = kZ.find(e);
+    return it != kZ.end() ? it->second : 6;
+}
+
+}  // namespace
+
+XtbOptResult optimize_with_xtb(const Molecule& drawn, const XtbRunnerOptions& opt,
+                               std::string method) {
+    XtbOptResult out;
+    out.method = method == "gfn1" ? "gfn1" : "gfn2";
+    if (drawn.atoms.empty()) {
+        out.detail = "nothing to optimise - the molecule has no atoms";
+        return out;
+    }
+    const StructureCheck check = check_structure(drawn);
+    for (const auto& i : check.issues)
+        if (i.severity == CheckSeverity::Error) {
+            out.detail = "fix the structure first: " + i.message;
+            return out;
+        }
+    out.molecule = with_explicit_hydrogens(drawn, check);
+    for (const auto& a : out.molecule.atoms) {
+        out.charge += a.formal_charge;
+        // (multiplicity from electron parity below)
+    }
+    int electrons = -out.charge;
+    for (const auto& a : out.molecule.atoms) {
+        std::string e = a.element;
+        if (!e.empty() && e[0] >= 'a' && e[0] <= 'z') e[0] = static_cast<char>(e[0] - 32);
+        electrons += atomic_number(e);
+    }
+    out.multiplicity = (electrons % 2 == 0) ? 1 : 2;
+
+    // Deterministic start geometry with hydrogens from the force field.
+    const GeometryResult start = optimize_geometry(out.molecule);
+    if (!start.ok) {
+        out.detail = "could not build a start geometry: " + start.detail;
+        return out;
+    }
+    const std::string input = geometry_to_xyz(start, "osp drawn molecule start geometry");
+    XtbConfig cfg;
+    cfg.method = out.method;
+    cfg.charge = out.charge;
+    cfg.spin_multiplicity = out.multiplicity;
+    cfg.solvent = "gas";
+    cfg.xyz = input;
+    cfg.species_id = drawn.id.empty() ? "drawn" : drawn.id;
+    cfg.request_id = "xtb-opt-" + (drawn.id.empty() ? std::string("drawn") : drawn.id);
+    cfg.timeout_ms = opt.timeout_ms;
+    cfg.scratch_root = opt.scratch_root;
+    if (const auto issues = validate_xtb_config(cfg); !issues.empty()) {
+        out.detail = "xtb cannot take this molecule: " + issues.front().field + ": " +
+                     issues.front().message;
+        return out;
+    }
+    if (opt.xtb_path.empty()) {
+        out.detail = "xtb not found on this computer (set OSP_XTB or add xtb to PATH)";
+        return out;
+    }
+    std::string key;
+    for (char c : cfg.request_id)
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') key.push_back(c);
+    if (key.size() > 56) key.resize(56);
+    RunnerInvocation inv = xtb_to_invocation(cfg, key);
+    inv.argv.push_back("--opt");
+    if (const auto issues = validate_invocation(inv); !issues.empty()) {
+        out.detail = "invalid xtb invocation: " + issues.front().field + ": " +
+                     issues.front().message;
+        return out;
+    }
+    std::error_code ec;
+    const fs::path dir(inv.scratch_dir);
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    if (ec) {
+        out.detail = "could not create scratch directory: " + ec.message();
+        return out;
+    }
+    {
+        std::ofstream f(dir / inv.input_name, std::ios::binary);
+        f << inv.input_text;
+    }
+    ProcessSpec spec;
+    spec.executable = opt.xtb_path;
+    spec.argv = inv.argv;
+    spec.working_dir = dir.string();
+    spec.stdout_path = (dir / "xtb.out").string();
+    spec.stderr_path = (dir / "xtb.err").string();
+    spec.timeout_ms = inv.timeout_ms;
+    spec.env = {{"OMP_NUM_THREADS", std::to_string(std::max(1, opt.threads))},
+                {"OMP_STACKSIZE", "512M"}};
+    const ProcessOutcome po = run_process(spec);
+    out.wall_seconds = po.wall_seconds;
+    auto finish = [&](std::string detail) {
+        out.detail = std::move(detail);
+        if (!opt.keep_scratch) fs::remove_all(dir, ec);
+        return out;
+    };
+    if (!po.started) return finish("xtb could not be started: " + po.error);
+    if (po.timed_out)
+        return finish("xtb was stopped after the " + std::to_string(inv.timeout_ms) +
+                      " ms timeout");
+    const XtbOptLog log =
+        parse_xtb_opt_output(read_file(spec.stdout_path), read_file(spec.stderr_path), po.exit_code);
+    out.engine_version = log.engine_version;
+    out.iterations = log.iterations;
+    if (!log.converged) return finish(log.detail);
+    std::vector<std::string> elements;
+    for (const auto& a : out.molecule.atoms) elements.push_back(a.element);
+    out.xyz = read_file((dir / "xtbopt.xyz").string());
+    const auto coords = parse_xyz_coordinates(out.xyz, elements);
+    if (!coords) return finish("xtbopt.xyz missing or does not match the input atoms");
+    out.geometry = measure_geometry(out.molecule, *coords);
+    if (!out.geometry.ok) return finish("could not measure the xtb geometry");
+    out.energy_eh = *log.energy_eh;
+    out.geometry.energy = out.energy_eh;
+    out.geometry.iterations = log.iterations;
+    out.ok = true;
+    std::ostringstream os;
+    os << "xtb " << out.engine_version << " " << (out.method == "gfn1" ? "GFN1" : "GFN2")
+       << " optimisation converged after " << out.iterations << " cycles; E = " << std::fixed
+       << std::setprecision(6) << out.energy_eh << " Eh ("
+       << std::setprecision(1) << out.energy_eh * 2625.4996394799 << " kJ/mol)";
+    if (out.multiplicity > 1) os << ", multiplicity " << out.multiplicity;
+    if (out.charge != 0) os << ", charge " << out.charge;
+    return finish(os.str());
 }
 
 std::string probe_xtb(const XtbRunnerOptions& opt) {

@@ -27,6 +27,7 @@
 // formal charges and unbonded atoms in a molecule not marked as a mixture.
 #pragma once
 
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -60,6 +61,7 @@ struct StructureCheck {
     int errors{0};
     int warnings{0};
     int implicit_hydrogens{0};  // total implicit H assumed
+    std::map<int, int> implicit_h_by_atom;  // Atom::index -> implicit H count
 
     [[nodiscard]] bool ok() const noexcept { return errors == 0; }
 };
@@ -72,6 +74,11 @@ struct StructureCheck {
 
 // Run every check on one molecule. Deterministic; never throws.
 [[nodiscard]] StructureCheck check_structure(const Molecule& m);
+
+// OSP-ENGINE-02: copy of `m` with every implicit hydrogen from `check`
+// added as an explicit H atom (new indices after the largest existing one)
+// joined by a single bond. Heavy atoms keep their order and indices.
+[[nodiscard]] Molecule with_explicit_hydrogens(const Molecule& m, const StructureCheck& check);
 
 // One line per issue, errors first (for CLI/status output).
 [[nodiscard]] std::string format_structure_check(const StructureCheck& c);

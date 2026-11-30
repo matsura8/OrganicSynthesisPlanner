@@ -24,6 +24,7 @@
 // chemical optimisation - and says so in its provenance.
 #pragma once
 
+#include <array>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -88,6 +89,17 @@ struct GeometryResult {
 // with an explicit detail; bonds that reference missing atoms are skipped
 // and noted. Deterministic.
 [[nodiscard]] GeometryResult optimize_geometry(const Molecule& m);
+
+// OSP-ENGINE-02: measure externally produced coordinates (e.g. an xtb
+// optimisation) for `m`: bond lengths vs reference targets, angles vs
+// hybridisation targets, rms deviations and the 2D projection. `xyz` holds
+// one point per atom in Molecule::atoms order; a size mismatch gives
+// ok=false.
+[[nodiscard]] GeometryResult measure_geometry(const Molecule& m,
+                                              const std::vector<std::array<double, 3>>& xyz);
+
+// XYZ document (Angstrom) for a geometry result, in atom order.
+[[nodiscard]] std::string geometry_to_xyz(const GeometryResult& g, std::string_view comment);
 
 // Multi-line, human-readable summary (bond lengths and angles).
 [[nodiscard]] std::string format_geometry(const GeometryResult& g);

@@ -311,6 +311,7 @@ StructureCheck check_structure(const Molecule& m) {
             }
         const int implicit_h = static_cast<int>(std::floor(target - sum + 1e-9));
         out.implicit_hydrogens += implicit_h;
+        if (implicit_h > 0) out.implicit_h_by_atom[a.index] = implicit_h;
         const std::vector<int> neutral = neutral_valences(e);
         if (a.formal_charge == 0 && target > neutral.front())
             add(CheckSeverity::Info, "expanded-valence", a.index, -1, where,
@@ -334,6 +335,24 @@ StructureCheck check_structure(const Molecule& m) {
                      [](const StructureIssue& x, const StructureIssue& y) {
                          return static_cast<int>(x.severity) < static_cast<int>(y.severity);
                      });
+    return out;
+}
+
+Molecule with_explicit_hydrogens(const Molecule& m, const StructureCheck& check) {
+    Molecule out = m;
+    int next = -1;
+    for (const auto& a : m.atoms) next = std::max(next, a.index);
+    for (const auto& a : m.atoms) {
+        const auto it = check.implicit_h_by_atom.find(a.index);
+        if (it == check.implicit_h_by_atom.end()) continue;
+        for (int k = 0; k < it->second; ++k) {
+            Atom h;
+            h.element = "H";
+            h.index = ++next;
+            out.atoms.push_back(h);
+            out.bonds.push_back({a.index, h.index, BondOrder::Single, BondStereo::None});
+        }
+    }
     return out;
 }
 

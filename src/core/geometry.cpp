@@ -527,6 +527,102 @@ GeometryResult optimize_geometry(const Molecule& mol) {
     return out;
 }
 
+GeometryResult measure_geometry(const Molecule& mol,
+                                const std::vector<std::array<double, 3>>& xyz) {
+    GeometryResult out;
+    const std::size_t n = mol.atoms.size();
+    if (n == 0 || xyz.size() != n) {
+        out.detail = "coordinate count does not match the molecule";
+        return out;
+    }
+    std::map<int, std::size_t> slot;
+    for (std::size_t i = 0; i < n; ++i) slot[mol.atoms[i].index] = i;
+    std::vector<V3> p(n);
+    for (std::size_t i = 0; i < n; ++i) p[i] = {xyz[i][0], xyz[i][1], xyz[i][2]};
+    V3 centre{};
+    for (const V3& q : p) centre = centre + q;
+    centre = centre * (1.0 / static_cast<double>(n));
+    std::vector<std::vector<std::size_t>> adj(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        GeometryAtom ga;
+        ga.index = mol.atoms[i].index;
+        ga.element = mol.atoms[i].element;
+        ga.hybridization = infer_hybridization(mol, ga.index);
+        ga.x = p[i].x - centre.x;
+        ga.y = p[i].y - centre.y;
+        ga.z = p[i].z - centre.z;
+        out.atoms.push_back(ga);
+    }
+    double sb = 0.0;
+    for (const auto& b : mol.bonds) {
+        const auto ia = slot.find(b.begin), ib = slot.find(b.end);
+        if (ia == slot.end() || ib == slot.end() || ia->second == ib->second) continue;
+        GeometryBond gb;
+        gb.begin = b.begin;
+        gb.end = b.end;
+        gb.order = b.order;
+        gb.ideal = reference_bond_length(mol.atoms[ia->second].element,
+                                         mol.atoms[ib->second].element, b.order, &gb.source);
+        gb.length = norm(p[ia->second] - p[ib->second]);
+        sb += (gb.length - gb.ideal) * (gb.length - gb.ideal);
+        out.bonds.push_back(gb);
+        adj[ia->second].push_back(ib->second);
+        adj[ib->second].push_back(ia->second);
+    }
+    double sa = 0.0;
+    for (std::size_t b = 0; b < n; ++b) {
+        const auto& nb = adj[b];
+        const double ideal = ideal_angle_degrees(out.atoms[b].hybridization);
+        for (std::size_t x = 0; x < nb.size(); ++x)
+            for (std::size_t y = x + 1; y < nb.size(); ++y) {
+                const V3 u = p[nb[x]] - p[b], v = p[nb[y]] - p[b];
+                const double cs = std::clamp(dot(u, v) / (norm(u) * norm(v)), -1.0, 1.0);
+                GeometryAngle ga;
+                ga.a = mol.atoms[nb[x]].index;
+                ga.centre = mol.atoms[b].index;
+                ga.c = mol.atoms[nb[y]].index;
+                ga.degrees = std::acos(cs) * kRadToDeg;
+                ga.ideal = ideal;
+                sa += (ga.degrees - ideal) * (ga.degrees - ideal);
+                out.angles.push_back(ga);
+            }
+    }
+    if (!out.bonds.empty())
+        out.rms_bond_error = std::sqrt(sb / static_cast<double>(out.bonds.size()));
+    if (!out.angles.empty())
+        out.rms_angle_error = std::sqrt(sa / static_cast<double>(out.angles.size()));
+    if (n == 1) {
+        out.layout2d = {Vec2{0.0, 0.0}};
+    } else {
+        auto [e1, e2] = principal_axes(p, centre);
+        if (dot(p[0] - centre, e1) > 0.0) e1 = e1 * -1.0;
+        if (dot(p[0] - centre, e2) > 0.0) e2 = e2 * -1.0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const V3 q = p[i] - centre;
+            out.layout2d.push_back(Vec2{dot(q, e1), dot(q, e2)});
+        }
+    }
+    out.ok = true;
+    out.converged = true;
+    out.detail = "measured from supplied coordinates";
+    return out;
+}
+
+std::string geometry_to_xyz(const GeometryResult& g, std::string_view comment) {
+    std::ostringstream os;
+    os << g.atoms.size() << "\n";
+    std::string c(comment);
+    for (char& ch : c)
+        if (ch == '\n' || ch == '\r') ch = ' ';
+    os << c << "\n" << std::fixed << std::setprecision(6);
+    for (const auto& a : g.atoms) {
+        std::string e = a.element == "*" ? "C" : a.element;
+        if (!e.empty() && e[0] >= 'a' && e[0] <= 'z') e[0] = static_cast<char>(e[0] - 32);
+        os << e << " " << a.x << " " << a.y << " " << a.z << "\n";
+    }
+    return os.str();
+}
+
 std::string format_geometry(const GeometryResult& g) {
     std::ostringstream os;
     if (!g.ok) {

@@ -23,6 +23,8 @@
 // network). No Q_OBJECT classes, so no MOC step is needed.
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
+#include <QFileDialog>
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QJsonArray>
@@ -63,8 +65,11 @@
 #include <functional>
 #include <initializer_list>
 #include <cmath>
+#include <map>
 #include <memory>
+#include <future>
 #include <optional>
+#include <thread>
 #include <set>
 #include <string>
 #include <vector>
@@ -718,6 +723,13 @@ int main(int argc, char** argv) {
         "Re-optimise after every edit using reference bond lengths and "
         "hybridisation angles; the canvas then shows the optimised shape."));
     drawTop->addWidget(autoGeoCheck);
+    // OSP-ENGINE-02: real xtb geometry optimisation of the drawn molecule.
+    auto* xtbOptBtn = new QPushButton(QStringLiteral("Optimise with xtb"));
+    auto* xtbCopyBtn = new QPushButton(QStringLiteral("Copy XYZ"));
+    xtbCopyBtn->setEnabled(false);
+    xtbCopyBtn->setToolTip(QStringLiteral("Copy the xtb-optimised coordinates (with H) as XYZ"));
+    drawTop->addWidget(xtbOptBtn);
+    drawTop->addWidget(xtbCopyBtn);
     auto* drawNote = make_note();
     drawTop->addWidget(drawNote, 1);
     drawTabLayout->addLayout(drawTop);
@@ -1387,6 +1399,41 @@ int main(int argc, char** argv) {
         }
     });
 
+    // OSP-ENGINE-02: xtb results per molecule id, valid while the drawing is
+    // unchanged (signature of atoms, charges and bonds).
+    osp::XtbRunnerOptions gui_xtb;
+    gui_xtb.xtb_path =
+        osp::locate_xtb(settings.value(QStringLiteral("xtb/path")).toString().toStdString())
+            .value_or(osp::locate_xtb().value_or(""));
+    gui_xtb.scratch_root = osp::default_xtb_scratch_root();
+    gui_xtb.threads = std::max(1u, std::thread::hardware_concurrency() / 2);
+    gui_xtb.timeout_ms = 300000;
+    struct XtbEntry {
+        std::string signature;
+        osp::XtbOptResult result;
+    };
+    std::map<std::string, XtbEntry> xtb_results;
+    auto signature = [](const osp::Molecule& m) {
+        std::string s;
+        for (const auto& a : m.atoms)
+            s += a.element + "#" + std::to_string(a.index) + "#" + std::to_string(a.formal_charge) + ";";
+        s += "|";
+        for (const auto& b : m.bonds)
+            s += std::to_string(b.begin) + "-" + std::to_string(b.end) + ":" +
+                 std::to_string(static_cast<int>(b.order)) + ";";
+        return s;
+    };
+    auto update_xtb_button = [&] {
+        xtbOptBtn->setToolTip(
+            gui_xtb.xtb_path.empty()
+                ? QStringLiteral("xtb was not found - click to choose the xtb executable")
+                : QStringLiteral("Run a real xtb (GFN2) geometry optimisation, hydrogens "
+                                 "added automatically. xtb: %1")
+                      .arg(QString::fromStdString(gui_xtb.xtb_path)));
+    };
+    update_xtb_button();
+    const osp::XtbOptResult* shown_xtb = nullptr;
+
     // OSP-UI-02: automatic geometry optimisation for the selected molecule.
     auto apply_geometry = [&](const osp::Molecule& m) {
         geoTable->setRowCount(0);
@@ -1396,7 +1443,14 @@ int main(int argc, char** argv) {
                                                "a1...; bonds b0, b1...")
                               : QStringLiteral("Schematic layout (connectivity only). Atoms "
                                                "a0, a1...; bonds b0, b1..."));
-        if (!autoGeoCheck->isChecked()) {
+        const bool has_xtb = [&] {
+            const auto it = xtb_results.find(m.id);
+            return it != xtb_results.end() && it->second.result.ok &&
+                   it->second.signature == signature(m);
+        }();
+        if (!autoGeoCheck->isChecked() && !has_xtb) {
+            shown_xtb = nullptr;
+            xtbCopyBtn->setEnabled(false);
             geoSummary->setText(QStringLiteral(
                 "Auto-optimise is off - the canvas shows the plain drawing layout."));
             return;
@@ -1405,8 +1459,16 @@ int main(int argc, char** argv) {
             geoSummary->setText(QStringLiteral("Add atoms to see an optimised geometry."));
             return;
         }
-        const osp::GeometryResult g = osp::optimize_geometry(m);
+        shown_xtb = nullptr;
+        const auto xit = xtb_results.find(m.id);
+        const bool xtb_stale = xit != xtb_results.end() && xit->second.signature != signature(m);
+        if (xit != xtb_results.end() && !xtb_stale && xit->second.result.ok)
+            shown_xtb = &xit->second.result;
+        xtbCopyBtn->setEnabled(shown_xtb != nullptr);
+        const osp::Molecule& shown = shown_xtb ? shown_xtb->molecule : m;
+        const osp::GeometryResult g = shown_xtb ? shown_xtb->geometry : osp::optimize_geometry(m);
         const bool structure_errors = last_check->errors > 0;
+        if (shown_xtb) canvas->set_molecule(shown_xtb->molecule);
         if (!g.ok) {
             geoSummary->setText(QString::fromStdString(g.detail));
             return;
@@ -1415,7 +1477,16 @@ int main(int argc, char** argv) {
         for (const auto& b : g.bonds)
             labels.push_back(QString::number(b.length, 'f', 2) + QStringLiteral(" A"));
         canvas->set_optimized(g.layout2d, labels);
-        geoSummary->setText(
+        if (shown_xtb)
+            geoSummary->setText(
+                QStringLiteral("<b>%1</b>. Hydrogens added (%2 atoms); targets are reference "
+                               "values for comparison.")
+                    .arg(QString::fromStdString(shown_xtb->detail).toHtmlEscaped())
+                    .arg(shown_xtb->molecule.atoms.size()));
+        else geoSummary->setText(
+            (xtb_stale ? QStringLiteral("Edited since the last xtb run - showing the "
+                                        "estimate again. ")
+                       : QString()) +
             (structure_errors ? QStringLiteral("Structure has errors, so this shape is "
                                                "only indicative. ")
                               : QString()) +
@@ -1434,7 +1505,7 @@ int main(int argc, char** argv) {
             }
         };
         auto element_of = [&](int idx) {
-            for (const auto& a : m.atoms)
+            for (const auto& a : shown.atoms)
                 if (a.index == idx) return QString::fromStdString(a.element);
             return QStringLiteral("?");
         };
@@ -1450,7 +1521,10 @@ int main(int argc, char** argv) {
                 QString::number(b.length, 'f', 3) + QStringLiteral(" A")));
             geoTable->setItem(row, 2, new QTableWidgetItem(
                 QString::number(b.ideal, 'f', 2) + QStringLiteral(" A")));
-            geoTable->setItem(row, 3, new QTableWidgetItem(QString::fromStdString(b.source)));
+            geoTable->setItem(row, 3, new QTableWidgetItem(
+                shown_xtb ? QStringLiteral("xtb optimised (target: %1)")
+                                .arg(QString::fromStdString(b.source))
+                          : QString::fromStdString(b.source)));
             ++row;
         }
         for (const auto& a : g.angles) {
@@ -1464,7 +1538,9 @@ int main(int argc, char** argv) {
                 QString::number(a.degrees, 'f', 1) + QStringLiteral(" deg")));
             geoTable->setItem(row, 2, new QTableWidgetItem(
                 QString::number(a.ideal, 'f', 1) + QStringLiteral(" deg")));
-            geoTable->setItem(row, 3, new QTableWidgetItem(QStringLiteral("hybridisation")));
+            geoTable->setItem(row, 3, new QTableWidgetItem(
+                shown_xtb ? QStringLiteral("xtb optimised (target: hybridisation)")
+                          : QStringLiteral("hybridisation")));
             ++row;
         }
         for (const auto& note : g.notes) {
@@ -1587,6 +1663,63 @@ int main(int argc, char** argv) {
                          if (i >= 0 && i != entryList->currentRow())
                              entryList->setCurrentRow(i);
                      });
+    auto xtb_future = std::make_shared<std::future<osp::XtbOptResult>>();
+    auto xtb_job = std::make_shared<std::pair<std::string, std::string>>();  // id, signature
+    auto xtb_timer = new QTimer(&window);
+    xtb_timer->setInterval(200);
+    auto xtb_clock = std::make_shared<QElapsedTimer>();
+    QObject::connect(xtb_timer, &QTimer::timeout, [&] {
+        if (!xtb_future->valid()) return;
+        if (xtb_future->wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            xtbOptBtn->setText(QStringLiteral("xtb running... %1 s")
+                                   .arg(xtb_clock->elapsed() / 1000));
+            return;
+        }
+        xtb_timer->stop();
+        osp::XtbOptResult res = xtb_future->get();
+        xtbOptBtn->setText(QStringLiteral("Optimise with xtb"));
+        xtbOptBtn->setEnabled(true);
+        const bool ok = res.ok;
+        const QString detail = QString::fromStdString(res.detail);
+        xtb_results[xtb_job->first] = {xtb_job->second, std::move(res)};
+        wbRefresh();
+        report(drawStatus, ok ? detail : QStringLiteral("xtb optimisation failed: %1").arg(detail));
+    });
+    QObject::connect(xtbOptBtn, &QPushButton::clicked, [&] {
+        if (gui_xtb.xtb_path.empty()) {
+            const QString path = QFileDialog::getOpenFileName(
+                &window, QStringLiteral("Locate the xtb executable"), QString(),
+                QStringLiteral("xtb (xtb.exe xtb)"));
+            if (path.isEmpty()) return;
+            const auto found = osp::locate_xtb(path.toStdString());
+            if (!found) {
+                report(drawStatus, QStringLiteral("That file is not an xtb executable."));
+                return;
+            }
+            gui_xtb.xtb_path = *found;
+            settings.setValue(QStringLiteral("xtb/path"), path);
+            update_xtb_button();
+        }
+        const int sel = selected_index();
+        if (sel < 0 || xtb_future->valid()) return;
+        const osp::Molecule mol = wb.entries()[static_cast<std::size_t>(sel)].molecule;
+        *xtb_job = {mol.id, signature(mol)};
+        const osp::XtbRunnerOptions opts = gui_xtb;
+        *xtb_future = std::async(std::launch::async,
+                                 [mol, opts] { return osp::optimize_with_xtb(mol, opts); });
+        xtbOptBtn->setEnabled(false);
+        xtbOptBtn->setText(QStringLiteral("xtb running..."));
+        xtb_clock->start();
+        xtb_timer->start();
+        statusBar->showMessage(QStringLiteral("Running xtb on %1...")
+                                   .arg(QString::fromStdString(mol.id)));
+    });
+    QObject::connect(xtbCopyBtn, &QPushButton::clicked, [&] {
+        if (!shown_xtb) return;
+        QGuiApplication::clipboard()->setText(QString::fromStdString(shown_xtb->xyz));
+        report(drawStatus, QStringLiteral("Copied the xtb XYZ (%1 atoms) to the clipboard.")
+                               .arg(shown_xtb->molecule.atoms.size()));
+    });
     QObject::connect(autoGeoCheck, &QCheckBox::toggled, [&](bool on) {
         settings.setValue(QStringLiteral("draw/auto_geometry"), on);
         wbRefresh();

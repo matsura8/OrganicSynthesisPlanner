@@ -27,6 +27,8 @@
 
 #include "core/osp/engine_adapters.hpp"
 #include "core/osp/external_compute.hpp"
+#include "core/osp/geometry.hpp"
+#include "core/osp/molecule.hpp"
 
 namespace osp {
 
@@ -102,6 +104,49 @@ struct XtbRunnerOptions {
 // `runner` defaults to make_process_runner(opt) and is injectable for tests.
 [[nodiscard]] EngineRun make_xtb_engine_run(const XtbRunnerOptions& opt,
                                             ExternalRunner runner = {});
+
+// ---------- geometry optimisation of drawn molecules (OSP-ENGINE-02) ----------
+
+// What a real `xtb --opt` log says (markers checked against xtb 6.8.0).
+struct XtbOptLog {
+    bool normal_termination{false};
+    bool converged{false};          // "GEOMETRY OPTIMIZATION CONVERGED AFTER N ITERATIONS"
+    int iterations{0};
+    std::optional<double> energy_eh;  // final TOTAL ENERGY
+    std::string engine_version;
+    std::string detail;
+};
+[[nodiscard]] XtbOptLog parse_xtb_opt_output(std::string_view stdout_text,
+                                             std::string_view stderr_text, int exit_code);
+
+// Parse an XYZ document into coordinates; checks the atom count and, when
+// `expected_elements` is non-empty, the element order. nullopt on mismatch.
+[[nodiscard]] std::optional<std::vector<std::array<double, 3>>> parse_xyz_coordinates(
+    std::string_view xyz, const std::vector<std::string>& expected_elements = {});
+
+struct XtbOptResult {
+    bool ok{false};                 // converged optimisation with geometry
+    std::string detail;             // explanation (always set)
+    Molecule molecule;              // drawn molecule + explicit hydrogens
+    GeometryResult geometry;        // measured xtb geometry (atoms incl. H)
+    std::string xyz;                // optimised XYZ document
+    std::string method{"gfn2"};
+    std::string engine_version;
+    double energy_eh{0.0};
+    int iterations{0};
+    int charge{0};
+    int multiplicity{1};
+    double wall_seconds{0.0};
+};
+
+// Optimise a drawn molecule with xtb: structure check (errors refuse),
+// implicit H made explicit, a deterministic force-field start geometry,
+// the core XYZ allowlist (H/C/N/O, <= 20 atoms), total charge from formal
+// charges and multiplicity from electron parity, then `xtb --opt` in an
+// isolated scratch directory with a hard timeout. Only a converged run is
+// returned as ok; the final geometry comes from xtbopt.xyz.
+[[nodiscard]] XtbOptResult optimize_with_xtb(const Molecule& drawn, const XtbRunnerOptions& opt,
+                                             std::string method = "gfn2");
 
 // "xtb 6.8.0 at <path>" or an explanation why xtb is unavailable.
 [[nodiscard]] std::string probe_xtb(const XtbRunnerOptions& opt);

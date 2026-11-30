@@ -108,6 +108,7 @@ void print_usage() {
         "                 (standby heartbeat, or execute claimed jobs)\n"
         "       osp_cli --xtb-probe  (locate xtb, list species with geometries)\n"
         "       osp_cli --xtb-run <species,...> [gfn1|gfn2]  (local xtb single points)\n"
+        "       osp_cli --xtb-opt <SMILES|starter-id> [gfn1|gfn2]  (xtb geometry optimisation)\n"
         "       osp_cli --worker-submit <host> <port> <job-id> <engine> <method> <species,...>\n"
         "       osp_cli --worker-status <host> <port> <job-id>\n"
         "       osp_cli --geometry <SMILES|starters>  (optimised bond lengths/angles)\n"
@@ -1778,6 +1779,34 @@ int main(int argc, char** argv) {
             for (const auto& s : osp::species_with_geometry()) std::cout << " " << s;
             std::cout << "\nprovenance: " << osp::xtb_runner_provenance() << "\n";
             return opt.xtb_path.empty() ? 1 : 0;
+        }
+        if (a == "--xtb-opt") {
+            // OSP-ENGINE-02: optimise a SMILES structure or a workbench
+            // starter id with xtb and print the measured geometry.
+            std::string what, method = "gfn2";
+            if (!next(what)) return 2;
+            if (i + 1 < argc && argv[i + 1][0] != '-') method = argv[++i];
+            osp::Molecule mol;
+            bool found = false;
+            for (const auto& e : osp::make_synthetic_workbench_entries())
+                if (e.molecule.id == what) {
+                    mol = e.molecule;
+                    found = true;
+                }
+            if (!found) {
+                osp::Workbench wb(osp::make_rdkit_codec_set().value_or(osp::make_fixture_codec_set()));
+                if (wb.add_from_structure(what, osp::StructureFormat::Smiles, "cli:xtb-opt") !=
+                    osp::DecodeStatus::Ok) {
+                    std::cerr << "not a starter id or decodable SMILES: " << what << "\n";
+                    return 2;
+                }
+                mol = wb.entries().front().molecule;
+            }
+            const auto res = osp::optimize_with_xtb(mol, xtb_options("", "", 2), method);
+            std::cout << res.detail << "\n";
+            if (!res.ok) return 1;
+            std::cout << osp::format_geometry(res.geometry) << res.xyz;
+            return 0;
         }
         if (a == "--xtb-run") {
             // Local single job through the same EngineRun the worker uses.

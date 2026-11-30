@@ -170,3 +170,31 @@ problem atoms and bonds in red and puts the first error in the status
 message of the edit that caused it; the Molecules tab shows a one-line
 summary and errors/warnings appear in workbench validation. CLI:
 `osp_cli --check <SMILES|starters>` (exit code 1 when errors are found).
+
+## xtb geometry optimisation of drawn molecules (OSP-ENGINE-02)
+
+The Drawing tab's "Optimise with xtb" button (and `osp_cli --xtb-opt
+<SMILES|starter-id> [gfn1|gfn2]`) runs a real xtb geometry optimisation
+(`engines/osp/xtb_runner.hpp`, `optimize_with_xtb`):
+
+1. The structure check must pass (errors are reported instead of running).
+2. Implicit hydrogens become explicit atoms (`with_explicit_hydrogens`).
+3. The built-in force field supplies a deterministic start geometry.
+4. The core XYZ allowlist applies (H, C, N, O; at most 20 atoms incl. H);
+   total charge comes from formal charges and the multiplicity from the
+   electron count (odd -> doublet).
+5. `xtb input.xyz --gfn 2 --opt` runs in an isolated scratch directory with
+   a hard timeout. Only "GEOMETRY OPTIMIZATION CONVERGED" with normal
+   termination is accepted; xtb also exits normally after "FAILED TO
+   CONVERGE GEOMETRY OPTIMIZATION", which is reported as a failure.
+6. `xtbopt.xyz` is read back (atom count and element order checked) and
+   measured (`measure_geometry`): every bond (including X-H) and angle is
+   listed next to its reference target, the canvas shows the xtb shape with
+   hydrogens, and "Copy XYZ" puts the coordinates on the clipboard.
+
+The run happens in the background; the result stays attached to the
+molecule until it is edited. The optimisation is local: it finds the
+minimum nearest the start geometry, which is not always the lowest
+conformer (acetic acid can end in the trans-OH form, about 6 mEh above the
+cis form). If xtb is not on PATH/OSP_XTB the button asks for the
+executable once and remembers it.

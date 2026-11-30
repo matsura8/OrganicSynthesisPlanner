@@ -320,10 +320,10 @@ std::vector<ReleaseCheckItem> make_release_checklist() {
          "Windows CMD: OSP_BUILD_GUI=ON OSP_WITH_RDKIT=ON with "
          "C:/osp/osp-deps/sdk/Library; ctest incl. native SMILES; "
          "offscreen osp_gui smoke."},
-        {"linux-strata", "Linux (Linux host) build + ctest", true,
-         "Linux host shell: offline build + ctest + CLI/export receipts; file "
+        {"linux-native", "Linux build + ctest", true,
+         "Linux shell: offline build + ctest + CLI/export receipts; file "
          "receipt outside Git."},
-        {"windows-apache", "Windows (Windows MSVC) build + ctest", true,
+        {"windows-native", "Windows (MSVC) build + ctest", true,
          "Windows CMD: vcvars64 + Ninja Release build + ctest + CLI/export "
          "receipts; file receipt outside Git."},
         {"macos-build", "macOS build + ctest (best-effort)", false,

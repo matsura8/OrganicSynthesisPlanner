@@ -52,7 +52,7 @@ configure-optional Qt 6 shell.
 The core, CLI and tests require only a C++20 compiler and CMake >= 3.22.
 Qt 6 and RDKit are optional at configure time; the build works fully offline.
 
-### Windows (MSVC, what was exercised on Windows)
+### Windows (MSVC)
 
 ```bat
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
@@ -171,7 +171,7 @@ implemented on branch `muse/osp-roadmap` with edits left in the working
 tree. The author's host has **Muse's Bash tool disabled** (Bubblewrap
 cannot start it), so **no compiler, CMake, CTest or Git command was run
 in this session**; all checks below are pending the supervising runner
-on Linux host (Linux) and Windows (Windows):
+on Linux and Windows:
 
 - Core-only offline build + `ctest` (no Qt/RDKit): `cmake -S . -B build`,
   `cmake --build build`, `ctest --test-dir build` - must pass incl. the
@@ -192,7 +192,7 @@ workbench provenance) was implemented on branch `muse/osp-roadmap` with
 edits left in the working tree. The author's host still has **Muse's Bash
 tool disabled** (Bubblewrap cannot start it), so **no compiler, CMake,
 CTest or Git command was run in this session**; all checks below are
-pending the supervising runner on Linux host (Linux) and Windows (Windows CMD
+pending the supervising runner on Linux and Windows ( CMD
 with drive-letter paths):
 
 - Core-only offline build + `ctest` (no Qt/RDKit, no network): `cmake -S .
@@ -224,7 +224,7 @@ was implemented on branch `muse/osp-roadmap` with edits left in the
 working tree. The author's host still has **Muse's Bash tool disabled**
 (Bubblewrap cannot start it), so **no compiler, CMake, CTest or Git
 command was run in this session**; all checks below are pending the
-supervising runner on Linux host (Linux) and Windows (Windows CMD with
+supervising runner on Linux and Windows ( CMD with
 drive-letter paths):
 
 - Core-only offline build + `ctest` (no Qt/RDKit, no network): `cmake -S .
@@ -254,7 +254,7 @@ was implemented on branch `muse/osp-roadmap` with edits left in the
 working tree. The author's host still has **Muse's Bash tool disabled**
 (Bubblewrap cannot start it), so **no compiler, CMake, CTest or Git
 command was run in this session**; all checks below are pending the
-supervising runner on Linux host (Linux) and Windows (Windows CMD with
+supervising runner on Linux and Windows ( CMD with
 drive-letter paths):
 
 - Core-only offline build + `ctest` (no Qt/RDKit, no network): `cmake -S .
@@ -291,8 +291,8 @@ unsupported techniques and unknowns explicit, all wired through
 branch `muse/osp-roadmap` with edits left in the working tree. The
 author's host still has **Muse's Bash tool disabled** (Bubblewrap cannot
 start it), so **no compiler, CMake, CTest or Git command was run in this
-session**; all checks below are pending the supervising runner on Linux host
-(Linux) and Windows (Windows CMD with drive-letter paths):
+session**; all checks below are pending the supervising runner on Linux
+and Windows ( CMD with drive-letter paths):
 
 - Core-only offline build + `ctest` (no Qt/RDKit, no network): `cmake -S .
   -B build`, `cmake --build build`, `ctest --test-dir build` - must pass
@@ -329,7 +329,7 @@ exports) was implemented on branch `muse/osp-roadmap` with edits left
 in the working tree. The author's host still has **Muse's Bash tool
 disabled** (Bubblewrap cannot start it), so **no compiler, CMake,
 CTest or Git command was run in this session**; all checks below are
-pending the supervising runner on Linux host (Linux) and Windows (Windows
+pending the supervising runner on Linux and Windows (
 CMD with drive-letter paths):
 
 - Core-only offline build + `ctest` (no Qt/RDKit, no network): `cmake -S .
@@ -368,8 +368,8 @@ was implemented on branch `muse/osp-roadmap` with edits left in the
 working tree. The author's host still has **Muse's Bash tool disabled**
 (Bubblewrap cannot start it), so **no compiler, CMake, CTest, `nvidia-smi`
 or GPU query was run in this session** and **no GPU availability is
-claimed**; all checks below are pending the supervising runner on Linux host
-(Linux) and Windows (Windows CMD with drive-letter paths):
+claimed**; all checks below are pending the supervising runner on Linux
+and Windows ( CMD with drive-letter paths):
 
 - Core-only offline build + `ctest` (no Qt/RDKit/CUDA, no network):
   `cmake -S . -B build`, `cmake --build build`,
@@ -388,7 +388,7 @@ claimed**; all checks below are pending the supervising runner on Linux host
   task over the pool), `osp_cli --compute-demo` (legacy 4-job demo plus
   both new sections with native-probe lines).
 - Native CUDA verification is separate and unexercised here: Toolkit +
-  `nvidia-smi` steps for Linux host (Linux) and Windows (Windows CMD) are in
+  `nvidia-smi` steps for Linux and Windows ( CMD) are in
   `docs/CUDA.md`; file the Toolkit/driver/`ctest`/CLI receipt outside
   Git. On a GPU-less host the honest `NotInstalled`/`ProbeFailed` receipt
   with CPU fallback and the same synthetic batch completing is a pass.
@@ -407,8 +407,8 @@ no public exposure or service startup) was implemented on branch
 `muse/osp-roadmap` with edits left in the working tree. The author's
 host still has **Muse's Bash tool disabled** (Bubblewrap cannot start
 it), so **no compiler, CMake, CTest or network command was run in this
-session**; all checks below are pending the supervising runner on Linux host
-(Linux) and Windows (Windows CMD with drive-letter paths):
+session**; all checks below are pending the supervising runner on Linux
+and Windows ( CMD with drive-letter paths):
 
 - Core-only offline build + `ctest` (no Qt/RDKit/CUDA, localhost only):
   `cmake -S . -B build`, `cmake --build build`,
@@ -440,8 +440,8 @@ downloads, hosted endpoints or training) was implemented on branch
 `muse/osp-roadmap` with edits left in the working tree. The author's
 host still has **Muse's Bash tool disabled** (Bubblewrap cannot start
 it), so **no compiler, CMake, CTest or Git command was run in this
-session**; all checks below are pending the supervising runner on Linux host
-(Linux) and Windows (Windows CMD with drive-letter paths):
+session**; all checks below are pending the supervising runner on Linux
+and Windows ( CMD with drive-letter paths):
 
 - Core-only offline build + `ctest` (no Qt/RDKit/CUDA, no model, no
   network): `cmake -S . -B build`, `cmake --build build`,
@@ -476,8 +476,7 @@ branch `muse/osp-roadmap` with edits left in the working tree. The
 author's host still has **Muse's Bash tool disabled** (Bubblewrap cannot
 start it), so **no compiler, CMake, CTest, install, packaging,
 `nvidia-smi`, engine or model command was run in this session**; all
-checks below are pending the supervising runner on Linux host (Linux) and
-Windows (Windows CMD with drive-letter paths, receipts outside Git):
+checks below are pending the supervising runner on Linux and Windows ( CMD with drive-letter paths, receipts outside Git):
 
 - Core-only offline build + `ctest` (no Qt/RDKit/CUDA, no network):
   `cmake -S . -B build`, `cmake --build build`,

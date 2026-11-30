@@ -3,7 +3,7 @@
 ## Live endpoint status (verified 2026-11-28)
 
 The private llama.cpp endpoint required by PLAN.md roadmap item 5 is **not yet
-available** on the operator's current Windows workstation (`gpu-node`):
+available** on the operator's current Windows workstation (`localhost` by default):
 
 - No `llama.cpp` install found (`C:\llama.cpp`, Program Files, ProgramData,
   Downloads: absent; no `.gguf` files located).
@@ -14,10 +14,10 @@ Per the milestone rules this is reported as **ready-to-connect**: the
 deterministic adapter, test double and CTest coverage are complete and pass
 offline; live inference stays disabled until the operator starts the endpoint.
 
-## Exact operator smoke test (run on gpu-node once llama.cpp + ether0 Q6_K are installed)
+## Exact operator smoke test (run on localhost once llama.cpp + ether0 Q6_K are installed)
 
 ```bat
-llama-server -m ether0-Q6_K.gguf --host gpu-node --port 8080 -ngl -1 -c 16384 -a 1 --flash-attn on -ctk q8_0 -ctv q8_0
+llama-server -m ether0-Q6_K.gguf --host 0.0.0.0 --port 8080 -ngl -1 -c 16384 -a 1 --flash-attn on -ctk q8_0 -ctv q8_0
 ```
 
 Profile encoded by `osp::InferenceEndpointConfig` (asserted by
@@ -29,7 +29,7 @@ no fine-tuning.
 Health probe after the server is up:
 
 ```bat
-curl http://gpu-node:8080/health
+curl http://localhost:8080/health
 ```
 
 The endpoint stays private and configurable; the adapter never probes it from

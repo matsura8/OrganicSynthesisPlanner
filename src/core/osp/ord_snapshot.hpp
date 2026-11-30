@@ -2,7 +2,7 @@
 // (ORD-calibration metadata increment: manifests only).
 // SPDX-License-Identifier: Apache-2.0
 //
-// Reads and validates the pinned Linux host ORD snapshot *metadata manifests*
+// Reads and validates the pinned ORD snapshot *metadata manifests*
 // (SNAPSHOT.json and DATASETS.jsonl): file inventory, revisions, license and
 // per-dataset row identity/size/checksum fields. This increment deliberately
 // stops at manifest metadata:
@@ -13,7 +13,7 @@
 //  * unknown stays unknown: an explicit JSON null for an optional checksum
 //    is preserved as unknown, never zero-filled or silently dropped.
 //
-// The structs reflect the pinned Linux host manifests. Validation requires
+// The structs reflect the pinned snapshot manifests. Validation requires
 // the observed fields, ignores extra keys and accepts variable row counts.
 // See docs/ORD-SNAPSHOT-READER.md for the verification receipt.
 //

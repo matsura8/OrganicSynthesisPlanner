@@ -243,7 +243,7 @@ remote runners is not part of the job protocol yet.
 - **Windows:** coordinator installed as a startup task (TCP 7411, beacon on
   UDP 47811).
 - **Linux build VM (RTX A4000, 16 GB):**
-  - `osp_cli --discover` heard `apache at 192.0.2.120:7411`.
+  - `osp_cli --discover` heard `coordinator at 192.0.2.120:7411`.
   - `osp_cli --runner`, with no address given, found Windows by its beacon
     and joined. The coordinator lists it as a worker with
     `CUDA: NVIDIA RTX A4000 (sm_86, 16 GB, 15.6 GB free)`,
@@ -252,7 +252,7 @@ remote runners is not part of the job protocol yet.
     took 23.9 s on the GPU versus 71.6 s on 24 CPU threads, with identical
     energies. GPU runs need free GPU memory; a CUDA out-of-memory error is
     reported as such.
-- **Docker image on Windows** (`docker build` with Docker Desktop, 6.2 GB;
+- **Docker image on the Windows host** (`docker build` with Docker Desktop, 6.2 GB;
   GTX 970M passed through with `--gpus all`):
   - Inside the container: xtb 6.8.0, tblite 0.8.0, PySCF 2.15.1 and
     GPU4PySCF 1.9.3. CuPy sees the GPU.

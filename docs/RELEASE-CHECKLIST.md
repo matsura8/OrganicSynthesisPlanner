@@ -3,7 +3,7 @@
 Cross-platform release readiness for Organic Synthesis Planner 0.1.0 on
 branch `muse/osp-roadmap` (edits left in the working tree). This is the
 acceptance gate: every required row must be evidenced by a supervisor
-run on Linux host (Linux shell) or Windows (Windows CMD with drive-letter
+run on Linux shell or Windows ( CMD with drive-letter
 paths); optional rows record honest gaps and never block on missing
 hardware. The static code-side list is `make_release_checklist()` and is
 printed by `osp_cli --release-check`; this document is the evidence log
@@ -26,13 +26,12 @@ preserved and are not removed by this milestone.
 
 ## Install / packaging / license (required)
 
-- [ ] `offline-build` - Core-only offline build passes on Linux host and
-  Windows (see `docs/BUILD.md`). Evidence: configure + build logs.
-- [ ] `ctest-core` - Offline CTest suite passes on Linux host and Windows
+- [ ] `offline-build` - Core-only offline build passes on Linux and Windows (see `docs/BUILD.md`). Evidence: configure + build logs.
+- [ ] `ctest-core` - Offline CTest suite passes on Linux and Windows
   (no Qt/RDKit/CUDA), incl. the new `test_release` cases (version,
   build honesty, inventory, layout, checklist, static assessment).
 - [ ] `install-local` - `cmake --install build --prefix <local-prefix>`
-  produces the `make_install_layout()` tree on Linux host and Windows;
+  produces the `make_install_layout()` tree on Linux and Windows;
   installed `osp_cli --version` and `--release-check` run offline.
 - [ ] `package-local` - `cpack -G TGZ` and `cpack -G ZIP` succeed from
   the build directory; archives contain binaries, headers, docs and
@@ -48,7 +47,7 @@ preserved and are not removed by this milestone.
 ## Example workflows (required, synthetic only)
 
 - [ ] `example-cli` - CLI workflows over approved synthetic fixtures on
-  Linux host and Windows: default ranking, `--objective energy`,
+  Linux and Windows: default ranking, `--objective energy`,
   `--prefer-safer-reagents`, `--list-targets`, `--list-workbench`,
   `--search-routes --target mol-target` (ranked) and `--target
   mol-blocked` (unsupported abstention), `--decode`/`--roundtrip`
@@ -56,7 +55,7 @@ preserved and are not removed by this milestone.
   `--worker-net-demo`, `--inference-demo`, `--inference-eval`
   (10/10), `--inference-readiness`, `--version`, `--release-check`.
 - [ ] `export-repro` - Two `osp_export_routes` runs are byte-identical
-  (`cmp` / `fc /b`) on Linux host and Windows, for both the default v1 table
+  (`cmp` / `fc /b`) on Linux and Windows, for both the default v1 table
   and `--accounting --target mol-target`.
 - [ ] `workbench-offline` - Workbench decode/round-trip over the fixture
   educational allowlist passes without RDKit; the RDKit gap reports
@@ -88,13 +87,13 @@ preserved and are not removed by this milestone.
 
 | Platform | Build | CTest | Install | Package | Status |
 |---|---|---|---|---|---|
-| Linux (Linux host) | pending supervisor | pending supervisor | pending supervisor | pending TGZ/ZIP | required, no run claimed here |
+| Linux | pending supervisor | pending supervisor | pending supervisor | pending TGZ/ZIP | required, no run claimed here |
 | Windows (Windows MSVC) | pending supervisor | pending supervisor | pending supervisor | pending ZIP | required, no run claimed here |
 | macOS | documented, untested | documented, untested | n/a | n/a | optional (`macos-build`), no host claimed |
 
-- [ ] `linux-strata` (required) - Linux host shell receipts filed outside
+- [ ] `linux-native` (required) - Linux shell receipts filed outside
   Git.
-- [ ] `windows-apache` (required) - Windows CMD receipts filed outside
+- [ ] `windows-native` (required) - Windows CMD receipts filed outside
   Git.
 - [ ] `macos-build` (optional) - macOS receipts if a host is available;
   otherwise the honest gap (`documented, untested - no host`) stands.
@@ -107,7 +106,7 @@ preserved and are not removed by this milestone.
 | Engines | `engines-offline`: adapters + dispatch over synthetic runners | `engines-live`: manual allowlisted single-points under `osp-scratch` with per-invocation receipts outside Git |
 | Model | `model-offline`: doubles/eval/export/readiness, never probed | `model-live`: operator starts pinned ether0 Q6_K server, health-probes it, runs reviewed live queries; `ready-to-connect` until then |
 
-- [ ] `cuda-native` (optional) - Native receipts on Linux host and/or Windows
+- [ ] `cuda-native` (optional) - Native receipts on Linux and/or Windows
   if a Toolkit + GPU exist; otherwise the CPU-fallback receipt stands.
 - [ ] `engines-live` (optional) - Manual receipts only when engines are
   installed; no live run is required to release.
@@ -131,7 +130,7 @@ preserved and are not removed by this milestone.
 1. OSP-BUILD-06-era chain notes in `docs/RELEASE-VERIFICATION.md`
    (predecessor commit/test-receipt history) stay as written.
 2. macOS build instructions are documented and untested (no host).
-3. Native CUDA compile/probe needs a Toolkit + GPU receipt (Linux host
+3. Native CUDA compile/probe needs a Toolkit + GPU receipt (Linux
    and/or Windows); until then only CPU fallback is evidenced.
 4. Live engine runs need operator installs plus per-invocation receipts;
    until then only offline adapters are evidenced.
@@ -146,7 +145,7 @@ preserved and are not removed by this milestone.
 
 ## Supervisor commands (copy-paste)
 
-Linux (Linux host shell):
+Linux shell:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

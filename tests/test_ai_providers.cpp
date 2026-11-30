@@ -121,7 +121,7 @@ TEST_CASE(ai_config_validation_protects_keys) {
     CHECK(!validate_ai_config(o, true).empty());  // no model chosen yet
     CHECK(validate_ai_config(o, false).empty());  // listing models needs none
     auto local = cfg_for("local", "");
-    local.base_url = "http://gpu-node:8080/v1";
+    local.base_url = "http://localhost:8080/v1";
     local.model = "ether0";
     CHECK(validate_ai_config(local, true).empty());  // private, no key, http ok
 }

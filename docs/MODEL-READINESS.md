@@ -57,7 +57,7 @@ by `tests/test_inference.cpp`
 (`inference_endpoint_config_matches_required_profile`). The exact
 copy-pasteable server command is `smoke_test_command()` (see
 `--inference-readiness`); the default host is the operator workstation
-(`gpu-node`) on port 8080, overridable via the environment.
+(`localhost` by default) on port 8080, overridable via the environment.
 
 ## Endpoint privacy
 
@@ -146,7 +146,7 @@ items. Real integration prerequisites for the operator:
    `osp_cli --inference-readiness` (16,384 context, one slot, Flash
    Attention, Q8_0 K/V, GPU layers auto).
 4. Health-probe the private endpoint (example for the default host/port):
-   `curl http://gpu-node:8080/health` - expect HTTP 200.
+   `curl http://localhost:8080/health` - expect HTTP 200.
 5. If the host/port differ, export `OSP_INFERENCE_HOST` /
    `OSP_INFERENCE_PORT` in the operator shell (never commit them).
 6. Re-run the offline receipts below, then (only then) point a reviewed

@@ -29,12 +29,12 @@ The builder needs the isolated ORD reader venv (ord-schema, PyArrow, RDKit):
 ```bash
 ~/ord-venv/bin/python tools/ord/build_reaction_db.py \
     --snapshot /path/to/ord-snapshot \
-    --out /home/user/workspace/osp-data/ord_reactions.sqlite
+    --out ~/osp-data/ord_reactions.sqlite
 ```
 
 `--limit-files N` builds from the first N parquet files only, for quick
 checks. The snapshot is read-only, so the output goes outside the knowledge
-drive. The reference build lives in `/home/user/workspace/osp-data/` on
+drive. The reference build lives in `~/osp-data/` on
 Linux and in `C:\osp-data\` on Windows.
 
 The repository carries the built file in Git LFS as
@@ -43,7 +43,7 @@ The repository carries the built file in Git LFS as
 
 ```bash
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
-    -C /home/user/workspace/osp-data -cf - ord_reactions.sqlite \
+    -C ~/osp-data -cf - ord_reactions.sqlite \
   | zstd -19 -T0 -o data/ord/ord_reactions.sqlite.tar.zst
 ```
 

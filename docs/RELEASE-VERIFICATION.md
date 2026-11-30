@@ -7,7 +7,7 @@ receipts. The author's host has Muse's Bash tool disabled (Bubblewrap
 cannot start it), so no compiler, CMake, CTest, install, packaging,
 `nvidia-smi`, engine or model command was run in this session: every
 build, test, install, package and native run below is pending the
-supervising runner on Linux host (Linux shell) and Windows (Windows CMD with
+supervising runner on Linux shell and Windows ( CMD with
 drive-letter paths), with receipts filed outside Git.
 
 What this milestone adds (static, offline, CPU-only): `LICENSE` (full
@@ -22,7 +22,7 @@ install layout, acceptance checklist, static assessment), CLI
 substitutes for a supervisor run.
 
 Pending supervisor evidence (see `docs/RELEASE-CHECKLIST.md` for the
-full gate): core-only offline build + `ctest` on Linux host and Windows
+full gate): core-only offline build + `ctest` on Linux and Windows
 (incl. `test_release` + `--version`/`--release-check`); Qt 6.12.1 +
 RDKit 2026.09.3 native build on Windows with the isolated SDK
 (`OSP_BUILD_GUI=ON OSP_WITH_RDKIT=ON`, native round-trip CTest,
@@ -55,7 +55,7 @@ Local-only verification record. Nothing published externally.
 ## Predecessor gate (required before editing)
 
 - Required: a commit whose subject begins `OSP-BUILD-06` plus its test receipt.
-- Actual on Windows `C:/osp/OrganicSynthesisPlanner`: **no such commit exists**
+- Actual on Windows `the Windows checkout`: **no such commit exists**
   (`git log --all`, `for-each-ref`, `git stash list`, `git worktree list` checked
   2026-11-28 12:20 local). Newest refs: `f9e732b` OSP-BUILD-05 (branch
   `osp-build-05`, worktree `C:/osp/osp-05`), `79bcc24` OSP-BUILD-04
@@ -66,11 +66,11 @@ Local-only verification record. Nothing published externally.
   untracked `src/core/{evidence,inference,retrieval,search,search_fixtures}.cpp`,
   matching headers, `tests/{test_baselines,test_inference,test_retrieval,test_search}.cpp`,
   `READY_TO_CONNECT.md`). Last writes 12:06-12:12 local; no `.git` locks;
-  `tasklist` is Access-denied for `example\dev`, so the BUILD-06 agent process
+  `tasklist` is Access-denied for `the build user`, so the BUILD-06 agent process
   state could not be proven from this account.
 - BUILD-06 receipt (`READY_TO_CONNECT.md`): MSVC `cl` exit 0, throwaway
   `osp6-test.exe` 14 checks / 0 failed (inference-only), Linux g++ cross-check
-  14/0; llama.cpp endpoint on gpu-node absent -> ready-to-connect. The receipt's own
+  14/0; llama.cpp endpoint on localhost absent -> ready-to-connect. The receipt's own
   record says BUILD-06 deliberately did not commit and deferred CMake wiring of
   `inference.cpp`/`test_inference.cpp`.
 - Per task rules and `C:/osp/AGENTS.md` (do not touch another agent's
@@ -120,13 +120,13 @@ Local-only verification record. Nothing published externally.
 3. Qt 6 GUI shell never compiled (Qt6 absent on Windows).
 4. Real RDKit path never compiled (RDKit absent; verified fallback = core-only
    warning + 43/43).
-5. Live llama.cpp/ether0 inference endpoint absent on gpu-node (ready-to-connect).
-6. CUDA runtime never probed; TSAN gap on Linux host VM (from BUILD-05 receipt).
-7. Cross-platform packaging: Linux g++ compile verified on Linux host VM; no macOS
+5. Live llama.cpp/ether0 inference endpoint absent on localhost (ready-to-connect).
+6. CUDA runtime never probed; TSAN gap on the Linux VM (from BUILD-05 receipt).
+7. Cross-platform packaging: Linux g++ compile verified on the Linux VM; no macOS
    host available to BUILD-07 (macOS instructions documented, untested).
 8. `tasklist` Access-denied for `dev` account: BUILD-06 process liveness
    unprovable from this account; Mac mini watchdog ledger not reachable from
-   Linux host (no SSH alias configured).
+   the Linux host (no SSH alias configured).
 
 ## Artifacts (local only)
 

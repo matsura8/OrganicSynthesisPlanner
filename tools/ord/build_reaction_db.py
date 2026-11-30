@@ -331,7 +331,7 @@ def _task(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--snapshot", default="/path/to/ord-snapshot")
+    ap.add_argument("--snapshot", default="ord-snapshot")
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 4))
     ap.add_argument("--limit-files", type=int, default=0, help="test mode: only the N smallest files")

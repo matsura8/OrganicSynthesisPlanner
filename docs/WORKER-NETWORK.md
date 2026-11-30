@@ -112,7 +112,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-On Linux host the Linux Release build and CTest are pending supervisor runs.
+On Linux the Linux Release build and CTest are pending supervisor runs.
 Windows validation is pending.
 
 ### Remote coordinator and roster (OSP-UI-01, opt-in)

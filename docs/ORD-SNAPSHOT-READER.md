@@ -1,6 +1,6 @@
 # ORD snapshot manifest reader
 
-The C++ reader loads the pinned Linux host ORD metadata from SNAPSHOT.json and
+The C++ reader loads the pinned ORD metadata from SNAPSHOT.json and
 DATASETS.jsonl. It records the source, revision, and license and reports
 metadata errors with the file, line where applicable, and field. The core
 API is declared in src/core/osp/ord_snapshot.hpp.
@@ -22,8 +22,8 @@ contents and reaction records are outside the reader's scope.
 
 ## Verification
 
-On Linux host, the Linux Release build and CTest passed with the included
-synthetic fixtures. A separate local read of the original Linux host manifests
+On Linux, the Linux Release build and CTest passed with the included
+synthetic fixtures. A separate local read of the original snapshot manifests
 found 97 file entries, 94 dataset rows, and zero cross-manifest mismatches.
 The original manifests stay outside the checkout. Windows validation is pending.
 

@@ -105,7 +105,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-On Linux host the Linux Release build and CTest are pending supervisor runs.
+On Linux the Linux Release build and CTest are pending supervisor runs.
 Windows validation is pending.
 
 ### Not exercised here: native CUDA runs (require a Toolkit + GPU)
@@ -114,10 +114,10 @@ No native CUDA compile or `nvidia-smi` probe was performed in this
 milestone: the author's host has Muse's Bash tool disabled (Bubblewrap
 cannot start it), so no compiler, CMake, CTest, `nvidia-smi` or GPU query
 was run in this session, and no GPU availability is claimed. The steps
-below are for the supervising runner on Linux host (Linux shell) and Windows
+below are for the supervising runner on Linux (Linux shell) and Windows
 (Windows CMD with drive-letter paths).
 
-Linux (Linux host) native check:
+Linux native check:
 
 ```sh
 nvidia-smi

@@ -284,7 +284,7 @@ TEST_CASE(inference_redacted_label_omits_host_port) {
     CHECK(label.find("ether0") != std::string::npos);
     CHECK(label.find("Q6_K") != std::string::npos);
     CHECK(label.find("16384") != std::string::npos);
-    CHECK(label.find("gpu-node") == std::string::npos);
+    CHECK(label.find(default_config().host) == std::string::npos);
     CHECK(label.find("8080") == std::string::npos);
 }
 

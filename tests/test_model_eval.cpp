@@ -150,11 +150,11 @@ TEST_CASE(model_eval_deterministic_digest) {
 TEST_CASE(model_eval_redacted_endpoint_has_no_address) {
     const ModelEvalReport report =
         run_model_eval(make_model_eval_suite(), default_config());
-    CHECK(report.redacted_endpoint.find("gpu-node") == std::string::npos);
+    CHECK(report.redacted_endpoint.find(default_config().host) == std::string::npos);
     CHECK(report.redacted_endpoint.find("8080") == std::string::npos);
     CHECK(report.redacted_endpoint.find("ether0") != std::string::npos);
     const std::string rendered = format_model_eval(report);
-    CHECK(rendered.find("gpu-node") == std::string::npos);
+    CHECK(rendered.find(default_config().host) == std::string::npos);
 }
 
 // 7. Licensed-index validation gates on quote permission.
@@ -329,7 +329,7 @@ TEST_CASE(model_readiness_ready_to_connect_static) {
     CHECK(a.smoke_command.find("-a 1") != std::string::npos);
     CHECK(a.smoke_command.find("--flash-attn on") != std::string::npos);
     CHECK(a.smoke_command.find("-ctk q8_0") != std::string::npos);
-    CHECK(a.redacted_label.find("gpu-node") == std::string::npos);
+    CHECK(a.redacted_label.find(default_config().host) == std::string::npos);
     CHECK(format_readiness(a).find("READY-TO-CONNECT") != std::string::npos);
     const ModelReadiness b = assess_model_readiness(default_config());
     CHECK(format_readiness(a) == format_readiness(b));

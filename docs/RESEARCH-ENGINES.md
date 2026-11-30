@@ -113,7 +113,7 @@ enter `wsl:<distro>:<python path inside WSL>` in *Program...*, for example
 through `/mnt/c/...`. You can also run calculations on a Linux computer.
 
 The reference setup is on the Linux build VM, at
-`/home/user/workspace/osp-deps/pyscf-venv`: PySCF 2.15.1, geomeTRIC
+`~/osp-pyscf`: PySCF 2.15.1, geomeTRIC
 1.1.1 and pyscf-dispersion.
 
 ## Verified

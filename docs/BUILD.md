@@ -10,7 +10,7 @@ to build or test. Packaging is local only (`cmake --install`, `cpack`
 TGZ/ZIP); nothing uploads or publishes.
 
 Remote Windows commands run on Windows using CMD (or explicit PowerShell)
-with drive-letter paths. Linux host's local shell is Linux.
+with drive-letter paths. The Linux build host uses a Linux shell.
 
 ## Supported configurations
 
@@ -38,7 +38,7 @@ network.
 
 ## Reproducible offline build (default, CPU-only)
 
-Linux (Linux host shell):
+Linux shell:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -139,7 +139,7 @@ a broken runtime reports `ProbeFailed`. Both are honest non-fatal states
 with CPU fallback. The Toolkit is an operator install under NVIDIA's own
 license and is never redistributed from this repository.
 
-Linux (Linux host shell):
+Linux shell:
 
 ```sh
 nvidia-smi
@@ -209,7 +209,7 @@ workstation: install llama.cpp (MIT), provide the operator's own weights
 file (model license per release, never committed or downloaded by the
 build), start the private server exactly as printed by
 `osp_cli --inference-readiness`, health-probe it (`curl
-http://gpu-node:8080/health` for the default host/port), and optionally
+http://localhost:8080/health` for the default host/port), and optionally
 export `OSP_INFERENCE_HOST` / `OSP_INFERENCE_PORT` (never commit them).
 The adapter, eval harness, tuning exporter and readiness checklist never
 open a socket or probe the endpoint. Until the operator reports the
@@ -277,14 +277,14 @@ This milestone's author host has Muse's Bash tool disabled (Bubblewrap
 cannot start it), so no compiler, CMake, CTest, packaging, `nvidia-smi`,
 engine or model command was run in this session. All builds, tests,
 installs and packages below are pending the supervising runner on
-Linux host (Linux shell) and Windows (Windows CMD with drive-letter paths);
+Linux shell and Windows ( CMD with drive-letter paths);
 file every receipt outside Git:
 
-- Core-only offline build + `ctest` on Linux host and Windows (must pass
+- Core-only offline build + `ctest` on Linux and Windows (must pass
   incl. the new `test_release` cases and `--version`/`--release-check`).
 - Qt 6 + RDKit native build on Windows with the isolated SDK (see above)
   incl. native round-trip CTest and offscreen `osp_gui` smoke.
-- Local install + CPack TGZ/ZIP on Linux host and Windows; installed-tree
+- Local install + CPack TGZ/ZIP on Linux and Windows; installed-tree
   `--version`/`--release-check` smoke.
 - Native CUDA, live engines, live model and macOS stay optional with
   honest gaps: fallback/offline behavior gates the release, hardware

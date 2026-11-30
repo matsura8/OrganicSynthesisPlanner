@@ -114,7 +114,7 @@ struct InferenceEndpointConfig {
     std::string model = "ether0";
     std::string quantization = "Q6_K";
     std::string runtime = "llama.cpp";
-    std::string host = "gpu-node";      // the workstation currently hosting the model
+    std::string host = "localhost";      // the workstation currently hosting the model
     int port = 8080;
     int n_gpu_layers = -1;          // -1 == auto (all layers offloaded)
     int context_size = 16384;       // primary profile

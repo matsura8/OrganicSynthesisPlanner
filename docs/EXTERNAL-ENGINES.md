@@ -88,7 +88,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-On Linux host, the Linux Release build and CTest are pending supervisor
+On Linux, the Linux Release build and CTest are pending supervisor
 runs. Windows validation is pending.
 
 ### Not exercised here: live-engine runs (require installs)
@@ -103,7 +103,7 @@ non-converged energies unknown.
 
 When engines are installed, the supervisor can smoke-test discovery
 without running calculations (Windows CMD on Windows, drive-letter
-paths; Linux shell on Linux host):
+paths; Linux shell on Linux):
 
 ```bat
 where xtb & where cp2k & where psi4

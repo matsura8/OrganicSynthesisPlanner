@@ -13,6 +13,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
+
+#include <optional>
+#include <string>
+#include <string_view>
 
 #include "core/osp/workbench.hpp"
 
@@ -38,6 +43,13 @@ namespace osp {
 
 // True when this build actually contains the RDKit adapter.
 [[nodiscard]] bool rdkit_adapter_built() noexcept;
+
+// OSP-RXN-01: canonical SMILES (atom maps removed) and SMARTS match counts
+// for reaction-database lookups. nullopt in core-only builds or when the
+// SMILES does not parse; a SMARTS that does not parse counts as -1.
+[[nodiscard]] std::optional<std::string> rdkit_canonical_smiles(std::string_view smiles);
+[[nodiscard]] std::optional<std::vector<int>> rdkit_substructure_counts(
+    std::string_view smiles, const std::vector<std::string>& smarts);
 
 // Human-readable adapter provenance, e.g. "rdkit-adapter:compiled ..." or
 // "rdkit-adapter:not-compiled (core-only build)".

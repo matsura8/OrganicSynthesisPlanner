@@ -48,6 +48,7 @@
 #include "core/osp/geometry.hpp"
 #include "core/osp/structure_check.hpp"
 #include "engines/osp/xtb_runner.hpp"
+#include "reactions/osp/reaction_db.hpp"
 #include <filesystem>
 
 namespace {
@@ -110,6 +111,8 @@ void print_usage() {
         "       osp_cli --xtb-probe  (locate xtb, list species with geometries)\n"
         "       osp_cli --xtb-run <species,...> [gfn1|gfn2]  (local xtb single points)\n"
         "       osp_cli --xtb-opt <SMILES|starter-id> [gfn1|gfn2]  (xtb geometry optimisation)\n"
+        "       osp_cli --rxn-info | --rxn-search \"+ester -carboxylic_acid yield>=70\"\n"
+        "               | --rxn-target <SMILES>  (ORD reaction database, OSP_REACTION_DB)\n"
         "       osp_cli --xtb-conformers <SMILES|starter-id> [gfn1|gfn2] [--max N]\n"
         "                 (conformer search: lowest-energy shape and other minima)\n"
         "       osp_cli --worker-submit <host> <port> <job-id> <engine> <method> <species,...>\n"
@@ -1809,6 +1812,76 @@ int main(int argc, char** argv) {
             std::cout << res.detail << "\n";
             if (!res.ok) return 1;
             std::cout << osp::format_geometry(res.geometry) << res.xyz;
+            return 0;
+        }
+        if (a == "--rxn-info" || a == "--rxn-search" || a == "--rxn-target") {
+            // OSP-RXN-01: ORD reaction database (OSP_REACTION_DB or next to
+            // the executable under share/osp/).
+            std::vector<std::string> candidates;
+            {
+                std::error_code ec;
+                const auto exe = std::filesystem::weakly_canonical(argv[0], ec).parent_path();
+                candidates = {(exe / ".." / "share" / "osp" / "ord_reactions.sqlite").string(),
+                              (exe / "ord_reactions.sqlite").string()};
+            }
+            const std::string path = osp::find_reaction_db(candidates);
+            if (path.empty()) {
+                std::cerr << "no reaction database found (set OSP_REACTION_DB)\n";
+                return 2;
+            }
+            std::string err;
+            auto db = osp::ReactionDb::open(path, err);
+            if (!db) {
+                std::cerr << err << "\n";
+                return 1;
+            }
+            auto print_rows = [&](const std::vector<osp::ReactionRecord>& rows) {
+                for (const auto& r : rows) {
+                    std::cout << "  [" << (r.yield ? std::to_string(static_cast<int>(*r.yield)) + "%"
+                                                   : std::string("  - "))
+                              << "] " << r.reactants << " >> " << r.product;
+                    if (!r.agents.empty()) std::cout << "  {" << r.agents.substr(0, 60) << "}";
+                    std::cout << "  (" << r.n_records << " rec, " << r.source << ")\n";
+                }
+            };
+            std::cout << "database: " << path << "\n" << db->reaction_count() << " reactions, "
+                      << db->transformation_count() << " transformations, index loaded in "
+                      << static_cast<int>(db->load_milliseconds()) << " ms; "
+                      << db->meta().at("license") << ", " << db->meta().at("source") << "\n";
+            if (a == "--rxn-info") return 0;
+            std::string spec;
+            if (!next(spec)) return 2;
+            if (a == "--rxn-search") {
+                const auto q = osp::parse_reaction_query(*db, spec, err);
+                if (!q) {
+                    std::cerr << err << "\n";
+                    return 2;
+                }
+                const auto res = db->search(*q);
+                std::cout << res.matched << " matching reactions in " << res.milliseconds
+                          << " ms; best " << res.hits.size() << ":\n";
+                print_rows(res.hits);
+                return 0;
+            }
+            const auto tgt = osp::perceive_target(*db, spec);
+            if (!tgt) {
+                std::cerr << "could not read the target (needs an RDKit build and valid SMILES)\n";
+                return 2;
+            }
+            std::cout << "target " << tgt->canonical_smiles << "\ngroups: "
+                      << db->describe_mask(tgt->mask) << "\n";
+            const auto exact = db->by_product(tgt->canonical_smiles, 10);
+            std::cout << exact.size() << " reaction(s) in ORD make exactly this product\n";
+            print_rows(exact);
+            const auto ranked = db->transformations_forming(tgt->mask, 10);
+            std::cout << "transformations that form this target's groups:\n";
+            for (const auto& t : ranked) {
+                std::cout << "* " << db->describe_change(t.fg_gain, t.fg_loss) << "  ("
+                          << t.n_reactions << " reactions";
+                if (t.median_yield) std::cout << ", median yield " << *t.median_yield << "%";
+                std::cout << ")\n";
+                print_rows(db->examples_for(t, tgt->mask, 2).hits);
+            }
             return 0;
         }
         if (a == "--xtb-conformers") {

@@ -1,5 +1,5 @@
 add_executable(osp_cli main.cpp)
-target_link_libraries(osp_cli PRIVATE osp_core osp_engines)
+target_link_libraries(osp_cli PRIVATE osp_core osp_engines osp_reactions)
 if(MSVC)
   target_compile_options(osp_cli PRIVATE /W4 /utf-8)
 else()

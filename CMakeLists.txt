@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OrganicSynthesisPlanner VERSION 0.1.0 LANGUAGES CXX)
+project(OrganicSynthesisPlanner VERSION 0.1.0 LANGUAGES C CXX)
 
 # OSP-RELEASE-01: portable install directories (bin/lib/include/share) for
 # `cmake --install` and local CPack archives. Included before any
@@ -34,6 +34,21 @@ endif()
 
 add_subdirectory(src/core)
 add_subdirectory(src/engines)
+
+# OSP-RXN-01: vendored SQLite amalgamation (public domain) for the ORD
+# reaction database reader; built as plain C with warnings off.
+add_library(osp_sqlite3 STATIC third_party/sqlite3/sqlite3.c)
+target_include_directories(osp_sqlite3 PUBLIC ${CMAKE_SOURCE_DIR}/third_party/sqlite3)
+target_compile_definitions(osp_sqlite3 PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION
+  SQLITE_DEFAULT_MEMSTATUS=0 SQLITE_DQS=0)
+if(MSVC)
+  target_compile_options(osp_sqlite3 PRIVATE /w)
+else()
+  target_compile_options(osp_sqlite3 PRIVATE -w)
+  find_package(Threads REQUIRED)
+  target_link_libraries(osp_sqlite3 PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+endif()
+add_subdirectory(src/reactions)
 add_subdirectory(src/cli)
 
 if(OSP_BUILD_GUI AND Qt6_FOUND)
@@ -77,6 +92,14 @@ install(FILES docs/LICENSE-MANIFEST.md docs/BUILD.md
               docs/RELEASE-CHECKLIST.md docs/RELEASE-VERIFICATION.md
   DESTINATION ${CMAKE_INSTALL_DOCDIR}
 )
+# OSP-RXN-01: the ORD reaction database is built outside the repository
+# (tools/ord/build_reaction_db.py, ~0.5 GB, CC BY-SA 4.0). Pass its path to
+# install it next to the binaries: -DOSP_REACTION_DB_FILE=<ord_reactions.sqlite>
+set(OSP_REACTION_DB_FILE "" CACHE FILEPATH "Built ORD reaction database to install (optional)")
+if(OSP_REACTION_DB_FILE AND EXISTS "${OSP_REACTION_DB_FILE}")
+  install(FILES "${OSP_REACTION_DB_FILE}" DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/osp
+          RENAME ord_reactions.sqlite)
+endif()
 install(FILES LICENSE NOTICE
   DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/licenses/OrganicSynthesisPlanner
 )

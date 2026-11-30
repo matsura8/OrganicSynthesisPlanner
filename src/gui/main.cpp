@@ -41,6 +41,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLocale>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
@@ -98,6 +99,7 @@
 #include "core/osp/geometry.hpp"
 #include "core/osp/structure_check.hpp"
 #include "engines/osp/xtb_runner.hpp"
+#include "reactions/osp/reaction_db.hpp"
 #include "core/osp/inference.hpp"
 #include "core/osp/ranking.hpp"
 #include "core/osp/route_compare.hpp"
@@ -1020,6 +1022,104 @@ int main(int argc, char** argv) {
     tabs->addTab(casTab, QStringLiteral("CAS lookup"));
 
     // =====================================================================
+    // Tab: Reactions (OSP-RXN-01) - ORD reaction database
+    // =====================================================================
+    auto* rxnTab = new QWidget();
+    auto* rxnLayout = new QVBoxLayout(rxnTab);
+    auto* rxnStatusRow = new QHBoxLayout();
+    auto* rxnStatus = make_status();
+    rxnStatus->setText(QStringLiteral("Loading the reaction database..."));
+    auto* rxnOpenBtn = new QPushButton(QStringLiteral("Open database..."));
+    rxnStatusRow->addWidget(rxnStatus, 1);
+    rxnStatusRow->addWidget(rxnOpenBtn);
+    rxnLayout->addLayout(rxnStatusRow);
+    auto* rxnModes = new QTabWidget();
+    // -- precedents for a target
+    auto* rxnTargetPage = new QWidget();
+    auto* rxnTargetLayout = new QVBoxLayout(rxnTargetPage);
+    auto* rxnTargetRow = new QHBoxLayout();
+    auto* rxnTargetBox = new QComboBox();
+    rxnTargetBox->setMinimumWidth(300);
+    auto* rxnTargetBtn = new QPushButton(QStringLiteral("Find precedents"));
+    rxnTargetRow->addWidget(new QLabel(QStringLiteral("Target molecule:")));
+    rxnTargetRow->addWidget(rxnTargetBox);
+    rxnTargetRow->addWidget(rxnTargetBtn);
+    rxnTargetRow->addStretch();
+    rxnTargetLayout->addLayout(rxnTargetRow);
+    auto* rxnTargetInfo = make_status();
+    rxnTargetLayout->addWidget(rxnTargetInfo);
+    auto* rxnTransTable = make_table({QStringLiteral("Transformation (consumed -> formed)"),
+                                      QStringLiteral("Reactions"), QStringLiteral("Median yield"),
+                                      QStringLiteral("Best yield"), QStringLiteral("Score")});
+    rxnTransTable->setToolTip(QStringLiteral("Select a transformation to see example reactions"));
+    rxnTargetLayout->addWidget(rxnTransTable, 1);
+    rxnModes->addTab(rxnTargetPage, QStringLiteral("Precedents for a target"));
+    // -- search by functional-group change
+    auto* rxnChangePage = new QWidget();
+    auto* rxnChangeLayout = new QVBoxLayout(rxnChangePage);
+    auto* rxnListsRow = new QHBoxLayout();
+    auto make_group_list = [&](const QString& title) {
+        auto* box = new QGroupBox(title);
+        auto* l = new QVBoxLayout(box);
+        auto* list = new QListWidget();
+        l->addWidget(list);
+        rxnListsRow->addWidget(box);
+        return list;
+    };
+    auto* rxnFormedList = make_group_list(QStringLiteral("Groups formed"));
+    auto* rxnConsumedList = make_group_list(QStringLiteral("Groups consumed"));
+    auto* rxnProductList = make_group_list(QStringLiteral("Product must contain"));
+    rxnChangeLayout->addLayout(rxnListsRow, 1);
+    auto* rxnSearchRow = new QHBoxLayout();
+    auto* rxnMinYield = new QSpinBox();
+    rxnMinYield->setRange(0, 100);
+    rxnMinYield->setSuffix(QStringLiteral(" %"));
+    rxnMinYield->setToolTip(QStringLiteral("0 = include reactions without a reported yield"));
+    auto* rxnSortBox = new QComboBox();
+    rxnSortBox->addItem(QStringLiteral("Best yield first"));
+    rxnSortBox->addItem(QStringLiteral("Most-reported first"));
+    auto* rxnSearchBtn = new QPushButton(QStringLiteral("Search"));
+    auto* rxnClearBtn = new QPushButton(QStringLiteral("Clear"));
+    rxnSearchRow->addWidget(new QLabel(QStringLiteral("Minimum yield:")));
+    rxnSearchRow->addWidget(rxnMinYield);
+    rxnSearchRow->addWidget(rxnSortBox);
+    rxnSearchRow->addStretch();
+    rxnSearchRow->addWidget(rxnClearBtn);
+    rxnSearchRow->addWidget(rxnSearchBtn);
+    rxnChangeLayout->addLayout(rxnSearchRow);
+    rxnModes->addTab(rxnChangePage, QStringLiteral("Search by functional-group change"));
+    auto* rxnSplit = new QSplitter(Qt::Vertical);
+    rxnSplit->addWidget(rxnModes);
+    // -- shared results
+    auto* rxnResultsBox = new QGroupBox(QStringLiteral("Reactions"));
+    auto* rxnResultsLayout = new QVBoxLayout(rxnResultsBox);
+    auto* rxnResultInfo = make_status();
+    rxnResultsLayout->addWidget(rxnResultInfo);
+    auto* rxnTable = make_table({QStringLiteral("Yield"), QStringLiteral("Reactants"),
+                                 QStringLiteral("Product"), QStringLiteral("Agents"),
+                                 QStringLiteral("Change"), QStringLiteral("Records"),
+                                 QStringLiteral("Temp"), QStringLiteral("Source")});
+    rxnResultsLayout->addWidget(rxnTable, 1);
+    auto* rxnActionRow = new QHBoxLayout();
+    auto* rxnCopyBtn = new QPushButton(QStringLiteral("Copy reaction SMILES"));
+    auto* rxnAddBtn = new QPushButton(QStringLiteral("Add reactants to workbench"));
+    rxnActionRow->addWidget(rxnCopyBtn);
+    rxnActionRow->addWidget(rxnAddBtn);
+    rxnActionRow->addStretch();
+    rxnResultsLayout->addLayout(rxnActionRow);
+    rxnSplit->addWidget(rxnResultsBox);
+    rxnSplit->setStretchFactor(0, 2);
+    rxnSplit->setStretchFactor(1, 3);
+    rxnLayout->addWidget(rxnSplit, 1);
+    rxnLayout->addWidget(make_note(QStringLiteral(
+        "Reactions from the Open Reaction Database (open-reaction-database/ord-data, CC BY-SA 4.0), "
+        "reduced to distinct reactant -> product pairs with their best reported yield. Functional "
+        "groups are SMARTS patterns; a change means the main product has more (formed) or fewer "
+        "(consumed) matches than the reactants that contribute atoms to it. Literature precedent, "
+        "not a guarantee for a new substrate.")));
+    tabs->addTab(rxnTab, QStringLiteral("Reactions"));
+
+    // =====================================================================
     // Tab 5: Servers
     // =====================================================================
     auto* serversTab = new QWidget();
@@ -1749,6 +1849,9 @@ int main(int argc, char** argv) {
         drawEntryBox->blockSignals(true);
         entryList->clear();
         drawEntryBox->clear();
+        const int rxn_keep = rxnTargetBox->currentIndex();
+        rxnTargetBox->blockSignals(true);
+        rxnTargetBox->clear();
         for (const auto& e : wb.entries()) {
             const auto& m = e.molecule;
             const QString text =
@@ -1762,6 +1865,7 @@ int main(int argc, char** argv) {
                     .arg(m.bonds.size()));
             entryList->addItem(item);
             drawEntryBox->addItem(text);
+            rxnTargetBox->addItem(text);
         }
         if (keep >= 0 && keep < entryList->count())
             entryList->setCurrentRow(keep);
@@ -1769,6 +1873,10 @@ int main(int argc, char** argv) {
             entryList->setCurrentRow(std::min(std::max(keep, 0),
                                               entryList->count() - 1));
         drawEntryBox->setCurrentIndex(entryList->currentRow());
+        rxnTargetBox->setCurrentIndex(rxn_keep >= 0 && rxn_keep < rxnTargetBox->count()
+                                          ? rxn_keep
+                                          : entryList->currentRow());
+        rxnTargetBox->blockSignals(false);
         entryList->blockSignals(false);
         drawEntryBox->blockSignals(false);
 
@@ -2751,6 +2859,257 @@ int main(int argc, char** argv) {
                                   .arg(it != r.fields.end() ? QString::fromStdString(it->second)
                                                             : QStringLiteral("no detail")));
         }
+    });
+
+    // ---- reactions (OSP-RXN-01) ----
+    std::shared_ptr<osp::ReactionDb> rxn_db;
+    auto rxn_future = std::make_shared<std::future<std::pair<std::shared_ptr<osp::ReactionDb>, std::string>>>();
+    auto rxn_rows = std::make_shared<std::vector<osp::ReactionRecord>>();
+    std::vector<osp::TransformationSummary> rxn_trans;
+    auto rxn_target_mask = std::make_shared<std::uint64_t>(0);
+    auto rxn_candidates = [&]() {
+        const QString exe_dir = QCoreApplication::applicationDirPath();
+        std::vector<std::string> c;
+        const QString saved = settings.value(QStringLiteral("reactions/db_path")).toString();
+        if (!saved.isEmpty()) c.push_back(saved.toStdString());
+        c.push_back((exe_dir + QStringLiteral("/../share/osp/ord_reactions.sqlite")).toStdString());
+        c.push_back((exe_dir + QStringLiteral("/ord_reactions.sqlite")).toStdString());
+        return c;
+    };
+    auto rxn_fill_group_lists = [&]() {
+        for (QListWidget* list : {rxnFormedList, rxnConsumedList, rxnProductList}) {
+            list->clear();
+            if (!rxn_db) continue;
+            for (const auto& g : rxn_db->groups()) {
+                auto* item = new QListWidgetItem(QString::fromStdString(g.label));
+                item->setData(Qt::UserRole, g.bit);
+                item->setToolTip(QString::fromStdString(g.smarts));
+                item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+                item->setCheckState(Qt::Unchecked);
+                list->addItem(item);
+            }
+        }
+    };
+    auto rxn_start_load = [&](const std::string& path) {
+        rxnStatus->setText(QStringLiteral("Loading the reaction database..."));
+        *rxn_future = std::async(std::launch::async, [path] {
+            std::string err;
+            std::shared_ptr<osp::ReactionDb> db(osp::ReactionDb::open(path, err).release());
+            return std::make_pair(db, err);
+        });
+    };
+    auto rxn_timer = new QTimer(&window);
+    rxn_timer->setInterval(200);
+    QObject::connect(rxn_timer, &QTimer::timeout, [&] {
+        if (!rxn_future->valid() ||
+            rxn_future->wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return;
+        rxn_timer->stop();
+        auto [db, err] = rxn_future->get();
+        rxn_db = db;
+        if (!rxn_db) {
+            rxnStatus->setText(QStringLiteral("No reaction database loaded: %1. Use Open database... "
+                                              "to choose ord_reactions.sqlite.")
+                                   .arg(QString::fromStdString(err)));
+        } else {
+            const auto& m = rxn_db->meta();
+            auto meta = [&](const char* k) {
+                const auto it = m.find(k);
+                return it == m.end() ? QString() : QString::fromStdString(it->second);
+            };
+            rxnStatus->setText(
+                QStringLiteral("<b>%1 reactions</b> (%2 transformations) from %3, %4 - index ready "
+                               "in %5 s.")
+                    .arg(QLocale().toString(static_cast<qlonglong>(rxn_db->reaction_count())))
+                    .arg(QLocale().toString(static_cast<qlonglong>(rxn_db->transformation_count())))
+                    .arg(meta("source"), meta("license"))
+                    .arg(rxn_db->load_milliseconds() / 1000.0, 0, 'f', 1));
+        }
+        rxn_fill_group_lists();
+    });
+    {
+        const std::string path = osp::find_reaction_db(rxn_candidates());
+        if (path.empty()) {
+            rxnStatus->setText(QStringLiteral("No reaction database found. Use Open database... to "
+                                              "choose ord_reactions.sqlite (or set OSP_REACTION_DB)."));
+        } else {
+            rxn_start_load(path);
+            rxn_timer->start();
+        }
+    }
+    QObject::connect(rxnOpenBtn, &QPushButton::clicked, [&] {
+        const QString path = QFileDialog::getOpenFileName(
+            &window, QStringLiteral("Open the ORD reaction database"), QString(),
+            QStringLiteral("Reaction database (*.sqlite)"));
+        if (path.isEmpty()) return;
+        settings.setValue(QStringLiteral("reactions/db_path"), path);
+        rxn_start_load(path.toStdString());
+        rxn_timer->start();
+    });
+    auto rxn_show_rows = [&](const std::vector<osp::ReactionRecord>& rows, const QString& info) {
+        *rxn_rows = rows;
+        rxnResultInfo->setText(info);
+        rxnTable->clearContents();
+        rxnTable->setRowCount(static_cast<int>(rows.size()));
+        for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+            const auto& r = rows[static_cast<std::size_t>(i)];
+            rxnTable->setItem(i, 0, new QTableWidgetItem(
+                r.yield ? QStringLiteral("%1 %").arg(*r.yield, 0, 'f', 0) : QStringLiteral("-")));
+            rxnTable->setItem(i, 1, new QTableWidgetItem(QString::fromStdString(r.reactants)));
+            rxnTable->setItem(i, 2, new QTableWidgetItem(QString::fromStdString(r.product)));
+            rxnTable->setItem(i, 3, new QTableWidgetItem(QString::fromStdString(r.agents).left(80)));
+            rxnTable->setItem(i, 4, new QTableWidgetItem(QString::fromStdString(
+                rxn_db->describe_change(r.fg_gain, r.fg_loss))));
+            rxnTable->setItem(i, 5, new QTableWidgetItem(QString::number(r.n_records)));
+            rxnTable->setItem(i, 6, new QTableWidgetItem(
+                r.temp_c ? QStringLiteral("%1 C").arg(*r.temp_c, 0, 'f', 0) : QString()));
+            rxnTable->setItem(i, 7, new QTableWidgetItem(
+                QString::fromStdString(r.source.empty() ? r.dataset : r.source)));
+            for (int col = 1; col <= 3; ++col)
+                rxnTable->item(i, col)->setToolTip(rxnTable->item(i, col)->text());
+        }
+        fit_columns(rxnTable);
+        for (int col : {1, 2, 3})
+            rxnTable->setColumnWidth(col, std::min(rxnTable->columnWidth(col), 320));
+    };
+    auto rxn_ready = [&]() {
+        if (rxn_db) return true;
+        rxnResultInfo->setText(QStringLiteral("The reaction database is not loaded yet."));
+        return false;
+    };
+    QObject::connect(rxnSearchBtn, &QPushButton::clicked, [&] {
+        if (!rxn_ready()) return;
+        osp::ReactionQuery q;
+        auto checked = [](QListWidget* l) {
+            std::uint64_t m = 0;
+            for (int i = 0; i < l->count(); ++i)
+                if (l->item(i)->checkState() == Qt::Checked)
+                    m |= std::uint64_t{1} << l->item(i)->data(Qt::UserRole).toInt();
+            return m;
+        };
+        q.gain_all = checked(rxnFormedList);
+        q.loss_all = checked(rxnConsumedList);
+        q.product_has = checked(rxnProductList);
+        if (rxnMinYield->value() > 0) q.min_yield = rxnMinYield->value();
+        q.sort = rxnSortBox->currentIndex() == 1 ? osp::ReactionQuery::Sort::Records
+                                                 : osp::ReactionQuery::Sort::Yield;
+        q.limit = 200;
+        if (q.gain_all == 0 && q.loss_all == 0 && q.product_has == 0) {
+            rxnResultInfo->setText(QStringLiteral("Tick at least one functional group."));
+            return;
+        }
+        const auto res = rxn_db->search(q);
+        rxn_show_rows(res.hits,
+                      QStringLiteral("<b>%1 reactions</b> match (%2: %3) - searched in %4 ms; "
+                                     "showing the first %5.")
+                          .arg(QLocale().toString(static_cast<qlonglong>(res.matched)))
+                          .arg(QStringLiteral("change"),
+                               QString::fromStdString(rxn_db->describe_change(q.gain_all, q.loss_all)))
+                          .arg(res.milliseconds, 0, 'f', 1)
+                          .arg(res.hits.size()));
+    });
+    QObject::connect(rxnClearBtn, &QPushButton::clicked, [&] {
+        for (QListWidget* l : {rxnFormedList, rxnConsumedList, rxnProductList})
+            for (int i = 0; i < l->count(); ++i) l->item(i)->setCheckState(Qt::Unchecked);
+        rxnMinYield->setValue(0);
+    });
+    QObject::connect(rxnTargetBtn, &QPushButton::clicked, [&] {
+        if (!rxn_ready()) return;
+        const int sel = rxnTargetBox->currentIndex();
+        if (sel < 0 || static_cast<std::size_t>(sel) >= wb.size()) {
+            rxnTargetInfo->setText(QStringLiteral("Add or choose a molecule in the Molecules tab first."));
+            return;
+        }
+        std::string detail;
+        const auto smiles = wb.encode_entry(static_cast<std::size_t>(sel), osp::StructureFormat::Smiles,
+                                            detail);
+        if (!smiles) {
+            rxnTargetInfo->setText(QStringLiteral("Could not write this molecule as SMILES: %1")
+                                       .arg(QString::fromStdString(detail)));
+            return;
+        }
+        const auto target = osp::perceive_target(*rxn_db, *smiles);
+        if (!target) {
+            rxnTargetInfo->setText(QStringLiteral("Could not read the target's functional groups (this "
+                                                  "needs the RDKit build)."));
+            return;
+        }
+        const auto exact = rxn_db->by_product(target->canonical_smiles, 50);
+        rxn_trans = rxn_db->transformations_forming(target->mask, 100);
+        *rxn_target_mask = target->mask;
+        rxnTargetInfo->setText(
+            QStringLiteral("<b>%1</b><br>Functional groups: %2<br>%3 reaction(s) in ORD make exactly "
+                           "this product%4. %5 transformation(s) form groups this target has - select "
+                           "one for examples.")
+                .arg(QString::fromStdString(target->canonical_smiles).toHtmlEscaped(),
+                     QString::fromStdString(rxn_db->describe_mask(target->mask)).toHtmlEscaped())
+                .arg(exact.size())
+                .arg(exact.empty() ? QString() : QStringLiteral(" (shown below)"))
+                .arg(rxn_trans.size()));
+        rxnTransTable->clearContents();
+        rxnTransTable->setRowCount(static_cast<int>(rxn_trans.size()));
+        for (int i = 0; i < static_cast<int>(rxn_trans.size()); ++i) {
+            const auto& t = rxn_trans[static_cast<std::size_t>(i)];
+            rxnTransTable->setItem(i, 0, new QTableWidgetItem(QString::fromStdString(
+                rxn_db->describe_change(t.fg_gain, t.fg_loss))));
+            rxnTransTable->setItem(i, 1, new QTableWidgetItem(
+                QLocale().toString(static_cast<qlonglong>(t.n_reactions))));
+            rxnTransTable->setItem(i, 2, new QTableWidgetItem(
+                t.median_yield ? QStringLiteral("%1 %").arg(*t.median_yield, 0, 'f', 0) : QStringLiteral("-")));
+            rxnTransTable->setItem(i, 3, new QTableWidgetItem(
+                t.best_yield ? QStringLiteral("%1 %").arg(*t.best_yield, 0, 'f', 0) : QStringLiteral("-")));
+            rxnTransTable->setItem(i, 4, new QTableWidgetItem(QString::number(t.score, 'f', 2)));
+        }
+        fit_columns(rxnTransTable);
+        rxn_show_rows(exact, exact.empty()
+                                 ? QStringLiteral("No ORD reaction makes exactly this product; see the "
+                                                  "transformations above.")
+                                 : QStringLiteral("<b>%1 reaction(s)</b> that make exactly this product.")
+                                       .arg(exact.size()));
+    });
+    QObject::connect(rxnTransTable, &QTableWidget::cellClicked, [&](int row, int) {
+        if (!rxn_db || row < 0 || static_cast<std::size_t>(row) >= rxn_trans.size()) return;
+        const auto& t = rxn_trans[static_cast<std::size_t>(row)];
+        const auto res = rxn_db->examples_for(t, *rxn_target_mask, 200);
+        rxn_show_rows(res.hits,
+                      QStringLiteral("Examples of <b>%1</b>: %2 of its %3 reactions have products that "
+                                     "also carry the target's other groups (best yields first, %4 ms).")
+                          .arg(QString::fromStdString(rxn_db->describe_change(t.fg_gain, t.fg_loss))
+                                   .toHtmlEscaped())
+                          .arg(QLocale().toString(static_cast<qlonglong>(res.matched)))
+                          .arg(QLocale().toString(static_cast<qlonglong>(t.n_reactions)))
+                          .arg(res.milliseconds, 0, 'f', 1));
+    });
+    QObject::connect(rxnCopyBtn, &QPushButton::clicked, [&] {
+        const int row = rxnTable->currentRow();
+        if (row < 0 || static_cast<std::size_t>(row) >= rxn_rows->size()) return;
+        const auto& r = (*rxn_rows)[static_cast<std::size_t>(row)];
+        QGuiApplication::clipboard()->setText(QString::fromStdString(r.reactants + ">" + r.agents +
+                                                                     ">" + r.product));
+        statusBar->showMessage(QStringLiteral("Reaction SMILES copied."), 5000);
+    });
+    QObject::connect(rxnAddBtn, &QPushButton::clicked, [&] {
+        const int row = rxnTable->currentRow();
+        if (row < 0 || static_cast<std::size_t>(row) >= rxn_rows->size()) {
+            rxnResultInfo->setText(QStringLiteral("Select a reaction first."));
+            return;
+        }
+        const auto& r = (*rxn_rows)[static_cast<std::size_t>(row)];
+        int added = 0;
+        std::size_t start = 0;
+        while (start <= r.reactants.size()) {
+            const std::size_t dot = r.reactants.find('.', start);
+            const std::string part = r.reactants.substr(
+                start, dot == std::string::npos ? std::string::npos : dot - start);
+            if (!part.empty() &&
+                wb.add_from_structure(part, osp::StructureFormat::Smiles, "ord:" + r.ord_id) ==
+                    osp::DecodeStatus::Ok)
+                ++added;
+            if (dot == std::string::npos) break;
+            start = dot + 1;
+        }
+        wbRefresh();
+        statusBar->showMessage(QStringLiteral("Added %1 reactant(s) to the workbench.").arg(added), 8000);
     });
 
     // ---- initial state ----

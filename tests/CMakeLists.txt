@@ -35,8 +35,9 @@ add_executable(osp_tests
   test_structure_check.cpp
   test_xtb_runner.cpp
   test_ai_providers.cpp
+  test_reaction_db.cpp
 )
-target_link_libraries(osp_tests PRIVATE osp_core osp_engines)
+target_link_libraries(osp_tests PRIVATE osp_core osp_engines osp_reactions osp_sqlite3)
 if(MSVC)
   target_compile_options(osp_tests PRIVATE /W4 /utf-8)
 else()

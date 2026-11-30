@@ -17,6 +17,7 @@
 #include <GraphMol/RWMol.h>
 #include <GraphMol/SmilesParse/SmilesParse.h>
 #include <GraphMol/SmilesParse/SmilesWrite.h>
+#include <GraphMol/Substruct/SubstructMatch.h>
 
 #if __has_include(<GraphMol/FileParsers/MolWriters.h>)
 #include <GraphMol/FileParsers/MolWriters.h>
@@ -553,6 +554,54 @@ std::optional<std::string> rdkit_encode(const Molecule& m,
 
 bool rdkit_adapter_built() noexcept { return true; }
 
+namespace {
+std::unique_ptr<RDKit::RWMol> parse_without_maps(std::string_view smiles) {
+    std::unique_ptr<RDKit::RWMol> mol;
+    try {
+        mol.reset(RDKit::SmilesToMol(std::string(smiles)));
+    } catch (const std::exception&) {
+        mol.reset();
+    }
+    if (mol)
+        for (auto* a : mol->atoms()) a->setAtomMapNum(0);
+    return mol;
+}
+}  // namespace
+
+std::optional<std::string> rdkit_canonical_smiles(std::string_view smiles) {
+    auto mol = parse_without_maps(smiles);
+    if (!mol) return std::nullopt;
+    try {
+        return RDKit::MolToSmiles(*mol);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+std::optional<std::vector<int>> rdkit_substructure_counts(std::string_view smiles,
+                                                          const std::vector<std::string>& smarts) {
+    auto mol = parse_without_maps(smiles);
+    if (!mol) return std::nullopt;
+    std::vector<int> counts;
+    counts.reserve(smarts.size());
+    for (const auto& s : smarts) {
+        std::unique_ptr<RDKit::RWMol> pattern;
+        try {
+            pattern.reset(RDKit::SmartsToMol(s));
+        } catch (const std::exception&) {
+            pattern.reset();
+        }
+        if (!pattern) {
+            counts.push_back(-1);
+            continue;
+        }
+        RDKit::SubstructMatchParameters params;
+        params.maxMatches = 64;
+        counts.push_back(static_cast<int>(RDKit::SubstructMatch(*mol, *pattern, params).size()));
+    }
+    return counts;
+}
+
 std::string_view rdkit_adapter_provenance() noexcept {
     return kRdkitProvenance;
 }
@@ -586,6 +635,13 @@ std::optional<CodecSet> make_rdkit_codec_set() {
 namespace osp {
 
 bool rdkit_adapter_built() noexcept { return false; }
+
+std::optional<std::string> rdkit_canonical_smiles(std::string_view) { return std::nullopt; }
+
+std::optional<std::vector<int>> rdkit_substructure_counts(std::string_view,
+                                                          const std::vector<std::string>&) {
+    return std::nullopt;
+}
 
 std::string_view rdkit_adapter_provenance() noexcept {
     return "rdkit-adapter:not-compiled (core-only build; structure decoding "

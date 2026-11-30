@@ -33,6 +33,7 @@ add_library(osp_core
   compute_dispatch.cpp
   worker_net.cpp
   geometry.cpp
+  structure_check.cpp
   model_eval.cpp
   release.cpp
 )

@@ -32,6 +32,7 @@ add_executable(osp_tests
   test_model_eval.cpp
   test_release.cpp
   test_geometry.cpp
+  test_structure_check.cpp
 )
 target_link_libraries(osp_tests PRIVATE osp_core)
 if(MSVC)

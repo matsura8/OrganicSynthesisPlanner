@@ -1,6 +1,7 @@
 // Organic Synthesis Planner - molecule workbench implementation (OSP-APP-01).
 // SPDX-License-Identifier: Apache-2.0
 #include "core/osp/workbench.hpp"
+#include "core/osp/structure_check.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -924,6 +925,19 @@ std::vector<ValidationIssue> Workbench::validate() const {
     for (const auto& e : entries_) molecules.push_back(e.molecule);
 
     for (const auto& i : validate_molecules(molecules)) issues.push_back(i);
+
+    // OSP-UI-03: bond-count and bond-graph problems are validation issues
+    // (errors and warnings; implicit-H information is not).
+    for (const auto& e : entries_) {
+        for (const auto& si : check_structure(e.molecule).issues) {
+            if (si.severity == CheckSeverity::Info) continue;
+            issues.push_back({e.molecule.id,
+                              std::string(si.severity == CheckSeverity::Error
+                                              ? "structure error: "
+                                              : "structure warning: ") +
+                                  si.message});
+        }
+    }
 
     std::unordered_set<std::string> seen_entry_ids;
     for (const auto& e : entries_) {

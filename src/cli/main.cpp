@@ -45,6 +45,7 @@
 #include "core/osp/recipe_ladder.hpp"
 #include "core/osp/release.hpp"
 #include "core/osp/geometry.hpp"
+#include "core/osp/structure_check.hpp"
 
 namespace {
 
@@ -105,6 +106,7 @@ void print_usage() {
         "       osp_cli --worker-submit <host> <port> <job-id> <engine> <method> <species,...>\n"
         "       osp_cli --worker-status <host> <port> <job-id>\n"
         "       osp_cli --geometry <SMILES|starters>  (optimised bond lengths/angles)\n"
+        "       osp_cli --check <SMILES|starters>  (bond-count/structure check; exit 1 on errors)\n"
         "       osp_cli --worker-net-demo  (hermetic localhost TCP worker demo:\n"
         "               ephemeral 127.0.0.1 coordinator + typed client +\n"
         "               allowlisted worker agent over synthetic payloads;\n"
@@ -1668,7 +1670,7 @@ int main(int argc, char** argv) {
             print_compute_dispatch();
             return 0;
         }
-        if (a == "--geometry") {
+        if (a == "--geometry" || a == "--check") {
             // OSP-UI-02: optimise a SMILES structure (or the workbench
             // starters with "starters") and print lengths/angles.
             std::string what;
@@ -1689,12 +1691,20 @@ int main(int argc, char** argv) {
                 }
                 mols.push_back(wb.entries().front().molecule);
             }
+            int errors = 0;
             for (const auto& m : mols) {
+                const auto check = osp::check_structure(m);
+                errors += check.errors;
                 std::cout << "== " << m.id << " (" << m.name << ")\n"
-                          << osp::format_geometry(osp::optimize_geometry(m));
+                          << osp::format_structure_check(check);
+                if (a == "--geometry")
+                    std::cout << osp::format_geometry(osp::optimize_geometry(m));
             }
-            std::cout << "provenance: " << osp::geometry_provenance() << "\n";
-            return 0;
+            std::cout << "provenance: "
+                      << (a == "--geometry" ? osp::geometry_provenance()
+                                            : osp::structure_check_provenance())
+                      << "\n";
+            return errors > 0 ? 1 : 0;
         }
         if (a == "--worker-serve") {
             std::string bind, port;

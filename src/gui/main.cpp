@@ -60,10 +60,12 @@
 #endif
 
 #include <algorithm>
+#include <functional>
 #include <initializer_list>
 #include <cmath>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -72,6 +74,7 @@
 #include "core/osp/cas_resolver.hpp"
 #include "core/osp/fixtures.hpp"
 #include "core/osp/geometry.hpp"
+#include "core/osp/structure_check.hpp"
 #include "core/osp/inference.hpp"
 #include "core/osp/ranking.hpp"
 #include "core/osp/route_compare.hpp"
@@ -187,10 +190,19 @@ class MoleculeCanvas : public QWidget {
         mol_ = m;
         layout_.clear();
         bond_labels_.clear();
+        bad_atoms_.clear();
+        bad_bonds_.clear();
         update();
     }
     // OSP-UI-02: draw from optimised coordinates (Angstrom) with optional
     // per-bond labels; an empty layout falls back to the drawing layout.
+    // OSP-UI-03: atoms (by Atom::index) and bonds (by position) with
+    // structure errors are outlined in red.
+    void set_highlights(std::set<int> atoms, std::set<int> bonds) {
+        bad_atoms_ = std::move(atoms);
+        bad_bonds_ = std::move(bonds);
+        update();
+    }
     void set_optimized(std::vector<osp::Vec2> layout, std::vector<QString> labels) {
         layout_ = std::move(layout);
         bond_labels_ = std::move(labels);
@@ -258,6 +270,13 @@ class MoleculeCanvas : public QWidget {
             QPointF d = c - a;
             const double len = std::max(1.0, std::hypot(d.x(), d.y()));
             const QPointF n(-d.y() / len, d.x() / len);
+            if (bad_bonds_.count(static_cast<int>(bi))) {
+                QPen glow(QColor(220, 40, 40, 150));
+                glow.setWidth(9);
+                glow.setCapStyle(Qt::RoundCap);
+                p.setPen(glow);
+                p.drawLine(a, c);
+            }
             if (b.stereo == osp::BondStereo::Up) {
                 QPolygonF tri;
                 tri << a << (c + n * 5.0) << (c - n * 5.0);
@@ -312,8 +331,17 @@ class MoleculeCanvas : public QWidget {
         for (std::size_t i = 0; i < mol_.atoms.size(); ++i) {
             const auto& atom = mol_.atoms[i];
             const QPointF pt = to_pt(i);
-            p.setBrush(atom.is_stereocentre ? QColor(255, 236, 140)
-                                            : QColor(225, 225, 225));
+            const bool bad = bad_atoms_.count(atom.index) > 0;
+            if (bad) {
+                p.setBrush(Qt::NoBrush);
+                QPen ring(QColor(220, 40, 40));
+                ring.setWidth(3);
+                p.setPen(ring);
+                p.drawEllipse(pt, 19, 19);
+            }
+            p.setBrush(bad ? QColor(255, 205, 205)
+                           : atom.is_stereocentre ? QColor(255, 236, 140)
+                                                  : QColor(225, 225, 225));
             p.setPen(Qt::black);
             p.drawEllipse(pt, 14, 14);
             QString label = QString::fromStdString(atom.element);
@@ -339,6 +367,8 @@ class MoleculeCanvas : public QWidget {
     osp::Molecule mol_;
     std::vector<osp::Vec2> layout_;
     std::vector<QString> bond_labels_;
+    std::set<int> bad_atoms_;
+    std::set<int> bad_bonds_;
 };
 
 osp::StructureFormat gui_format(const QString& text) {
@@ -429,6 +459,8 @@ int main(int argc, char** argv) {
         label->setText(text);
         statusBar->showMessage(text, 8000);
     };
+    // Drawing feedback gets the first structure error prepended (set below).
+    std::function<QString()> structure_note = [] { return QString(); };
 
     // ---------------- workbench + CAS state (shared) ----------------
     const QString rdkit_note = qstr(osp::rdkit_adapter_provenance());
@@ -590,6 +622,8 @@ int main(int argc, char** argv) {
     factsForm->addRow(QStringLiteral("Source:"), factSource);
     factsForm->addRow(QStringLiteral("Codec:"), factCodec);
     factsForm->addRow(QStringLiteral("CAS:"), factCas);
+    auto* factCheck = make_status();
+    factsForm->addRow(QStringLiteral("Structure:"), factCheck);
     molLeftLayout->addWidget(factsBox);
     molSplit->addWidget(molLeft);
 
@@ -697,9 +731,20 @@ int main(int argc, char** argv) {
     auto* geoTable = make_table({QStringLiteral("Measurement"), QStringLiteral("Value"),
                                  QStringLiteral("Target"), QStringLiteral("Basis")});
     geoLayout->addWidget(geoTable, 1);
+    auto* checkBox = new QGroupBox(QStringLiteral("Structure check"));
+    auto* checkLayout = new QVBoxLayout(checkBox);
+    auto* checkSummary = make_status();
+    checkLayout->addWidget(checkSummary);
+    auto* checkList = new QListWidget();
+    checkList->setWordWrap(true);
+    checkList->setToolTip(QStringLiteral(
+        "Click a problem to put its atom/bond number into the editing controls."));
+    checkLayout->addWidget(checkList, 1);
+    canvasSplit->addWidget(checkBox);
     canvasSplit->addWidget(geoBox);
-    canvasSplit->setStretchFactor(0, 3);
-    canvasSplit->setStretchFactor(1, 2);
+    canvasSplit->setStretchFactor(0, 4);
+    canvasSplit->setStretchFactor(1, 1);
+    canvasSplit->setStretchFactor(2, 2);
     drawSplit->addWidget(canvasSplit);
 
     auto* drawPanel = new QWidget();
@@ -1263,6 +1308,77 @@ int main(int argc, char** argv) {
         bondStereoBtn->setEnabled(has_bonds);
     };
 
+    // OSP-UI-03: automatic structure check for the selected molecule. Keeps
+    // the last result so drawing actions can name a new problem directly.
+    auto last_check = std::make_shared<osp::StructureCheck>();
+    auto apply_check = [&](const osp::Molecule& m) {
+        *last_check = osp::check_structure(m);
+        const osp::StructureCheck& c = *last_check;
+        checkList->clear();
+        std::set<int> atoms, bonds;
+        for (const auto& i : c.issues) {
+            if (i.severity == osp::CheckSeverity::Error) {
+                if (i.atom >= 0) atoms.insert(i.atom);
+                if (i.bond >= 0) bonds.insert(i.bond);
+            }
+            const QString prefix =
+                i.severity == osp::CheckSeverity::Error     ? QStringLiteral("Error")
+                : i.severity == osp::CheckSeverity::Warning ? QStringLiteral("Warning")
+                                                            : QStringLiteral("Note");
+            auto* item = new QListWidgetItem(
+                QStringLiteral("%1 - %2").arg(prefix, QString::fromStdString(i.message)));
+            item->setData(Qt::UserRole, i.atom);
+            item->setData(Qt::UserRole + 1, i.bond);
+            if (i.severity == osp::CheckSeverity::Error)
+                item->setForeground(QColor(180, 20, 20));
+            else if (i.severity == osp::CheckSeverity::Warning)
+                item->setForeground(QColor(150, 90, 0));
+            else
+                item->setForeground(QColor(90, 90, 90));
+            checkList->addItem(item);
+        }
+        canvas->set_highlights(atoms, bonds);
+        QString summary;
+        if (m.atoms.empty())
+            summary = QStringLiteral("Nothing to check yet.");
+        else if (c.errors > 0)
+            summary = QStringLiteral("<span style='color:#b41414'><b>%1 error(s)</b></span>, "
+                                     "%2 warning(s) - problem atoms and bonds are outlined in "
+                                     "red.").arg(c.errors).arg(c.warnings);
+        else if (c.warnings > 0)
+            summary = QStringLiteral("<span style='color:#966400'><b>No errors</b></span>, "
+                                     "%1 warning(s); %2 implicit H assumed.")
+                          .arg(c.warnings).arg(c.implicit_hydrogens);
+        else
+            summary = QStringLiteral("<span style='color:#1a7f37'><b>All bonds OK</b></span> - "
+                                     "every atom has a valid number of bonds; %1 implicit H "
+                                     "assumed.").arg(c.implicit_hydrogens);
+        checkSummary->setText(summary);
+        factCheck->setText(m.atoms.empty() ? QStringLiteral("-")
+                           : c.errors > 0
+                               ? QStringLiteral("%1 error(s) - see the Drawing tab").arg(c.errors)
+                               : QStringLiteral("OK (%1 implicit H)").arg(c.implicit_hydrogens));
+    };
+    structure_note = [&]() -> QString {
+        for (const auto& i : last_check->issues)
+            if (i.severity == osp::CheckSeverity::Error)
+                return QStringLiteral("Structure error: %1\n").arg(QString::fromStdString(i.message));
+        return QString();
+    };
+    QObject::connect(checkList, &QListWidget::itemClicked, [&](QListWidgetItem* item) {
+        const int atom = item->data(Qt::UserRole).toInt();
+        const int bond = item->data(Qt::UserRole + 1).toInt();
+        if (atom >= 0) {
+            rmAtomSpin->setValue(atom);
+            scAtomSpin->setValue(atom);
+            beginSpin->setValue(atom);
+        }
+        if (bond >= 0) {
+            rmBondSpin->setValue(bond);
+            sbBondSpin->setValue(bond);
+        }
+    });
+
     // OSP-UI-02: automatic geometry optimisation for the selected molecule.
     auto apply_geometry = [&](const osp::Molecule& m) {
         geoTable->setRowCount(0);
@@ -1282,6 +1398,7 @@ int main(int argc, char** argv) {
             return;
         }
         const osp::GeometryResult g = osp::optimize_geometry(m);
+        const bool structure_errors = last_check->errors > 0;
         if (!g.ok) {
             geoSummary->setText(QString::fromStdString(g.detail));
             return;
@@ -1291,6 +1408,9 @@ int main(int argc, char** argv) {
             labels.push_back(QString::number(b.length, 'f', 2) + QStringLiteral(" A"));
         canvas->set_optimized(g.layout2d, labels);
         geoSummary->setText(
+            (structure_errors ? QStringLiteral("Structure has errors, so this shape is "
+                                               "only indicative. ")
+                              : QString()) +
             QStringLiteral("%1 bonds, %2 angles - %3. Estimate from reference "
                            "data, heavy atoms only (no implicit H); not a "
                            "quantum-chemical result.")
@@ -1416,6 +1536,7 @@ int main(int argc, char** argv) {
             factCas->setText(QString::fromStdString(
                 wb.cas_summary(static_cast<std::size_t>(sel))));
             canvas->set_molecule(m);
+            apply_check(m);
             apply_geometry(m);
             update_index_ranges(m);
             casTargetLabel->setText(
@@ -1427,6 +1548,7 @@ int main(int argc, char** argv) {
                 l->clear();
             factId->setText(QStringLiteral("(no molecule selected)"));
             canvas->set_molecule(osp::Molecule{});
+            apply_check(osp::Molecule{});
             apply_geometry(osp::Molecule{});
             update_index_ranges(osp::Molecule{});
             for (QPushButton* b : {rmAtomBtn, addBondBtn, atomStereoBtn,
@@ -1629,6 +1751,9 @@ int main(int argc, char** argv) {
     });
 
     // ---- drawing ----
+    // Drawing feedback: the first structure error (if any) comes first so a
+    // bad edit is named immediately, with its location.
+    auto draw_report = [&](const QString& msg) { report(drawStatus, structure_note() + msg); };
     QObject::connect(addAtomBtn, &QPushButton::clicked, [&] {
         const int sel = selected_index();
         if (sel < 0) return;
@@ -1636,7 +1761,7 @@ int main(int argc, char** argv) {
             static_cast<std::size_t>(sel),
             elemBox->currentText().toStdString(), chargeSpin->value(), false);
         wbRefresh();
-        report(drawStatus, ok ? QStringLiteral("Atom added.")
+        draw_report(ok ? QStringLiteral("Atom added.")
                               : QStringLiteral("Could not add the atom."));
     });
     QObject::connect(rmAtomBtn, &QPushButton::clicked, [&] {
@@ -1645,7 +1770,7 @@ int main(int argc, char** argv) {
         const bool ok = wb.remove_atom_from_entry(
             static_cast<std::size_t>(sel), rmAtomSpin->value());
         wbRefresh();
-        report(drawStatus, ok ? QStringLiteral("Atom a%1 removed.").arg(rmAtomSpin->value())
+        draw_report(ok ? QStringLiteral("Atom a%1 removed.").arg(rmAtomSpin->value())
                               : QStringLiteral("No atom a%1.").arg(rmAtomSpin->value()));
     });
     QObject::connect(addBondBtn, &QPushButton::clicked, [&] {
@@ -1663,7 +1788,7 @@ int main(int argc, char** argv) {
             static_cast<std::size_t>(sel), beginSpin->value(),
             endSpin->value(), order, osp::BondStereo::None);
         wbRefresh();
-        report(drawStatus,
+        draw_report(
                ok ? QStringLiteral("Bond added.")
                   : QStringLiteral("Could not add the bond (same atom, missing "
                                    "atom or bond already exists)."));
@@ -1675,7 +1800,7 @@ int main(int argc, char** argv) {
         const bool ok = wb.remove_bond_from_entry(static_cast<std::size_t>(sel),
                                                   static_cast<std::size_t>(b));
         wbRefresh();
-        report(drawStatus, ok ? QStringLiteral("Bond b%1 removed.").arg(b)
+        draw_report(ok ? QStringLiteral("Bond b%1 removed.").arg(b)
                               : QStringLiteral("No bond b%1.").arg(b));
     });
     QObject::connect(atomStereoBtn, &QPushButton::clicked, [&] {
@@ -1688,7 +1813,7 @@ int main(int argc, char** argv) {
             static_cast<std::size_t>(sel), scAtomSpin->value(),
             centreCheck->isChecked(), cfg);
         wbRefresh();
-        report(drawStatus, ok ? QStringLiteral("Atom stereo updated.")
+        draw_report(ok ? QStringLiteral("Atom stereo updated.")
                               : QStringLiteral("Could not update atom a%1.")
                                     .arg(scAtomSpin->value()));
     });
@@ -1713,7 +1838,7 @@ int main(int argc, char** argv) {
             static_cast<std::size_t>(sel),
             static_cast<std::size_t>(sbBondSpin->value()), st);
         wbRefresh();
-        report(drawStatus, ok ? QStringLiteral("Bond stereo updated.")
+        draw_report(ok ? QStringLiteral("Bond stereo updated.")
                               : QStringLiteral("Could not update bond b%1.")
                                     .arg(sbBondSpin->value()));
     });
@@ -1724,7 +1849,7 @@ int main(int argc, char** argv) {
             static_cast<std::size_t>(sel),
             static_cast<std::size_t>(fragSpin->value()));
         wbRefresh();
-        report(drawStatus, ok ? QStringLiteral("Mixture updated.")
+        draw_report(ok ? QStringLiteral("Mixture updated.")
                               : QStringLiteral("Could not mark as mixture."));
     });
 

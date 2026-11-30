@@ -142,3 +142,31 @@ geometry" is on (default) and lists all bond lengths and angles; the CLI
 prints the same report with `osp_cli --geometry <SMILES|starters>`.
 Heavy atoms are used as drawn (no implicit hydrogens). This is an estimate
 for display and teaching, not a quantum-chemical optimisation.
+
+## Automatic structure checks (OSP-UI-03)
+
+`core/osp/structure_check.hpp` (`check_structure`) verifies that a drawn
+molecule has a valid number of bonds at every atom and a well-formed bond
+graph, and reports each problem with its location:
+
+- Valence: each atom's bond-order sum (single 1, double 2, triple 3,
+  aromatic 1.5) against the element's common covalent valences (C 4, N 3,
+  O 2, halogens 1, P 3/5, S 2/4/6, ...), adjusted for formal charge (N+ 4,
+  O- 1, C+/C- 3, B- 4, Na+ 0). Too many bonds is an error; fewer bonds are
+  filled with implicit hydrogens and reported as notes.
+- Bond graph: bonds to missing atoms, self-bonds, duplicate bonds,
+  aromatic bonds outside a ring, aromatic atoms with 1 or more than 3
+  aromatic bonds, unknown elements, placeholder atoms, unbonded atoms in a
+  molecule not marked as a mixture.
+- Each issue carries a severity, a stable code, the atom (`a<N>`) and/or
+  bond (`b<N>`) it concerns, and a message naming the element, the bonds
+  involved and a fix, e.g. "Too many bonds at atom a0 (C): bond order sum 5
+  (b0 single to a1 (C), ...) exceeds the maximum of 4 for carbon. Remove a
+  bond, lower a bond order or set a formal charge at a0."
+
+The check runs automatically after every edit. The Drawing tab lists all
+issues (click one to load its atom/bond number into the controls), outlines
+problem atoms and bonds in red and puts the first error in the status
+message of the edit that caused it; the Molecules tab shows a one-line
+summary and errors/warnings appear in workbench validation. CLI:
+`osp_cli --check <SMILES|starters>` (exit code 1 when errors are found).

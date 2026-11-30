@@ -43,6 +43,18 @@ reader) and are supplied out-of-tree - never committed. The repository
 contains only synthetic manifest-shaped fixtures (in-code, Apache-2.0, no
 ORD records), so no third-party data is redistributed by this increment.
 
+## ORD reaction database increment (OSP-RXN-01/02, redistributed data)
+
+`data/ord/ord_reactions.sqlite.tar.zst` (Git LFS) is a CC BY-SA 4.0
+adaptation of the Open Reaction Database snapshot
+`open-reaction-database/ord-data` (rev 69a17d69): deduplicated reactions,
+functional-group masks and transformation statistics built by
+`tools/ord/build_reaction_db.py`. It is the one third-party dataset the
+repository redistributes. Attribution travels with it in `data/ord/README.md`,
+`NOTICE`, the database `meta` table and the GUI Reactions tab; redistributions
+must stay CC BY-SA 4.0. The SQLite amalgamation in `third_party/sqlite3` is
+public domain.
+
 ## Evaluation-extract increment (OSP-CALIB-03, ingest contract only)
 
 The ingest contract (`src/core/osp/eval_extract.hpp`,
@@ -233,7 +245,7 @@ references are synthetic low-risk educational records (Apache-2.0, no
 third-party chemistry, prices, energetics or literature copied). No
 GPL/AGPL row is linked (CP2K stays an optional external process); Qt,
 RDKit, CUDA, engines, llama.cpp/ether0 and ORD/DSSTox/PubChem/CAS data
-stay optional, planned or external-data operator prerequisites that are
+(except the CC BY-SA ORD reaction database above) stay optional, planned or external-data operator prerequisites that are
 never redistributed from this repository. Install trees, CPack archives
 and supervisor receipts stay outside Git; no repository publication is
 performed.

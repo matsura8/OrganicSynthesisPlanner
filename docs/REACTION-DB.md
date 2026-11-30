@@ -34,9 +34,24 @@ The builder needs the isolated ORD reader venv (ord-schema, PyArrow, RDKit):
 
 `--limit-files N` builds from the first N parquet files only, for quick
 checks. The snapshot is read-only, so the output goes outside the knowledge
-drive. The file is **not** stored in git. The reference build lives in
-`/home/user/workspace/osp-data/` on Linux and in
-`C:\osp-data\` on Windows.
+drive. The reference build lives in `/home/user/workspace/osp-data/` on
+Linux and in `C:\osp-data\` on Windows.
+
+The repository carries the built file in Git LFS as
+`data/ord/ord_reactions.sqlite.tar.zst` (about 120 MB; checksums in
+`data/ord/README.md`). After a rebuild, refresh it with:
+
+```bash
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    -C /home/user/workspace/osp-data -cf - ord_reactions.sqlite \
+  | zstd -19 -T0 -o data/ord/ord_reactions.sqlite.tar.zst
+```
+
+Clone with `git lfs install` (or run `git lfs pull` afterwards). The build
+unpacks the archive into `<build>/share/osp/`, and `cmake --install` installs it
+to `share/osp/`. Turn this off with `-DOSP_BUNDLE_REACTION_DB=OFF`. Without
+git-lfs the checkout only holds a small pointer file. CMake then reports this
+and builds without the database.
 
 How each record is reduced:
 
@@ -128,7 +143,8 @@ Groups can be given by name (`carboxylic_acid`) or label.
 
 **Where the file is found**: first `OSP_REACTION_DB`, then
 `<exe>/../share/osp/ord_reactions.sqlite` (the installed location), then
-`<exe>/ord_reactions.sqlite`. To install it with the app, configure with
+`<exe>/ord_reactions.sqlite`. The LFS copy is installed by default. To
+install a different build, configure with
 `-DOSP_REACTION_DB_FILE=/path/to/ord_reactions.sqlite`.
 
 ## Limits

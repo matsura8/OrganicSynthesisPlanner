@@ -1,0 +1,2 @@
+# Large data files go through Git LFS (git lfs install; git lfs pull).
+data/ord/*.tar.zst filter=lfs diff=lfs merge=lfs -text

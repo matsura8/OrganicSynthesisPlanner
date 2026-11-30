@@ -92,13 +92,37 @@ install(FILES docs/LICENSE-MANIFEST.md docs/BUILD.md
               docs/RELEASE-CHECKLIST.md docs/RELEASE-VERIFICATION.md
   DESTINATION ${CMAKE_INSTALL_DOCDIR}
 )
-# OSP-RXN-01: the ORD reaction database is built outside the repository
-# (tools/ord/build_reaction_db.py, ~0.5 GB, CC BY-SA 4.0). Pass its path to
-# install it next to the binaries: -DOSP_REACTION_DB_FILE=<ord_reactions.sqlite>
+# OSP-RXN-01: the ORD reaction database (tools/ord/build_reaction_db.py,
+# ~0.5 GB, CC BY-SA 4.0) is kept in Git LFS as data/ord/ord_reactions.sqlite.tar.zst
+# (~120 MB). The build unpacks it and `cmake --install` puts it in
+# share/osp, where the GUI and CLI find it. A different built file can be
+# installed instead with -DOSP_REACTION_DB_FILE=<ord_reactions.sqlite>.
 set(OSP_REACTION_DB_FILE "" CACHE FILEPATH "Built ORD reaction database to install (optional)")
+option(OSP_BUNDLE_REACTION_DB "Unpack and install the ORD reaction database from data/ord" ON)
+set(OSP_REACTION_DB_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/data/ord/ord_reactions.sqlite.tar.zst")
 if(OSP_REACTION_DB_FILE AND EXISTS "${OSP_REACTION_DB_FILE}")
   install(FILES "${OSP_REACTION_DB_FILE}" DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/osp
           RENAME ord_reactions.sqlite)
+elseif(OSP_BUNDLE_REACTION_DB AND EXISTS "${OSP_REACTION_DB_ARCHIVE}")
+  file(SIZE "${OSP_REACTION_DB_ARCHIVE}" _osp_rxn_archive_size)
+  if(_osp_rxn_archive_size LESS 1000000)
+    message(STATUS "ORD reaction database: ${OSP_REACTION_DB_ARCHIVE} is a Git LFS "
+                   "pointer - run `git lfs pull` to fetch it (Reactions tab stays empty)")
+  else()
+    set(_osp_rxn_dir "${CMAKE_BINARY_DIR}/share/osp")
+    set(_osp_rxn_db "${_osp_rxn_dir}/ord_reactions.sqlite")
+    add_custom_command(
+      OUTPUT "${_osp_rxn_db}"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${_osp_rxn_dir}"
+      COMMAND ${CMAKE_COMMAND} -E chdir "${_osp_rxn_dir}"
+              ${CMAKE_COMMAND} -E tar xf "${OSP_REACTION_DB_ARCHIVE}"
+      COMMAND ${CMAKE_COMMAND} -E touch "${_osp_rxn_db}"
+      DEPENDS "${OSP_REACTION_DB_ARCHIVE}"
+      COMMENT "Unpacking the ORD reaction database"
+      VERBATIM)
+    add_custom_target(osp_reaction_db ALL DEPENDS "${_osp_rxn_db}")
+    install(FILES "${_osp_rxn_db}" DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/osp)
+  endif()
 endif()
 install(FILES LICENSE NOTICE
   DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/licenses/OrganicSynthesisPlanner

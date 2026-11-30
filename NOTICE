@@ -32,12 +32,18 @@ see docs/LICENSE-MANIFEST.md for the full dependency/data inventory):
 - llama.cpp (operator install for future live inference): MIT.
 - ether0 model weights (operator-provided): model license per release.
 - ORD snapshot manifests (operator-supplied, out-of-tree): expected
-  CC BY-SA 4.0. The repository holds only synthetic manifest-shaped
-  fixtures; no ORD records are redistributed.
+  CC BY-SA 4.0.
+- ORD reaction database (data/ord/ord_reactions.sqlite.tar.zst, Git LFS;
+  installed as share/osp/ord_reactions.sqlite): adapted from the Open
+  Reaction Database (https://open-reaction-database.org, snapshot
+  open-reaction-database/ord-data rev 69a17d69), licensed CC BY-SA 4.0.
+  Redistributions must keep this attribution and the same license; the
+  license covers the data only, not the Apache-2.0 source code.
+- SQLite (third_party/sqlite3): public domain.
 - DSSTox / PubChem / CAS Common Chemistry: source terms apply; CAS
   Common Chemistry is opt-in. Transports stay offline by default.
 
-All fixture datasets, boards, XYZ records, captured-output payloads and
+Apart from the ORD reaction database above, all fixture datasets, boards, XYZ records, captured-output payloads and
 example structures in this repository are synthetic low-risk educational
 data authored for this project (Apache-2.0). They are not chemistry
 predictions, catalog prices, measured energetics or toxicology results.

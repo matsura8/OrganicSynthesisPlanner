@@ -14,3 +14,10 @@ if(WIN32)
   target_link_libraries(osp_gui PRIVATE crypt32)
 endif()
 set_target_properties(osp_gui PROPERTIES WIN32_EXECUTABLE TRUE)
+# App icon: window/taskbar icon via a Qt resource on every platform, plus the
+# embedded executable icon on Windows (used by Explorer and shortcuts).
+qt_add_resources(osp_gui "osp_icons" PREFIX "/" FILES resources/osp_icon.png)
+if(WIN32)
+  target_sources(osp_gui PRIVATE resources/osp_gui.rc)
+endif()
+install(FILES resources/osp_icon.png DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/osp)

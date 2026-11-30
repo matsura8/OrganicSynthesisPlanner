@@ -1,0 +1,3 @@
+// Organic Synthesis Planner - Windows executable icon.
+// SPDX-License-Identifier: Apache-2.0
+IDI_ICON1 ICON "osp_icon.ico"

@@ -46,6 +46,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QIcon>
 #include <QLabel>
 #include <QLocale>
 #include <QLineEdit>
@@ -550,6 +551,7 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("OrganicSynthesisPlanner"));
     QCoreApplication::setApplicationName(QStringLiteral("OrganicSynthesisPlanner"));
+    QApplication::setWindowIcon(QIcon(QStringLiteral(":/resources/osp_icon.png")));
     QSettings settings;
     const osp::Dataset ds = osp::make_synthetic_dataset();
 

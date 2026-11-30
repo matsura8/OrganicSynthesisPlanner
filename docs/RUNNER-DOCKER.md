@@ -144,7 +144,18 @@ osp_cli --discover 10
 
 ## Runner in Docker (CUDA/GPU)
 
-Build from the repository root. The build context leaves out `data/`
+**Prebuilt image on Docker Hub:** `matsura787/osp-runner`. Tags are `latest`,
+`cuda`, and the commit id it was built from. It holds no tokens and no
+network settings: the runner pairs (PIN or *Accept*) or reads a mounted
+token at run time.
+
+```bash
+docker pull matsura787/osp-runner:latest
+docker run -d --name osp-runner --restart unless-stopped --gpus all \
+  -v osp-runner-state:/home/osp/.config/osp -e OSP_PAIR_CODE=<PIN> matsura787/osp-runner:latest
+```
+
+To build it yourself, start from the repository root. The build context leaves out `data/`
 (the reaction database) and all secrets.
 
 ```bash

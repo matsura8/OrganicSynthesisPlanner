@@ -288,6 +288,7 @@ std::optional<WorkerMessage> decode_message(std::string_view line) {
     else if (sec[0] == "result")  msg.type = MessageType::Result;
     else if (sec[0] == "ack")     msg.type = MessageType::Ack;
     else if (sec[0] == "rejected") msg.type = MessageType::Rejected;
+    else if (sec[0] == "clients") msg.type = MessageType::Clients;
     else return std::nullopt;  // not a protocol type at all -> malformed
 
     auto token = b64_decode(sec[1]);
@@ -662,6 +663,8 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
         return reject(msg.client_id, RejectReason::Unauthorised,
                       "token check failed - message not processed");
 
+    note_client_locked(msg);
+
     switch (msg.type) {
         case MessageType::Hello: {
             WorkerMessage r = ack(msg.client_id);
@@ -935,6 +938,31 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
             job->lease.reset();
             return ack(msg.client_id);
         }
+        case MessageType::Clients: {
+            WorkerMessage r = ack(msg.client_id);
+            r.fields["service"] = cfg_.service_name;
+            std::chrono::seconds window{60};
+            const auto it_w = msg.fields.find("window_s");
+            if (it_w != msg.fields.end()) {
+                try {
+                    const long long w = std::stoll(it_w->second);
+                    if (w >= 1 && w <= 86400) window = std::chrono::seconds(w);
+                } catch (const std::exception&) {
+                }
+            }
+            const std::vector<ConnectedClient> roster = roster_locked(window);
+            r.fields["count"] = std::to_string(roster.size());
+            for (std::size_t i = 0; i < roster.size(); ++i) {
+                const ConnectedClient& c = roster[i];
+                r.fields["client." + std::to_string(i)] =
+                    c.client_id + '\t' + c.peer + '\t' + c.role + '\t' +
+                    std::to_string(c.seconds_since_seen) + '\t' +
+                    std::to_string(c.messages) + '\t' +
+                    std::to_string(c.active_leases) + '\t' +
+                    std::to_string(c.results_submitted);
+            }
+            return r;
+        }
         case MessageType::Ack:
         case MessageType::Rejected:
             return reject(msg.client_id, RejectReason::UnknownMessageType,
@@ -945,6 +973,141 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
 }
 
 void WorkerService::run_until_idle() { scheduler_.wait_idle(); }
+
+void WorkerService::note_client_locked(const WorkerMessage& msg) {
+    if (msg.client_id.empty()) return;
+    auto rank = [](std::string_view role) {
+        if (role == "worker") return 3;
+        if (role == "client") return 2;
+        if (role == "monitor") return 1;
+        return 0;
+    };
+    std::string role;
+    switch (msg.type) {
+        case MessageType::Claim:
+        case MessageType::Renew:
+        case MessageType::Result:
+            role = "worker";
+            break;
+        case MessageType::Submit:
+        case MessageType::Cancel:
+        case MessageType::Status:
+            role = "client";
+            break;
+        case MessageType::Hello: {
+            // A hello may declare its intended role (e.g. a standby worker
+            // heartbeat); anything else counts as a monitor.
+            const auto it_role = msg.fields.find("role");
+            role = (it_role != msg.fields.end() &&
+                    (it_role->second == "worker" || it_role->second == "client"))
+                       ? it_role->second
+                       : std::string("monitor");
+            break;
+        }
+        default:
+            role = "monitor";
+            break;
+    }
+    // Bound the roster so a flood of distinct ids cannot grow it forever:
+    // drop the stalest record once the cap is reached.
+    constexpr std::size_t kMaxClients = 1024;
+    if (clients_.size() >= kMaxClients && !clients_.count(msg.client_id)) {
+        auto oldest = clients_.begin();
+        for (auto it = clients_.begin(); it != clients_.end(); ++it)
+            if (it->second.last_seen < oldest->second.last_seen) oldest = it;
+        clients_.erase(oldest);
+    }
+    ClientRecord& rec = clients_[msg.client_id];
+    const auto it_peer = msg.fields.find(std::string(kWorkerPeerField));
+    rec.peer = it_peer != msg.fields.end() && !it_peer->second.empty()
+                   ? it_peer->second
+                   : std::string("local");
+    if (rank(role) > rank(rec.role)) rec.role = role;
+    rec.last_seen = std::chrono::steady_clock::now();
+    ++rec.messages;
+    if (msg.type == MessageType::Result) ++rec.results;
+}
+
+std::vector<ConnectedClient> WorkerService::roster_locked(
+    std::chrono::seconds window) const {
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<ConnectedClient> out;
+    for (const auto& [id, rec] : clients_) {
+        const auto age = std::chrono::duration_cast<std::chrono::seconds>(
+            now - rec.last_seen);
+        if (age > window) continue;
+        ConnectedClient c;
+        c.client_id = id;
+        c.peer = rec.peer;
+        c.role = rec.role;
+        c.seconds_since_seen = age.count();
+        c.messages = rec.messages;
+        c.results_submitted = rec.results;
+        for (const auto& [job_id, job] : jobs_)
+            if (job.lease && job.lease->worker_id == id && job.lease->live(now))
+                ++c.active_leases;
+        out.push_back(std::move(c));
+    }
+    std::sort(out.begin(), out.end(),
+              [](const ConnectedClient& a, const ConnectedClient& b) {
+                  if (a.role != b.role) return a.role > b.role;  // worker first
+                  return a.client_id < b.client_id;
+              });
+    return out;
+}
+
+std::vector<ConnectedClient> WorkerService::connected_clients(
+    std::chrono::seconds window) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return roster_locked(window);
+}
+
+std::optional<std::vector<ConnectedClient>> decode_clients_reply(
+    const WorkerMessage& reply) {
+    if (reply.type != MessageType::Ack) return std::nullopt;
+    const auto it_count = reply.fields.find("count");
+    if (it_count == reply.fields.end()) return std::nullopt;
+    std::size_t count = 0;
+    try {
+        const long long n = std::stoll(it_count->second);
+        if (n < 0 || n > 4096) return std::nullopt;
+        count = static_cast<std::size_t>(n);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+    std::vector<ConnectedClient> out;
+    out.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto it = reply.fields.find("client." + std::to_string(i));
+        if (it == reply.fields.end()) return std::nullopt;
+        std::vector<std::string> parts;
+        std::string cur;
+        for (char ch : it->second) {
+            if (ch == '\t') {
+                parts.push_back(cur);
+                cur.clear();
+            } else {
+                cur.push_back(ch);
+            }
+        }
+        parts.push_back(cur);
+        if (parts.size() != 7) return std::nullopt;
+        ConnectedClient c;
+        c.client_id = parts[0];
+        c.peer = parts[1];
+        c.role = parts[2];
+        try {
+            c.seconds_since_seen = std::stoll(parts[3]);
+            c.messages = std::stoull(parts[4]);
+            c.active_leases = std::stoull(parts[5]);
+            c.results_submitted = std::stoull(parts[6]);
+        } catch (const std::exception&) {
+            return std::nullopt;
+        }
+        out.push_back(std::move(c));
+    }
+    return out;
+}
 
 std::optional<JobLease> WorkerService::lease_for(std::string_view job_id) const {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -991,9 +1154,9 @@ std::string LoopbackTransport::send_line(std::string_view encoded) {
         // apart, and the explicit reason keeps the audit trail honest);
         // structurally broken lines stay malformed-message.
         const std::string head(encoded.substr(0, encoded.find('|')));
-        static const std::array<std::string_view, 9> kKnown = {
+        static const std::array<std::string_view, 10> kKnown = {
             "hello", "submit", "claim", "renew", "cancel",
-            "status", "result", "ack", "rejected"};
+            "status", "result", "ack", "rejected", "clients"};
         const bool known_type =
             std::find(kKnown.begin(), kKnown.end(), head) != kKnown.end();
         WorkerMessage bad;

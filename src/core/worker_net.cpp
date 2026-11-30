@@ -13,6 +13,7 @@
 #else
 #include <arpa/inet.h>
 #include <errno.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -84,6 +85,31 @@ int last_net_error() { return errno; }
 
 bool localhost_only_host(std::string_view host) noexcept {
     return host == "127.0.0.1" || host == "localhost";
+}
+
+// Resolve an IPv4 address for `host` (dotted quad or DNS name). Loopback
+// names map to 127.0.0.1 without a lookup.
+bool resolve_ipv4(const std::string& host, struct in_addr& out) {
+    if (localhost_only_host(host)) {
+        out.s_addr = htonl(INADDR_LOOPBACK);
+        return true;
+    }
+    if (::inet_pton(AF_INET, host.c_str(), &out) == 1) return true;
+    struct addrinfo hints {};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* res = nullptr;
+    if (::getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || !res)
+        return false;
+    out = reinterpret_cast<struct sockaddr_in*>(res->ai_addr)->sin_addr;
+    ::freeaddrinfo(res);
+    return true;
+}
+
+std::string ipv4_text(const struct in_addr& a) {
+    char buf[INET_ADDRSTRLEN] = {0};
+    if (!::inet_ntop(AF_INET, &a, buf, sizeof(buf))) return "unknown";
+    return buf;
 }
 
 void tune_socket(NativeHandle h) {
@@ -214,11 +240,11 @@ std::string oversize_reply_line() {
 // ---------- client transport ----------
 
 WorkerMessage WorkerTcpTransport::send(const WorkerMessage& msg) const {
-    if (!localhost_only_host(cfg_.host)) {
+    if (!localhost_only_host(cfg_.host) && !cfg_.allow_remote) {
         return transport_rejection(
             msg.client_id, "refusing non-localhost host '" + cfg_.host +
                                "' - localhost-only transport, no connection "
-                               "attempted");
+                               "attempted (remote mode not enabled)");
     }
     if (cfg_.port <= 0 || cfg_.port > 65535) {
         return transport_rejection(msg.client_id,
@@ -241,6 +267,12 @@ WorkerMessage WorkerTcpTransport::send(const WorkerMessage& msg) const {
         return bad;
     }
     ensure_winsock();
+    struct in_addr target {};
+    if (!resolve_ipv4(cfg_.host, target)) {
+        return transport_rejection(msg.client_id,
+                                   "could not resolve host '" + cfg_.host +
+                                       "' - no connection attempted");
+    }
     NativeHandle sock = kInvalidHandle;
 #ifdef _WIN32
     sock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -263,11 +295,11 @@ WorkerMessage WorkerTcpTransport::send(const WorkerMessage& msg) const {
     struct sockaddr_in addr {};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(static_cast<unsigned short>(cfg_.port));
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_addr = target;
     if (::connect(sock, reinterpret_cast<struct sockaddr*>(&addr),
                   static_cast<int>(sizeof(addr))) != 0) {
         return transport_rejection(
-            msg.client_id, "connect() to 127.0.0.1:" +
+            msg.client_id, "connect() to " + ipv4_text(target) + ":" +
                                std::to_string(cfg_.port) + " failed, error=" +
                                std::to_string(last_net_error()));
     }
@@ -293,7 +325,7 @@ WorkerMessage WorkerTcpTransport::send(const WorkerMessage& msg) const {
 }
 
 std::string WorkerTcpTransport::send_line(std::string_view encoded) const {
-    if (!localhost_only_host(cfg_.host)) return "";
+    if (!localhost_only_host(cfg_.host) && !cfg_.allow_remote) return "";
     if (cfg_.port <= 0 || cfg_.port > 65535) return "";
     const std::size_t cap = cfg_.max_line_bytes == 0
                                 ? kWorkerMaxMessageBytes
@@ -367,11 +399,19 @@ bool WorkerTcpServer::start() {
 #endif
     struct sockaddr_in addr {};
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(0);  // ephemeral port, assigned by the OS
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);  // 127.0.0.1 only
+    // Port 0 = ephemeral port, assigned by the OS.
+    addr.sin_port = htons(static_cast<unsigned short>(
+        cfg_.port > 0 && cfg_.port <= 65535 ? cfg_.port : 0));
+    if (::inet_pton(AF_INET, cfg_.bind_address.c_str(), &addr.sin_addr) != 1) {
+        last_error_ = "bind address '" + cfg_.bind_address +
+                      "' is not an IPv4 address";
+        close_native(listen_sock);
+        return false;
+    }
     if (::bind(listen_sock, reinterpret_cast<struct sockaddr*>(&addr),
                static_cast<int>(sizeof(addr))) != 0) {
-        last_error_ = "bind() to 127.0.0.1:0 failed, error=" +
+        last_error_ = "bind() to " + cfg_.bind_address + ":" +
+                      std::to_string(cfg_.port) + " failed, error=" +
                       std::to_string(last_net_error());
         close_native(listen_sock);
         return false;
@@ -439,6 +479,12 @@ void WorkerTcpServer::stop() {
 
 bool WorkerTcpServer::running() const { return running_.load(); }
 
+bool WorkerTcpServer::remote_enabled() const {
+    struct in_addr a {};
+    if (::inet_pton(AF_INET, cfg_.bind_address.c_str(), &a) != 1) return false;
+    return a.s_addr != htonl(INADDR_LOOPBACK);
+}
+
 int WorkerTcpServer::port() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return port_;
@@ -460,6 +506,7 @@ void WorkerTcpServer::accept_loop() {
                                 ? kWorkerMaxMessageBytes
                                 : cfg_.max_line_bytes;
     LoopbackTransport local(service_);
+    const bool remote = remote_enabled();
     const long poll_ms = cfg_.accept_poll.count() < 1
                              ? 1
                              : static_cast<long>(cfg_.accept_poll.count());
@@ -494,9 +541,9 @@ void WorkerTcpServer::accept_loop() {
         if (conn == kInvalidHandle) continue;
 #endif
         tune_socket(conn);
-        // One short-lived connection: peer must be loopback, one request
-        // line, one reply line, close. Sequential handling keeps the
-        // hermetic tests deterministic.
+        // One short-lived connection: peer must be loopback unless remote
+        // mode is enabled, one request line, one reply line, close.
+        // Sequential handling keeps the hermetic tests deterministic.
         struct ConnCloser {
             NativeHandle h;
             ~ConnCloser() { close_native(h); }
@@ -509,9 +556,10 @@ void WorkerTcpServer::accept_loop() {
 #endif
         if (::getpeername(conn, reinterpret_cast<struct sockaddr*>(&peer),
                           &peer_len) != 0 ||
-            peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) {
+            (!remote && peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK))) {
             continue;  // non-loopback or unknown peer: close, no reply
         }
+        const std::string peer_text = ipv4_text(peer.sin_addr);
         (void)set_io_timeout(conn, cfg_.io_timeout);
         const LineOutcome req = recv_line_native(conn, cap);
         std::string reply;
@@ -519,6 +567,11 @@ void WorkerTcpServer::accept_loop() {
             reply = oversize_reply_line();
         } else if (!req.ok) {
             continue;  // timeout/close before a full line: no reply
+        } else if (auto decoded = decode_message(req.line)) {
+            // The observed peer address is authoritative: overwrite any
+            // client-supplied value before the service records it.
+            decoded->fields[std::string(kWorkerPeerField)] = peer_text;
+            reply = encode_message(local.send(*decoded));
         } else {
             reply = local.send_line(req.line);
         }
@@ -659,11 +712,12 @@ std::vector<WorkerAgent::Outcome> WorkerAgent::run_until_empty(int max_polls) {
 }
 
 std::string_view worker_net_provenance() noexcept {
-    return "osp-worker-net-v1 (OSP-COMPUTE-02): opt-in localhost-only TCP "
-           "(127.0.0.1, ephemeral port, one request per connection), same "
-           "typed messages + token auth + 64 KiB bounds + leases + verified "
-           "results as loopback; non-loopback peers closed without reply; "
-           "no public bind, no TLS, no autostart";
+    return "osp-worker-net-v1 (OSP-COMPUTE-02, OSP-UI-01): opt-in TCP, "
+           "localhost-only by default (127.0.0.1, one request per "
+           "connection); remote peers only with an explicit non-loopback "
+           "bind or allow_remote client; same typed messages + token auth + "
+           "64 KiB bounds + leases + verified results as loopback; server-"
+           "observed peer roster; no TLS, no autostart";
 }
 
 std::string_view worker_agent_provenance() noexcept {

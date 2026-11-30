@@ -168,5 +168,5 @@ offscreen-safe, no network.
   purification stays in `base_thermal` for comparison).
 - Barriers are synthetic stand-ins for separation bookkeeping, not
   computed or measured values; they never affect ranking.
-- GUI search does not auto-refresh on every workbench keystroke; use
-  `Refresh targets` after edits.
+- The GUI Routes tab re-pulls its target list whenever the workbench
+  entries change (OSP-UI-01); there is no manual refresh step.

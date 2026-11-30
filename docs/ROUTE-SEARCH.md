@@ -107,9 +107,11 @@ supported-target list and no ranking.
 
 ## Qt workbench
 
-`src/gui/main.cpp`: `Route search` group box after the CAS panel. Target
-combo holds dataset molecules plus current workbench entry ids
-(`Refresh targets` repulls after edits); workbench-only ids abstain as
+`src/gui/main.cpp`: `Routes` tab (OSP-UI-01; previously a group box on a
+single long page). Target combo holds dataset molecules plus current
+workbench entry ids (updated automatically when entries change); the
+same Rank-by and hazard controls also drive the synthetic reference
+ranking shown below the details. Workbench-only ids abstain as
 unsupported-target, which keeps the connection explicit. Objective combo
 + safer checkbox drive the same `compare_routes()` entry point; the
 table shows rank/route/steps/cost/mol-energy/thermal/safer/evidence and
@@ -139,5 +141,5 @@ evidence. Offscreen-safe, no MOC, no network.
 - Inventory prices are fixture labels with provenance, not catalog data;
   unpriced buyable targets must still be synthesised (no zero-step
   procurement without a known price).
-- GUI search does not auto-refresh on every workbench keystroke; use
-  `Refresh targets` after edits.
+- The GUI Routes tab re-pulls its target list whenever the workbench
+  entries change (OSP-UI-01); there is no manual refresh step.

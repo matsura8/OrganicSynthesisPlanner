@@ -8,6 +8,7 @@
 // on MSVC, clang and gcc without format-library availability differences.
 #include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <optional>
@@ -15,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "core/osp/cas.hpp"
@@ -94,6 +96,10 @@ void print_usage() {
         "       osp_cli --compute-dispatch  (deterministic first-principles\n"
         "               batch over the multicore scheduler using synthetic\n"
         "               captured-output runners; CPU fallback explicit)\n"
+        "       osp_cli --worker-serve <bind-ip> <port>  (compute coordinator;\n"
+        "                 needs OSP_WORKER_TOKEN; 0.0.0.0 accepts remote peers)\n"
+        "       osp_cli --worker-join <host> <port> <client-id> [--beats N]\n"
+        "                 (register as a standby worker, heartbeat every 5 s)\n"
         "       osp_cli --worker-net-demo  (hermetic localhost TCP worker demo:\n"
         "               ephemeral 127.0.0.1 coordinator + typed client +\n"
         "               allowlisted worker agent over synthetic payloads;\n"
@@ -1063,6 +1069,124 @@ void print_compute_dispatch() {
 // runs it with the worker agent through a canned reviewed adapter, and
 // prints the receipt. Opt-in (flag only), localhost-only, nothing binds
 // publicly and nothing persists after the process exits.
+// ---------- coordinator / join (OSP-UI-01) ----------
+
+std::string worker_token_from_env() {
+#ifdef _MSC_VER
+#pragma warning(suppress : 4996)  // read-only env lookup
+#endif
+    const char* t = std::getenv("OSP_WORKER_TOKEN");
+    return t ? std::string(t) : std::string();
+}
+
+void print_roster(const std::vector<osp::ConnectedClient>& roster) {
+    std::size_t remote = 0;
+    for (const auto& c : roster)
+        if (c.role != "monitor") ++remote;
+    std::cout << "connected clients: " << remote << " (+"
+              << (roster.size() - remote) << " monitor(s))\n";
+    for (const auto& c : roster)
+        std::cout << "  " << c.client_id << "  peer=" << c.peer
+                  << "  role=" << c.role << "  seen=" << c.seconds_since_seen
+                  << "s ago  leases=" << c.active_leases
+                  << "  results=" << c.results_submitted << "\n";
+}
+
+// Run a compute coordinator until interrupted. Remote peers are accepted
+// only when bind_address is non-loopback (explicit opt-in); a token of at
+// least 12 characters is then required.
+int run_worker_serve(const std::string& bind, const std::string& port_text) {
+    int port = 0;
+    try {
+        port = std::stoi(port_text);
+    } catch (const std::exception&) {
+        std::cerr << "port must be a number\n";
+        return 2;
+    }
+    const std::string token = worker_token_from_env();
+    osp::PayloadVault vault;
+    osp::WorkerService::Config cfg;
+    cfg.auth_token = token;
+    cfg.service_name = "osp-coordinator";
+    osp::WorkerService service(cfg, vault);
+    osp::WorkerTcpServer::Config sc;
+    sc.bind_address = bind;
+    sc.port = port;
+    osp::WorkerTcpServer server(service, sc);
+    const bool remote = server.remote_enabled();
+    if (token.empty() || (remote && token.size() < 12)) {
+        std::cerr << "set OSP_WORKER_TOKEN (at least 12 characters for a "
+                     "non-loopback bind) before starting the coordinator\n";
+        return 2;
+    }
+    if (!server.start()) {
+        std::cerr << "coordinator failed to start: " << server.last_error()
+                  << "\n";
+        return 1;
+    }
+    std::cout << "coordinator listening on " << server.address() << ":"
+              << server.port()
+              << (remote ? " (remote peers accepted - token required, no "
+                           "TLS: trusted network or tunnel only)"
+                         : " (localhost only)")
+              << "\nPress Ctrl+C to stop.\n"
+              << std::flush;
+    std::string last;
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+        std::ostringstream os;
+        const auto roster = service.connected_clients();
+        for (const auto& c : roster)
+            os << c.client_id << c.peer << c.role << c.active_leases << ';';
+        if (os.str() != last) {
+            last = os.str();
+            print_roster(roster);
+            std::cout << std::flush;
+        }
+    }
+}
+
+// Join a coordinator as a standby worker: hello heartbeats every 5 s so
+// the coordinator lists this host. Job execution stays with agents that
+// hold the payloads locally (the payload vault is process-local).
+int run_worker_join(const std::string& host, const std::string& port_text,
+                    const std::string& client_id, int beats) {
+    int port = 0;
+    try {
+        port = std::stoi(port_text);
+    } catch (const std::exception&) {
+        std::cerr << "port must be a number\n";
+        return 2;
+    }
+    osp::WorkerTcpTransport::Config tc;
+    tc.host = host;
+    tc.port = port;
+    tc.allow_remote = true;
+    tc.io_timeout = std::chrono::seconds(3);
+    osp::WorkerTcpTransport transport(tc);
+    osp::WorkerMessage hello;
+    hello.type = osp::MessageType::Hello;
+    hello.token = worker_token_from_env();
+    hello.client_id = client_id;
+    hello.fields["role"] = "worker";
+    for (int n = 0; beats <= 0 || n < beats; ++n) {
+        const osp::WorkerMessage r = transport.send(hello);
+        if (r.type == osp::MessageType::Ack) {
+            std::cout << "heartbeat ok -> " << host << ":" << port << " as "
+                      << client_id << "\n" << std::flush;
+        } else {
+            auto it = r.fields.find("Detail");
+            if (it == r.fields.end()) it = r.fields.find("detail");
+            std::cout << "heartbeat rejected: "
+                      << (it != r.fields.end() ? it->second : "(no detail)")
+                      << "\n" << std::flush;
+        }
+        if (beats > 0 && n + 1 >= beats) break;
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+    }
+    return 0;
+}
+
 void print_worker_net_demo() {
     std::cout << "=== localhost worker demo (synthetic, hermetic) ===\n";
     osp::PayloadVault vault;
@@ -1434,6 +1558,26 @@ int main(int argc, char** argv) {
         if (a == "--compute-dispatch") {
             print_compute_dispatch();
             return 0;
+        }
+        if (a == "--worker-serve") {
+            std::string bind, port;
+            if (!next(bind) || !next(port)) return 2;
+            return run_worker_serve(bind, port);
+        }
+        if (a == "--worker-join") {
+            std::string host, port, id, beats = "0";
+            if (!next(host) || !next(port) || !next(id)) return 2;
+            if (i + 1 < argc && std::string_view(argv[i + 1]) == "--beats") {
+                ++i;
+                if (!next(beats)) return 2;
+            }
+            int n = 0;
+            try {
+                n = std::stoi(beats);
+            } catch (const std::exception&) {
+                return 2;
+            }
+            return run_worker_join(host, port, id, n);
         }
         if (a == "--worker-net-demo") {
             print_worker_net_demo();

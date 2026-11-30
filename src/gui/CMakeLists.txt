@@ -2,4 +2,11 @@
 qt_standard_project_setup()
 qt_add_executable(osp_gui main.cpp)
 target_link_libraries(osp_gui PRIVATE osp_core Qt6::Widgets)
+# Core headers use identifiers such as "slots"; the GUI never needs the
+# Qt keyword macros (no Q_OBJECT classes), so switch them off.
+target_compile_definitions(osp_gui PRIVATE QT_NO_KEYWORDS)
+if(TARGET Qt6::Network)
+  target_link_libraries(osp_gui PRIVATE Qt6::Network)
+  target_compile_definitions(osp_gui PRIVATE OSP_GUI_HAS_QTNETWORK=1)
+endif()
 set_target_properties(osp_gui PROPERTIES WIN32_EXECUTABLE TRUE)

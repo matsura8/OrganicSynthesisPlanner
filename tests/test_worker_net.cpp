@@ -540,3 +540,112 @@ TEST_CASE(worker_net_detail_field_dual_spelling_compat) {
     if (r_cap != unknown.fields.end() && r_low != unknown.fields.end())
         CHECK_EQ(r_cap->second, r_low->second);
 }
+
+// ---------- OSP-UI-01: connected-client roster ----------
+
+TEST_CASE(worker_net_clients_roster_lists_identities_roles_and_peers) {
+    NetHarness h;
+    // A standby worker heartbeat, a planner submission and a GUI monitor.
+    WorkerMessage beat = h.worker_side->base_for_test(MessageType::Hello);
+    beat.fields["role"] = "worker";
+    CHECK(h.worker_side->transact_for_test(beat).type == MessageType::Ack);
+    const std::string ref = h.vault.put("roster-job", allowlisted_request("roster-job"));
+    CHECK(h.client->submit("roster-job", ref, 0).type == MessageType::Ack);
+
+    WorkerClient monitor(
+        [&h](const WorkerMessage& m) { return h.transport->send(m); }, kToken,
+        "gui-monitor");
+    const WorkerMessage reply =
+        monitor.transact_for_test(monitor.base_for_test(MessageType::Clients));
+    CHECK(reply.type == MessageType::Ack);
+    const auto roster = decode_clients_reply(reply);
+    CHECK(roster.has_value());
+    CHECK_EQ(roster->size(), 3u);
+    bool saw_worker = false, saw_client = false, saw_monitor = false;
+    for (const auto& c : *roster) {
+        CHECK_EQ(c.peer, std::string("127.0.0.1"));
+        if (c.client_id == "worker-1") saw_worker = c.role == "worker";
+        if (c.client_id == "planner") saw_client = c.role == "client";
+        if (c.client_id == "gui-monitor") saw_monitor = c.role == "monitor";
+    }
+    CHECK(saw_worker);
+    CHECK(saw_client);
+    CHECK(saw_monitor);
+    // Workers sort first; the in-process view matches the wire view.
+    CHECK_EQ(roster->front().role, std::string("worker"));
+    CHECK_EQ(h.service.connected_clients().size(), 3u);
+}
+
+TEST_CASE(worker_net_clients_peer_field_cannot_be_spoofed) {
+    NetHarness h;
+    WorkerMessage hello = h.client->base_for_test(MessageType::Hello);
+    hello.fields[std::string(kWorkerPeerField)] = "10.9.9.9";
+    CHECK(h.client->transact_for_test(hello).type == MessageType::Ack);
+    const auto roster = h.service.connected_clients();
+    CHECK_EQ(roster.size(), 1u);
+    CHECK_EQ(roster.front().peer, std::string("127.0.0.1"));
+}
+
+TEST_CASE(worker_net_clients_unauthorised_not_listed_and_lease_counted) {
+    NetHarness h(std::chrono::milliseconds(5000));
+    WorkerTcpTransport::Config tc;
+    tc.host = "127.0.0.1";
+    tc.port = h.server.port();
+    WorkerTcpTransport t(tc);
+    WorkerClient intruder([&t](const WorkerMessage& m) { return t.send(m); },
+                          "wrong-token", "intruder");
+    CHECK(!intruder.hello());
+    const std::string ref = h.vault.put("lease-job", allowlisted_request("lease-job"));
+    CHECK(h.client->submit("lease-job", ref, 0).type == MessageType::Ack);
+    CHECK(h.worker_side->claim().type == MessageType::Ack);
+    const auto roster = h.service.connected_clients();
+    bool intruder_listed = false;
+    std::uint64_t worker_leases = 0;
+    for (const auto& c : roster) {
+        if (c.client_id == "intruder") intruder_listed = true;
+        if (c.client_id == "worker-1") worker_leases = c.active_leases;
+    }
+    CHECK(!intruder_listed);
+    CHECK_EQ(worker_leases, 1u);
+}
+
+TEST_CASE(worker_net_remote_mode_is_opt_in) {
+    NetHarness h;
+    CHECK(!h.server.remote_enabled());  // default bind stays loopback
+    // allow_remote keeps localhost working (same coordinator).
+    WorkerTcpTransport::Config tc;
+    tc.host = "localhost";
+    tc.port = h.server.port();
+    tc.allow_remote = true;
+    WorkerTcpTransport t(tc);
+    WorkerClient c([&t](const WorkerMessage& m) { return t.send(m); }, kToken,
+                   "remote-capable");
+    CHECK(c.hello());
+    // An invalid bind address is refused without binding.
+    PayloadVault v;
+    WorkerService::Config sc;
+    sc.auth_token = kToken;
+    WorkerService s(sc, v);
+    WorkerTcpServer::Config bad;
+    bad.bind_address = "not-an-ip";
+    WorkerTcpServer srv(s, bad);
+    CHECK(!srv.start());
+    CHECK(srv.last_error().find("not an IPv4") != std::string::npos);
+}
+
+TEST_CASE(worker_clients_reply_decoder_rejects_malformed_rosters) {
+    WorkerMessage m;
+    m.type = MessageType::Ack;
+    CHECK(!decode_clients_reply(m).has_value());  // no count
+    m.fields["count"] = "1";
+    CHECK(!decode_clients_reply(m).has_value());  // missing entry
+    m.fields["client.0"] = "only\ttwo";
+    CHECK(!decode_clients_reply(m).has_value());  // wrong arity
+    m.fields["client.0"] = "w1\t10.0.0.5\tworker\t3\t9\t1\t2";
+    const auto r = decode_clients_reply(m);
+    CHECK(r.has_value());
+    CHECK_EQ(r->front().peer, std::string("10.0.0.5"));
+    CHECK_EQ(r->front().results_submitted, 2u);
+    m.type = MessageType::Rejected;
+    CHECK(!decode_clients_reply(m).has_value());
+}

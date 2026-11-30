@@ -11,11 +11,15 @@
 //  * Opt-in only: nothing binds, listens or connects unless the caller
 //    constructs a WorkerTcpServer / WorkerTcpTransport explicitly. There
 //    is no autostart, no service installer and no public exposure.
-//  * Localhost-only: the server binds 127.0.0.1 with an ephemeral port
-//    (port 0); the client only connects to 127.0.0.1 or "localhost" and
-//    refuses any other host without connecting. Binding 0.0.0.0, TLS,
-//    persistent connections and multi-host deployment are explicitly out
-//    of scope for this milestone (see docs/WORKER-NETWORK.md).
+//  * Localhost by default: the server binds 127.0.0.1 with an ephemeral
+//    port (port 0); the client only connects to 127.0.0.1 or "localhost"
+//    and refuses any other host without connecting.
+//  * Remote is opt-in (OSP-UI-01): a server configured with an explicit
+//    non-loopback bind_address (e.g. 0.0.0.0) accepts remote peers, and a
+//    client configured with allow_remote=true connects to a named host.
+//    The shared token still gates every message; there is no TLS, so use
+//    remote mode only on a trusted LAN or through an SSH tunnel/VPN (see
+//    docs/WORKER-NETWORK.md).
 //  * Bounded: one request line + '\\n' per connection, replies are one
 //    line + '\\n'; lines over kWorkerMaxMessageBytes are rejected with
 //    resource-exhausted; recv/send timeouts bound every connection.
@@ -58,8 +62,10 @@ namespace osp {
 class WorkerTcpTransport {
   public:
     struct Config {
-        std::string host{"127.0.0.1"};  // only 127.0.0.1 / localhost
-        int port{0};                    // server's ephemeral port (> 0)
+        std::string host{"127.0.0.1"};  // 127.0.0.1 / localhost unless
+                                        // allow_remote is set
+        int port{0};                    // server's port (> 0)
+        bool allow_remote{false};       // opt-in: connect to other hosts
         std::chrono::milliseconds io_timeout{std::chrono::seconds(5)};
         std::size_t max_line_bytes{kWorkerMaxMessageBytes};
     };
@@ -97,6 +103,11 @@ class WorkerTcpServer {
         std::chrono::milliseconds accept_poll{std::chrono::milliseconds(50)};
         std::chrono::milliseconds io_timeout{std::chrono::seconds(5)};
         std::size_t max_line_bytes{kWorkerMaxMessageBytes};
+        // OSP-UI-01: IPv4 address to bind. Loopback by default; any other
+        // address (e.g. "0.0.0.0") is the explicit opt-in for remote
+        // peers. Port 0 picks an ephemeral port.
+        std::string bind_address{"127.0.0.1"};
+        int port{0};
     };
 
     // Two overloads instead of a defaulted Config argument: a default
@@ -121,7 +132,9 @@ class WorkerTcpServer {
     [[nodiscard]] bool running() const;
     // Actual ephemeral port (> 0 when running, 0 otherwise).
     [[nodiscard]] int port() const;
-    [[nodiscard]] std::string address() const { return "127.0.0.1"; }
+    [[nodiscard]] std::string address() const { return cfg_.bind_address; }
+    // True when bound to a non-loopback address (remote peers accepted).
+    [[nodiscard]] bool remote_enabled() const;
     [[nodiscard]] std::string last_error() const;
 
   private:

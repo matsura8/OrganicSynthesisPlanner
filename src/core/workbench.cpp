@@ -1010,22 +1010,35 @@ std::vector<WorkbenchEntry> make_synthetic_workbench_entries() {
         return e;
     };
 
+    // Atoms and bonds mirror each entry's SMILES label so the starters are
+    // single connected components (fragments=1) and encode/round-trip back
+    // to the labelled structure instead of disconnected atoms.
+    using BO = BondOrder;
+    auto b = [](int from, int to, BondOrder order = BondOrder::Single) {
+        return Bond{from, to, order, BondStereo::None};
+    };
     return {
         curated("wb-sm-a", "Workbench SM A", "CC(=O)O", StereoStatus::Absent,
                 {{"C", 0, false, {}}, {"C", 1, false, {}},
-                 {"O", 2, false, {}}, {"O", 3, false, {}}}),
+                 {"O", 2, false, {}}, {"O", 3, false, {}}},
+                {b(0, 1), b(1, 2, BO::Double), b(1, 3)}),
         curated("wb-sm-b", "Workbench SM B (stereo specified)",
                 "C[C@H](N)C(=O)O", StereoStatus::Specified,
                 {{"C", 0, false, {}}, {"C", 1, true, {"@@"}}, {"N", 2, false, {}},
-                 {"C", 3, false, {}}, {"O", 4, false, {}}, {"O", 5, false, {}}}),
+                 {"C", 3, false, {}}, {"O", 4, false, {}}, {"O", 5, false, {}}},
+                {b(0, 1), b(1, 2), b(1, 3), b(3, 4, BO::Double), b(3, 5)}),
         curated("wb-intermediate", "Workbench Intermediate", "CC(=O)OC",
                 StereoStatus::Unspecified,
                 {{"C", 0, false, {}}, {"C", 1, false, {}}, {"O", 2, false, {}},
-                 {"C", 3, true, {}}}),
+                 {"O", 3, false, {}}, {"C", 4, true, {}}},
+                {b(0, 1), b(1, 2, BO::Double), b(1, 3), b(3, 4)}),
         curated("wb-target", "Workbench Target (stereo unknown)", "CC(C)OC(=O)C",
                 StereoStatus::Unknown,
                 {{"C", 0, false, {}}, {"C", 1, true, {}}, {"C", 2, false, {}},
-                 {"O", 3, false, {}}, {"C", 4, false, {}}, {"O", 5, false, {}}}),
+                 {"O", 3, false, {}}, {"C", 4, false, {}}, {"O", 5, false, {}},
+                 {"C", 6, false, {}}},
+                {b(0, 1), b(1, 2), b(1, 3), b(3, 4), b(4, 5, BO::Double),
+                 b(4, 6)}),
     };
 }
 

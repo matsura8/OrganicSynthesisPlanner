@@ -115,12 +115,42 @@ ctest --test-dir build --output-on-failure
 On Linux host the Linux Release build and CTest are pending supervisor runs.
 Windows validation is pending.
 
+### Remote coordinator and roster (OSP-UI-01, opt-in)
+
+Remote use is now possible but never the default:
+
+- `osp_cli --worker-serve <bind-ip> <port>` runs a coordinator until
+  stopped. It needs `OSP_WORKER_TOKEN`; binding a non-loopback address
+  (e.g. `0.0.0.0`) is the explicit opt-in for remote peers and requires
+  a token of at least 12 characters.
+- `osp_cli --worker-join <host> <port> <client-id> [--beats N]` registers a
+  machine as a standby worker (hello heartbeat every 5 s,
+  `WorkerTcpTransport::Config::allow_remote = true`).
+- A new `clients` message returns the roster: every client heard from in
+  the last 60 s with its id, the peer address observed by the server (a
+  client-sent `_peer` field is always overwritten), its role
+  (worker/client/monitor), last-seen age, active leases and results.
+  Unauthorised messages never enter the roster; it is capped at 1024
+  entries.
+- The Qt Servers tab connects to a coordinator with host, port, token and
+  a client id, shows the number of connected remote clients (monitors such
+  as the GUI itself are counted separately) and their identities, and
+  refreshes every 5 s. Host, port and id are kept in the user's settings;
+  the token is never saved.
+
+Limits: there is no TLS, so remote mode belongs on a trusted LAN or behind
+an SSH tunnel/VPN. Payloads stay in the coordinator's process-local vault,
+so a joined remote worker is listed and heartbeats, but executing real jobs
+on another machine needs a payload-transfer step that is not implemented
+yet. Hermetic tests still bind loopback only.
+
 ### Not exercised here: anything beyond localhost (out of scope)
 
 No public bind, TLS, persistent connections, multi-host deployment,
 service installer, firewall change or live-engine run was performed or
-implemented in this milestone: the server binds `127.0.0.1` only, the
-client refuses non-localhost hosts, and external service startup plus
+implemented in OSP-COMPUTE-02: by default the server binds `127.0.0.1`
+and the client refuses non-localhost hosts (the OSP-UI-01 opt-in above is
+the only exception), and external service startup plus
 public network exposure stay outside development by design. Live
 single-point engine runs stay manual and out-of-tree as in
 `docs/EXTERNAL-ENGINES.md`. Demo tokens (`demo-token`, `net-test-token`)

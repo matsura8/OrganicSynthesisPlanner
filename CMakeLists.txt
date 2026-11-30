@@ -17,7 +17,9 @@ option(OSP_BUILD_TESTS "Build the CTest checks" ON)
 option(OSP_WITH_CUDA   "Build the optional native CUDA device probe (requires a CUDA Toolkit + nvcc)" OFF)
 
 if(OSP_BUILD_GUI)
-  find_package(Qt6 CONFIG QUIET COMPONENTS Widgets)
+  # Network is optional: it powers the AI-server health check in the
+  # Servers tab (OSP-UI-01); without it that check reports "not built".
+  find_package(Qt6 CONFIG QUIET COMPONENTS Widgets OPTIONAL_COMPONENTS Network)
   if(NOT Qt6_FOUND)
     message(WARNING "OSP_BUILD_GUI=ON but Qt6 was not found - the GUI shell is skipped.")
   endif()

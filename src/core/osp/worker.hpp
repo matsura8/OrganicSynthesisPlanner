@@ -90,6 +90,7 @@ enum class MessageType : std::uint8_t {
     Result,       // worker submits a result with its lease id
     Ack,          // service accepted a message
     Rejected,     // service refused a message (reason included)
+    Clients,      // monitor asks for the connected-client roster (OSP-UI-01)
 };
 
 [[nodiscard]] constexpr std::string_view to_string(MessageType t) noexcept {
@@ -103,6 +104,7 @@ enum class MessageType : std::uint8_t {
         case MessageType::Result:  return "result";
         case MessageType::Ack:     return "ack";
         case MessageType::Rejected: return "rejected";
+        case MessageType::Clients: return "clients";
     }
     return "invalid";
 }
@@ -157,6 +159,32 @@ struct WorkerMessage {
 // Decode returns nullopt on malformed input (never a partial guess).
 [[nodiscard]] std::string encode_message(const WorkerMessage& msg);
 [[nodiscard]] std::optional<WorkerMessage> decode_message(std::string_view line);
+
+// ---------- connected-client roster (OSP-UI-01) ----------
+
+// One client the coordinator has heard from recently. Identity is the
+// self-declared client_id plus the peer address the TCP server observed
+// (set by the server, never trusted from the wire). Role is derived from
+// the messages seen: "worker" (claims/renews/results), "client" (submits,
+// cancels, status) or "monitor" (only roster queries / hellos).
+struct ConnectedClient {
+    std::string client_id;
+    std::string peer;              // "a.b.c.d" or "local" (in-process)
+    std::string role;              // worker | client | monitor
+    long long seconds_since_seen{0};
+    std::uint64_t messages{0};
+    std::uint64_t active_leases{0};
+    std::uint64_t results_submitted{0};
+};
+
+// Wire field carrying the server-observed peer address. The TCP server
+// overwrites it on every request so clients cannot spoof it.
+inline constexpr std::string_view kWorkerPeerField = "_peer";
+
+// Decode the roster from a Clients Ack (fields "count" + "client.N").
+// Returns nullopt when the reply is not a well-formed roster.
+[[nodiscard]] std::optional<std::vector<ConnectedClient>> decode_clients_reply(
+    const WorkerMessage& reply);
 
 // ---------- payload vault (privacy by default) ----------
 
@@ -272,6 +300,12 @@ class WorkerService {
 
     [[nodiscard]] std::string_view service_name() const { return cfg_.service_name; }
 
+    // Clients heard from within `window` (OSP-UI-01), sorted by role then
+    // id. Monitors are included so the roster is complete; callers that
+    // count remote participants skip role == "monitor".
+    [[nodiscard]] std::vector<ConnectedClient> connected_clients(
+        std::chrono::seconds window = std::chrono::seconds(60)) const;
+
   private:
     enum class TrackedState : std::uint8_t {
         WaitingPayload,  // submitted, payload ref not yet resolvable
@@ -302,6 +336,18 @@ class WorkerService {
     bool authorised(const WorkerMessage& msg) const;
     [[nodiscard]] TrackedJob* find_locked(std::string_view job_id);
     void expire_leases_locked(std::chrono::steady_clock::time_point now);
+    void note_client_locked(const WorkerMessage& msg);
+    [[nodiscard]] std::vector<ConnectedClient> roster_locked(
+        std::chrono::seconds window) const;
+
+    struct ClientRecord {
+        std::string peer;
+        std::string role;
+        std::chrono::steady_clock::time_point last_seen{};
+        std::uint64_t messages{0};
+        std::uint64_t results{0};
+    };
+    std::map<std::string, ClientRecord> clients_;  // keyed by client_id
 
     Config cfg_;
     PayloadVault& vault_;

@@ -154,5 +154,5 @@ groups/conditions/byproducts/separation and step notes. Same
 - Unsupported techniques appear only when labile/sensitive flags are set
   (exercised in tests via synthetic rows); approved `mol-target` routes
   show feasible/limited/infeasible/unknown.
-- GUI search does not auto-refresh on every workbench keystroke; use
-  `Refresh targets` after edits.
+- The GUI Routes tab re-pulls its target list whenever the workbench
+  entries change (OSP-UI-01); there is no manual refresh step.

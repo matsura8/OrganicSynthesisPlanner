@@ -954,8 +954,30 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
             r.fields["Detail"] = job->detail;
             r.fields["detail"] = job->detail;
             r.fields["claim_count"] = std::to_string(job->claim_count);
-            if (job->result)
+            if (job->result) {
                 r.fields["result_status"] = to_string(job->result->status);
+                // OSP-ENGINE-01: energies and engine detail for remote callers.
+                std::string energies;
+                for (const auto& en : job->result->energies) {
+                    if (!energies.empty()) energies += ", ";
+                    energies += en.species_id + "=";
+                    if (en.energy_kj_per_mol.known()) {
+                        std::ostringstream os;
+                        os.setf(std::ios::fixed);
+                        os.precision(2);
+                        os << *en.energy_kj_per_mol.value;
+                        energies += os.str() + " kJ/mol";
+                    } else {
+                        energies += "unknown";
+                    }
+                }
+                if (!energies.empty()) r.fields["result_energies"] = energies;
+                if (!job->result->engine_version.empty())
+                    r.fields["result_engine"] = std::string(to_string(job->result->engine)) +
+                                                " " + job->result->engine_version;
+                if (!job->result->detail.empty())
+                    r.fields["result_detail"] = job->result->detail;
+            }
             return r;
         }
         case MessageType::Result: {

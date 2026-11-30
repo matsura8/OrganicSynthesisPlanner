@@ -736,3 +736,23 @@ TEST_CASE(worker_synthetic_runner_is_deterministic_and_labelled) {
     CHECK(*a.energies[0].energy_kj_per_mol.value == *b.energies[0].energy_kj_per_mol.value);
     CHECK(a.energies[0].energy_kj_per_mol.source.find("synthetic") != std::string::npos);
 }
+
+TEST_CASE(worker_status_reports_result_energies_and_detail) {
+    PayloadVault v;
+    WorkerService::Config cfg;
+    cfg.auth_token = kToken;
+    cfg.payload_transfer = true;
+    WorkerService service(cfg, v);
+    LoopbackTransport t(service);
+    WorkerClient client(t, kToken, "planner");
+    CHECK(client.submit_inline("st-1", allowlisted_request("st-1-req"), 0).type ==
+          MessageType::Ack);
+    PayloadVault wv;
+    WorkerAgent agent([&t](const WorkerMessage& m) { return t.send(m); }, kToken, "w",
+                      wv, make_synthetic_engine_run());
+    CHECK(agent.poll_once().result_accepted);
+    const auto st = client.status("st-1");
+    CHECK(st.fields.at("result_energies").find("bench-h2o=") != std::string::npos);
+    CHECK(st.fields.at("result_engine").find("osp-synthetic-runner-1") != std::string::npos);
+    CHECK(st.fields.count("result_detail") == 1);
+}

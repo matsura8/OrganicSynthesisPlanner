@@ -33,8 +33,9 @@ add_executable(osp_tests
   test_release.cpp
   test_geometry.cpp
   test_structure_check.cpp
+  test_xtb_runner.cpp
 )
-target_link_libraries(osp_tests PRIVATE osp_core)
+target_link_libraries(osp_tests PRIVATE osp_core osp_engines)
 if(MSVC)
   target_compile_options(osp_tests PRIVATE /W4 /utf-8)
 else()

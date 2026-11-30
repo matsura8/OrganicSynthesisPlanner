@@ -46,6 +46,8 @@
 #include "core/osp/release.hpp"
 #include "core/osp/geometry.hpp"
 #include "core/osp/structure_check.hpp"
+#include "engines/osp/xtb_runner.hpp"
+#include <filesystem>
 
 namespace {
 
@@ -101,8 +103,11 @@ void print_usage() {
         "       osp_cli --worker-serve <bind-ip> <port>  (compute coordinator;\n"
         "                 needs OSP_WORKER_TOKEN; 0.0.0.0 accepts remote peers)\n"
         "                 add --payload-transfer to ship jobs to remote workers\n"
-        "       osp_cli --worker-join <host> <port> <client-id> [--run synthetic]\n"
-        "                 [--beats N]  (standby heartbeat, or execute claimed jobs)\n"
+        "       osp_cli --worker-join <host> <port> <client-id> [--run synthetic|xtb]\n"
+        "                 [--xtb PATH] [--scratch DIR] [--threads N] [--beats N]\n"
+        "                 (standby heartbeat, or execute claimed jobs)\n"
+        "       osp_cli --xtb-probe  (locate xtb, list species with geometries)\n"
+        "       osp_cli --xtb-run <species,...> [gfn1|gfn2]  (local xtb single points)\n"
         "       osp_cli --worker-submit <host> <port> <job-id> <engine> <method> <species,...>\n"
         "       osp_cli --worker-status <host> <port> <job-id>\n"
         "       osp_cli --geometry <SMILES|starters>  (optimised bond lengths/angles)\n"
@@ -1234,9 +1239,19 @@ int run_worker_status(const std::string& host, int port, const std::string& job_
 // Join a coordinator as a standby worker: hello heartbeats every 5 s so
 // the coordinator lists this host. Job execution stays with agents that
 // hold the payloads locally (the payload vault is process-local).
+// OSP-ENGINE-01: xtb runner options from the command line / environment.
+osp::XtbRunnerOptions xtb_options(const std::string& xtb_path, const std::string& scratch,
+                                  int threads) {
+    osp::XtbRunnerOptions opt;
+    opt.xtb_path = osp::locate_xtb(xtb_path).value_or("");
+    opt.scratch_root = scratch.empty() ? osp::default_xtb_scratch_root() : scratch;
+    opt.threads = threads > 0 ? threads : 1;
+    return opt;
+}
+
 int run_worker_join(const std::string& host, const std::string& port_text,
                     const std::string& client_id, int beats,
-                    const std::string& runner) {
+                    const std::string& runner, const osp::XtbRunnerOptions& xtb) {
     int port = 0;
     try {
         port = std::stoi(port_text);
@@ -1250,16 +1265,26 @@ int run_worker_join(const std::string& host, const std::string& port_text,
     tc.allow_remote = true;
     tc.io_timeout = std::chrono::seconds(3);
     osp::WorkerTcpTransport transport(tc);
-    if (runner == "synthetic") {
+    if (runner == "synthetic" || runner == "xtb") {
         // Execute claimed jobs (payloads arrive with the claim when the
-        // coordinator has payload transfer on) with the synthetic runner.
+        // coordinator has payload transfer on) with the chosen runner.
+        if (runner == "xtb") {
+            if (xtb.xtb_path.empty()) {
+                std::cerr << "xtb not found: pass --xtb <path>, set OSP_XTB or add xtb "
+                             "to PATH\n";
+                return 2;
+            }
+            std::cout << osp::probe_xtb(xtb) << "\nscratch: " << xtb.scratch_root
+                      << "\n";
+        }
         osp::PayloadVault local_vault;
         osp::WorkerAgent agent(
             [&transport](const osp::WorkerMessage& m) { return transport.send(m); },
             worker_token_from_env(), client_id, local_vault,
-            osp::make_synthetic_engine_run());
+            runner == "xtb" ? osp::make_xtb_engine_run(xtb)
+                            : osp::make_synthetic_engine_run());
         std::cout << "worker " << client_id << " polling " << host << ":"
-                  << port << " (runner: synthetic)\n" << std::flush;
+                  << port << " (runner: " << runner << ")\n" << std::flush;
         for (int n = 0; beats <= 0 || n < beats; ++n) {
             const auto out = agent.poll_once();
             if (out.had_work || out.detail.rfind("claim rejected", 0) == 0)
@@ -1272,7 +1297,7 @@ int run_worker_join(const std::string& host, const std::string& port_text,
     }
     if (!runner.empty()) {
         std::cerr << "unknown runner '" << runner
-                  << "' (supported: synthetic)\n";
+                  << "' (supported: synthetic, xtb)\n";
         return 2;
     }
     osp::WorkerMessage hello;
@@ -1717,19 +1742,19 @@ int main(int argc, char** argv) {
             return run_worker_serve(bind, port, transfer);
         }
         if (a == "--worker-join") {
-            std::string host, port, id, beats = "0", runner;
+            std::string host, port, id, beats = "0", runner, xtb_path, scratch, threads = "1";
             if (!next(host) || !next(port) || !next(id)) return 2;
             while (i + 1 < argc) {
                 const std::string_view opt = argv[i + 1];
-                if (opt == "--beats") {
-                    ++i;
-                    if (!next(beats)) return 2;
-                } else if (opt == "--run") {
-                    ++i;
-                    if (!next(runner)) return 2;
-                } else {
-                    break;
-                }
+                std::string* slot = opt == "--beats"     ? &beats
+                                      : opt == "--run"     ? &runner
+                                      : opt == "--xtb"     ? &xtb_path
+                                      : opt == "--scratch" ? &scratch
+                                      : opt == "--threads" ? &threads
+                                                           : nullptr;
+                if (!slot) break;
+                ++i;
+                if (!next(*slot)) return 2;
             }
             int n = 0;
             try {
@@ -1737,7 +1762,48 @@ int main(int argc, char** argv) {
             } catch (const std::exception&) {
                 return 2;
             }
-            return run_worker_join(host, port, id, n, runner);
+            int nthreads = 1;
+            try {
+                nthreads = std::stoi(threads);
+            } catch (const std::exception&) {
+                return 2;
+            }
+            return run_worker_join(host, port, id, n, runner,
+                                   xtb_options(xtb_path, scratch, nthreads));
+        }
+        if (a == "--xtb-probe") {
+            const auto opt = xtb_options("", "", 1);
+            std::cout << osp::probe_xtb(opt) << "\n";
+            std::cout << "species with reference geometries:";
+            for (const auto& s : osp::species_with_geometry()) std::cout << " " << s;
+            std::cout << "\nprovenance: " << osp::xtb_runner_provenance() << "\n";
+            return opt.xtb_path.empty() ? 1 : 0;
+        }
+        if (a == "--xtb-run") {
+            // Local single job through the same EngineRun the worker uses.
+            std::string species, method = "gfn2";
+            if (!next(species)) return 2;
+            if (i + 1 < argc && argv[i + 1][0] != '-') method = argv[++i];
+            const auto opt = xtb_options("", "", 1);
+            osp::CalcRequest req;
+            req.engine = osp::EngineKind::Xtb;
+            req.method = method;
+            req.charge_spin = "0 / singlet";
+            req.solvent_model = "gas";
+            req.request_id = "cli-xtb-run";
+            for (std::size_t s = 0, e; s <= species.size(); s = e + 1) {
+                e = species.find(',', s);
+                if (e == std::string::npos) e = species.size();
+                if (e > s) req.species_ids.push_back(species.substr(s, e - s));
+            }
+            const auto res = osp::make_xtb_engine_run(opt)(req);
+            std::cout << "status: " << osp::to_string(res.status) << "\n"
+                      << "detail: " << res.detail << "\n"
+                      << "wall: " << res.wall_seconds << " s\n";
+            for (const auto& en : res.energies)
+                std::cout << en.species_id << ": " << *en.energy_kj_per_mol.value
+                          << " kJ/mol  [" << en.energy_kj_per_mol.source << "]\n";
+            return res.status == osp::CalcStatus::Completed ? 0 : 1;
         }
         if (a == "--worker-submit" || a == "--worker-status") {
             std::string host, port, job;

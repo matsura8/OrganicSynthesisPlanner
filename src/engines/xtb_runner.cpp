@@ -1,0 +1,602 @@
+// Organic Synthesis Planner - real xtb engine runner (OSP-ENGINE-01).
+// SPDX-License-Identifier: Apache-2.0
+//
+// See osp/xtb_runner.hpp. Reference geometries are standard experimental /
+// literature equilibrium structures (bond lengths and angles from the NIST
+// CCCBDB experimental geometry tables), written out with explicit hydrogens.
+#include "engines/osp/xtb_runner.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <system_error>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+#endif
+
+namespace osp {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+std::string read_file(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream os;
+    os << in.rdbuf();
+    return os.str();
+}
+
+std::string env_value(const char* name) {
+#ifdef _MSC_VER
+#pragma warning(suppress : 4996)  // read-only lookup
+#endif
+    const char* v = std::getenv(name);
+    return v ? std::string(v) : std::string();
+}
+
+#ifdef _WIN32
+std::wstring widen(const std::string& s) {
+    if (s.empty()) return std::wstring();
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()),
+                                      nullptr, 0);
+    std::wstring w(static_cast<std::size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+
+// MSVCRT argv quoting: wrap in quotes when needed, double backslashes that
+// precede a quote, escape embedded quotes.
+std::wstring quote_arg(const std::wstring& a) {
+    if (!a.empty() && a.find_first_of(L" \t\n\v\"") == std::wstring::npos) return a;
+    std::wstring out = L"\"";
+    for (std::size_t i = 0;; ++i) {
+        std::size_t backslashes = 0;
+        while (i < a.size() && a[i] == L'\\') {
+            ++i;
+            ++backslashes;
+        }
+        if (i == a.size()) {
+            out.append(backslashes * 2, L'\\');
+            break;
+        }
+        if (a[i] == L'"') {
+            out.append(backslashes * 2 + 1, L'\\');
+            out.push_back(L'"');
+        } else {
+            out.append(backslashes, L'\\');
+            out.push_back(a[i]);
+        }
+    }
+    out.push_back(L'"');
+    return out;
+}
+
+HANDLE open_inheritable(const std::string& path, bool write) {
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    return CreateFileW(widen(path).c_str(), write ? GENERIC_WRITE : GENERIC_READ,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                       write ? CREATE_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                       nullptr);
+}
+
+// Current environment plus overrides, as a sorted Unicode block.
+std::wstring build_env_block(const std::vector<std::pair<std::string, std::string>>& extra) {
+    std::map<std::wstring, std::wstring, std::less<>> vars;
+    LPWCH env = GetEnvironmentStringsW();
+    for (LPWCH p = env; p && *p; p += wcslen(p) + 1) {
+        std::wstring kv(p);
+        const auto eq = kv.find(L'=', 1);  // keys like "=C:" start with '='
+        if (eq == std::wstring::npos) continue;
+        vars[kv.substr(0, eq)] = kv.substr(eq + 1);
+    }
+    if (env) FreeEnvironmentStringsW(env);
+    for (const auto& [k, v] : extra) {
+        const std::wstring wk = widen(k);
+        for (auto it = vars.begin(); it != vars.end();) {
+            if (_wcsicmp(it->first.c_str(), wk.c_str()) == 0)
+                it = vars.erase(it);
+            else
+                ++it;
+        }
+        vars[wk] = widen(v);
+    }
+    std::wstring block;
+    for (const auto& [k, v] : vars) {
+        block += k + L"=" + v;
+        block.push_back(L'\0');
+    }
+    block.push_back(L'\0');
+    return block;
+}
+#endif
+
+}  // namespace
+
+ProcessOutcome run_process(const ProcessSpec& spec) {
+    ProcessOutcome out;
+    const auto t0 = std::chrono::steady_clock::now();
+    auto elapsed = [&] {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    };
+    if (spec.executable.empty() || spec.argv.empty()) {
+        out.error = "no executable or argv";
+        return out;
+    }
+#ifdef _WIN32
+    std::wstring cmd;
+    for (std::size_t i = 0; i < spec.argv.size(); ++i) {
+        if (i) cmd.push_back(L' ');
+        cmd += quote_arg(widen(spec.argv[i]));
+    }
+    HANDLE hout = open_inheritable(spec.stdout_path, true);
+    HANDLE herr = open_inheritable(spec.stderr_path, true);
+    HANDLE hin = open_inheritable("NUL", false);
+    if (hout == INVALID_HANDLE_VALUE || herr == INVALID_HANDLE_VALUE) {
+        out.error = "could not create output capture files";
+        for (HANDLE h : {hout, herr, hin})
+            if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        return out;
+    }
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = hout;
+    si.hStdError = herr;
+    si.hStdInput = hin;
+    PROCESS_INFORMATION pi{};
+    std::wstring env = build_env_block(spec.env);
+    std::vector<wchar_t> cmdbuf(cmd.begin(), cmd.end());
+    cmdbuf.push_back(L'\0');
+    const BOOL ok = CreateProcessW(widen(spec.executable).c_str(), cmdbuf.data(), nullptr,
+                                   nullptr, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                                   env.data(), widen(spec.working_dir).c_str(), &si, &pi);
+    CloseHandle(hout);
+    CloseHandle(herr);
+    if (hin != INVALID_HANDLE_VALUE) CloseHandle(hin);
+    if (!ok) {
+        out.error = "CreateProcess failed, error=" + std::to_string(GetLastError());
+        return out;
+    }
+    out.started = true;
+    const DWORD wait = WaitForSingleObject(
+        pi.hProcess, spec.timeout_ms > 0 ? static_cast<DWORD>(spec.timeout_ms) : INFINITE);
+    if (wait == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 5000);
+        out.timed_out = true;
+    }
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    out.exit_code = static_cast<int>(code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+#else
+    int report[2];
+    if (pipe(report) != 0) {
+        out.error = "pipe() failed";
+        return out;
+    }
+    fcntl(report[1], F_SETFD, FD_CLOEXEC);
+    std::vector<std::string> args = spec.argv;
+    std::vector<char*> argvp;
+    for (auto& a : args) argvp.push_back(a.data());
+    argvp.push_back(nullptr);
+    const pid_t pid = fork();
+    if (pid < 0) {
+        close(report[0]);
+        close(report[1]);
+        out.error = "fork() failed";
+        return out;
+    }
+    if (pid == 0) {
+        close(report[0]);
+        auto fail = [&](int stage) {
+            const int err[2] = {stage, errno};
+            (void)!write(report[1], err, sizeof(err));
+            _exit(127);
+        };
+        if (!spec.working_dir.empty() && chdir(spec.working_dir.c_str()) != 0) fail(1);
+        const int fo = open(spec.stdout_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        const int fe = open(spec.stderr_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        const int fi = open("/dev/null", O_RDONLY);
+        if (fo < 0 || fe < 0 || fi < 0) fail(2);
+        dup2(fi, 0);
+        dup2(fo, 1);
+        dup2(fe, 2);
+        for (const auto& [k, v] : spec.env) setenv(k.c_str(), v.c_str(), 1);
+        execv(spec.executable.c_str(), argvp.data());
+        fail(3);
+    }
+    close(report[1]);
+    int err[2] = {0, 0};
+    const ssize_t n = read(report[0], err, sizeof(err));
+    close(report[0]);
+    if (n == static_cast<ssize_t>(sizeof(err))) {
+        int status = 0;
+        waitpid(pid, &status, 0);
+        out.error = std::string(err[0] == 1   ? "chdir"
+                                : err[0] == 2 ? "opening capture files"
+                                              : "exec") +
+                    " failed: " + std::strerror(err[1]);
+        return out;
+    }
+    out.started = true;
+    int status = 0;
+    for (;;) {
+        const pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid) break;
+        if (r < 0) {
+            out.error = "waitpid() failed";
+            break;
+        }
+        if (spec.timeout_ms > 0 && elapsed() * 1000.0 > static_cast<double>(spec.timeout_ms)) {
+            kill(pid, SIGKILL);
+            waitpid(pid, &status, 0);
+            out.timed_out = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    out.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+#endif
+    out.wall_seconds = elapsed();
+    return out;
+}
+
+std::optional<std::string> locate_xtb(std::string_view explicit_path) {
+    auto usable = [](const fs::path& p) {
+        std::error_code ec;
+        if (!fs::is_regular_file(p, ec)) return false;
+        if (!is_allowlisted_executable(EngineKind::Xtb, p.filename().string())) return false;
+#ifndef _WIN32
+        if (access(p.c_str(), X_OK) != 0) return false;
+#endif
+        return true;
+    };
+    if (!explicit_path.empty()) {
+        const fs::path p{std::string(explicit_path)};
+        if (usable(p)) return fs::absolute(p).string();
+        return std::nullopt;
+    }
+    const std::string env = env_value("OSP_XTB");
+    if (!env.empty() && usable(fs::path(env))) return fs::absolute(fs::path(env)).string();
+    const std::string path = env_value("PATH");
+#ifdef _WIN32
+    const char sep = ';';
+    const char* names[] = {"xtb.exe", "xtb"};
+#else
+    const char sep = ':';
+    const char* names[] = {"xtb"};
+#endif
+    std::size_t start = 0;
+    while (start <= path.size()) {
+        const std::size_t end = path.find(sep, start);
+        const std::string dir = path.substr(start, end == std::string::npos ? std::string::npos
+                                                                             : end - start);
+        if (!dir.empty())
+            for (const char* n : names) {
+                const fs::path cand = fs::path(dir) / n;
+                if (usable(cand)) return cand.string();
+            }
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return std::nullopt;
+}
+
+std::string default_xtb_scratch_root() {
+    std::error_code ec;
+    auto acceptable = [](const std::string& p) {
+        return !p.empty() && validate_scratch_path(p, p).empty();
+    };
+    fs::path temp = fs::temp_directory_path(ec);
+    if (!ec) {
+        const fs::path canon = fs::canonical(temp, ec);  // resolves 8.3 names
+        if (!ec) temp = canon;
+        const std::string cand = (temp / "osp-xtb").string();
+        if (acceptable(cand)) return cand;
+    }
+    const std::string fallback = (fs::current_path(ec) / "osp-xtb-scratch").string();
+    return acceptable(fallback) ? fallback : std::string("osp-xtb-scratch");
+}
+
+std::optional<std::string> species_xyz(std::string_view id) {
+    // Experimental equilibrium geometries (Angstrom), explicit hydrogens.
+    static const std::map<std::string, std::string, std::less<>> kXyz = {
+        {"bench-h2", "2\nH2 (r 0.741)\nH 0.000000 0.000000 0.000000\n"
+                     "H 0.000000 0.000000 0.741400\n"},
+        {"bench-h2o", "3\nwater (r 0.957, 104.5 deg)\nO 0.000000 0.000000 0.117300\n"
+                      "H 0.000000 0.757200 -0.469200\nH 0.000000 -0.757200 -0.469200\n"},
+        {"bench-nh3", "4\nammonia (r 1.012, 106.7 deg)\nN 0.000000 0.000000 0.116200\n"
+                      "H 0.000000 0.937700 -0.271100\nH 0.812100 -0.468800 -0.271100\n"
+                      "H -0.812100 -0.468800 -0.271100\n"},
+        {"bench-ch4", "5\nmethane (r 1.087)\nC 0.000000 0.000000 0.000000\n"
+                      "H 0.627600 0.627600 0.627600\nH -0.627600 -0.627600 0.627600\n"
+                      "H -0.627600 0.627600 -0.627600\nH 0.627600 -0.627600 -0.627600\n"},
+        {"bench-co2", "3\ncarbon dioxide (r 1.160)\nC 0.000000 0.000000 0.000000\n"
+                      "O 0.000000 0.000000 1.160000\nO 0.000000 0.000000 -1.160000\n"},
+        {"bench-hcn", "3\nhydrogen cyanide\nH 0.000000 0.000000 -1.064000\n"
+                      "C 0.000000 0.000000 0.000000\nN 0.000000 0.000000 1.156000\n"},
+        {"bench-formaldehyde",
+         "4\nformaldehyde\nC 0.000000 0.000000 0.000000\nO 0.000000 0.000000 1.205000\n"
+         "H 0.000000 0.944900 -0.584700\nH 0.000000 -0.944900 -0.584700\n"},
+        {"bench-ethene",
+         "6\nethene\nC 0.000000 0.000000 0.667000\nC 0.000000 0.000000 -0.667000\n"
+         "H 0.000000 0.923000 1.238000\nH 0.000000 -0.923000 1.238000\n"
+         "H 0.000000 0.923000 -1.238000\nH 0.000000 -0.923000 -1.238000\n"},
+        {"bench-ethyne",
+         "4\nethyne\nC 0.000000 0.000000 0.601500\nC 0.000000 0.000000 -0.601500\n"
+         "H 0.000000 0.000000 1.663500\nH 0.000000 0.000000 -1.663500\n"},
+        {"bench-ethane",
+         "8\nethane (staggered)\nC 0.000000 0.000000 0.765000\nC 0.000000 0.000000 -0.765000\n"
+         "H 1.019000 0.000000 1.160000\nH -0.509500 0.882500 1.160000\n"
+         "H -0.509500 -0.882500 1.160000\nH -1.019000 0.000000 -1.160000\n"
+         "H 0.509500 -0.882500 -1.160000\nH 0.509500 0.882500 -1.160000\n"},
+        {"bench-methanol",
+         "6\nmethanol\nC -0.046700 0.662600 0.000000\nO -0.046700 -0.757000 0.000000\n"
+         "H -1.086800 0.972600 0.000000\nH 0.437700 1.078000 0.886200\n"
+         "H 0.437700 1.078000 -0.886200\nH 0.857100 -1.063400 0.000000\n"},
+    };
+    const auto it = kXyz.find(id);
+    if (it == kXyz.end()) return std::nullopt;
+    return it->second;
+}
+
+std::vector<std::string> species_with_geometry() {
+    return {"bench-h2",  "bench-h2o",          "bench-nh3",    "bench-ch4",
+            "bench-co2", "bench-hcn",          "bench-formaldehyde",
+            "bench-ethene", "bench-ethyne",    "bench-ethane", "bench-methanol"};
+}
+
+ExternalResult parse_xtb_run_output(std::string_view so, std::string_view se, int exit_code,
+                                    std::string_view request_id) {
+    ExternalResult r;
+    r.request_id = std::string(request_id);
+    r.engine = EngineKind::Xtb;
+    r.units = "Hartree";
+    r.stdout_text = std::string(so);
+    r.stderr_text = std::string(se);
+    // Version: "* xtb version 6.8.0 (conda-forge) ..."
+    if (const auto at = so.find("xtb version"); at != std::string_view::npos) {
+        std::string_view rest = so.substr(at + 11);
+        while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
+        const auto end = rest.find_first_of(" \r\n");
+        r.engine_version = std::string(rest.substr(0, end));
+    }
+    auto has = [&](std::string_view t) {
+        return so.find(t) != std::string_view::npos || se.find(t) != std::string_view::npos;
+    };
+    if (has("did not converge") || has("cannot be satisfied")) {
+        r.status = RunnerStatus::Failed;
+        r.convergence = ConvergenceState::NotConverged;
+        r.detail = "xtb SCC did not converge - energy kept unknown";
+        return r;
+    }
+    if (exit_code != 0 || has("abnormal termination") || !has("normal termination")) {
+        r.status = RunnerStatus::Failed;
+        r.convergence = ConvergenceState::Unknown;
+        std::string tail(se.substr(se.size() > 300 ? se.size() - 300 : 0));
+        r.detail = "xtb exited with code " + std::to_string(exit_code) +
+                   " without normal termination: " + tail;
+        return r;
+    }
+    // "| TOTAL ENERGY   -5.070370764545 Eh   |"
+    std::optional<double> energy;
+    if (const auto at = so.find("TOTAL ENERGY"); at != std::string_view::npos) {
+        std::string line(so.substr(at + 12, so.find('\n', at) - at - 12));
+        std::istringstream is(line);
+        double v = 0.0;
+        std::string unit;
+        if (is >> v >> unit && unit == "Eh") energy = v;
+    }
+    if (!has("convergence criteria satisfied") || !energy) {
+        r.status = RunnerStatus::InvalidOutput;
+        r.convergence = ConvergenceState::Unknown;
+        r.detail = "xtb log lacks a converged TOTAL ENERGY (Eh) line";
+        return r;
+    }
+    r.status = RunnerStatus::Completed;
+    r.convergence = ConvergenceState::Converged;
+    r.energy = TriValue<double>{*energy, "engine:xtb " + r.engine_version + " live run"};
+    r.detail = "xtb " + r.engine_version + " total energy (Hartree, live single point)";
+    return r;
+}
+
+ExternalRunner make_process_runner(const XtbRunnerOptions& opt) {
+    return [opt](const RunnerInvocation& inv) -> ExternalResult {
+        ExternalResult r;
+        r.request_id = inv.request_id;
+        r.engine = inv.engine;
+        r.units = "Hartree";
+        if (opt.xtb_path.empty()) {
+            r.status = RunnerStatus::EngineUnavailable;
+            r.detail = "xtb executable not found on this worker (set OSP_XTB or PATH)";
+            return r;
+        }
+        std::error_code ec;
+        fs::create_directories(inv.scratch_dir, ec);
+        if (ec) {
+            r.status = RunnerStatus::EngineUnavailable;
+            r.detail = "could not create scratch directory: " + ec.message();
+            return r;
+        }
+        const fs::path dir(inv.scratch_dir);
+        {
+            std::ofstream in(dir / inv.input_name, std::ios::binary);
+            in << inv.input_text;
+        }
+        ProcessSpec spec;
+        spec.executable = opt.xtb_path;
+        spec.argv = inv.argv;
+        spec.working_dir = dir.string();
+        spec.stdout_path = (dir / "xtb.out").string();
+        spec.stderr_path = (dir / "xtb.err").string();
+        spec.timeout_ms = inv.timeout_ms;
+        spec.env = {{"OMP_NUM_THREADS", std::to_string(std::max(1, opt.threads))},
+                    {"OMP_STACKSIZE", "512M"}};
+        const ProcessOutcome po = run_process(spec);
+        if (!po.started) {
+            r.status = RunnerStatus::EngineUnavailable;
+            r.detail = "xtb could not be started: " + po.error;
+        } else if (po.timed_out) {
+            r.status = RunnerStatus::Timeout;
+            r.detail = "xtb killed after the " + std::to_string(inv.timeout_ms) + " ms timeout";
+        } else {
+            r = parse_xtb_run_output(read_file(spec.stdout_path), read_file(spec.stderr_path),
+                                     po.exit_code, inv.request_id);
+        }
+        r.wall_seconds = po.wall_seconds;
+        if (!opt.keep_scratch) fs::remove_all(dir, ec);
+        return r;
+    };
+}
+
+namespace {
+
+std::string lower(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
+
+bool parse_charge_spin(const std::string& text, int& charge, int& mult) {
+    std::istringstream is(text);
+    std::string slash, word;
+    if (!(is >> charge >> slash >> word) || slash != "/") return false;
+    static const std::map<std::string, int> kMult = {
+        {"singlet", 1}, {"doublet", 2}, {"triplet", 3}, {"quartet", 4}, {"quintet", 5}};
+    const auto it = kMult.find(lower(word));
+    if (it == kMult.end()) return false;
+    mult = it->second;
+    return true;
+}
+
+std::string safe_key(const std::string& id, std::size_t index) {
+    std::string k;
+    for (char c : id)
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_')
+            k.push_back(c);
+    if (k.size() > 48) k.resize(48);
+    if (k.empty()) k = "job";
+    return k + "-" + std::to_string(index);
+}
+
+}  // namespace
+
+EngineRun make_xtb_engine_run(const XtbRunnerOptions& opt, ExternalRunner runner) {
+    if (!runner) runner = make_process_runner(opt);
+    return [opt, runner](const CalcRequest& req) -> CalcResult {
+        CalcResult out;
+        out.request_id = req.request_id;
+        out.engine = req.engine;
+        auto refuse = [&](std::string why) {
+            out.status = CalcStatus::EngineUnavailable;
+            out.detail = std::move(why);
+            return out;
+        };
+        if (req.engine != EngineKind::Xtb)
+            return refuse("this worker's runner executes xtb only, not " +
+                          std::string(to_string(req.engine)));
+        XtbConfig base;
+        base.method = lower(req.method);
+        const std::string solvent = lower(req.solvent_model);
+        base.solvent = solvent == "gas" ? "gas" : solvent;
+        if (!parse_charge_spin(req.charge_spin, base.charge, base.spin_multiplicity))
+            return refuse("charge/spin '" + req.charge_spin + "' not understood");
+        base.timeout_ms = opt.timeout_ms;
+        base.scratch_root = opt.scratch_root;
+        double wall = 0.0;
+        for (std::size_t i = 0; i < req.species_ids.size(); ++i) {
+            const std::string& sp = req.species_ids[i];
+            const auto xyz = species_xyz(sp);
+            if (!xyz)
+                return refuse("no reference geometry for species '" + sp +
+                              "' on this worker (xtb needs 3D coordinates)");
+            XtbConfig cfg = base;
+            cfg.xyz = *xyz;
+            cfg.species_id = sp;
+            cfg.request_id = req.request_id;
+            const auto issues = validate_xtb_config(cfg);
+            if (!issues.empty())
+                return refuse("xtb config rejected: " + issues.front().field + ": " +
+                              issues.front().message);
+            const RunnerInvocation inv = xtb_to_invocation(cfg, safe_key(req.request_id, i));
+            const ExternalResult er = run_external(inv, runner);
+            wall += er.wall_seconds;
+            CalcResult one = to_calc_result(er, sp);
+            if (one.status != CalcStatus::Completed) {
+                one.request_id = req.request_id;
+                one.engine = req.engine;
+                if (one.detail.empty()) one.detail = er.detail;
+                return one;
+            }
+            out.engine_version = one.engine_version.empty() ? er.engine_version
+                                                            : one.engine_version;
+            for (auto& e : one.energies) out.energies.push_back(std::move(e));
+        }
+        out.status = CalcStatus::Completed;
+        out.wall_seconds = wall;
+        out.detail = "xtb " + out.engine_version + " " + base.method + "/" + base.solvent +
+                     " single point(s) at reference geometries";
+        return out;
+    };
+}
+
+std::string probe_xtb(const XtbRunnerOptions& opt) {
+    if (opt.xtb_path.empty()) return "xtb not found (set OSP_XTB or add xtb to PATH)";
+    std::error_code ec;
+    const fs::path dir = fs::path(opt.scratch_root.empty() ? fs::temp_directory_path(ec).string()
+                                                           : opt.scratch_root) /
+                         "osp-xtb-probe";
+    fs::create_directories(dir, ec);
+    ProcessSpec spec;
+    spec.executable = opt.xtb_path;
+    spec.argv = {"xtb", "--version"};
+    spec.working_dir = dir.string();
+    spec.stdout_path = (dir / "v.out").string();
+    spec.stderr_path = (dir / "v.err").string();
+    spec.timeout_ms = 30000;
+    const ProcessOutcome po = run_process(spec);
+    const std::string text = read_file(spec.stdout_path) + read_file(spec.stderr_path);
+    fs::remove_all(dir, ec);
+    if (!po.started) return "xtb at " + opt.xtb_path + " could not be started: " + po.error;
+    std::string version = "unknown version";
+    if (const auto at = text.find("xtb version"); at != std::string::npos) {
+        std::istringstream is(text.substr(at + 11));
+        is >> version;
+    }
+    return "xtb " + version + " at " + opt.xtb_path;
+}
+
+std::string_view xtb_runner_provenance() noexcept {
+    return "osp-xtb-runner-v1 (OSP-ENGINE-01): real xtb process per species (argv "
+           "array, isolated scratch, hard timeout), single points at built-in "
+           "experimental reference geometries, strict live-log parsing; energies "
+           "converted Hartree -> kJ/mol by the core trust gate";
+}
+
+}  // namespace osp

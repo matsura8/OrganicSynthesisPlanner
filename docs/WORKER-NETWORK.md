@@ -152,10 +152,19 @@ jobs without a shared vault:
   `encode_calc_request`, 4 KiB cap). `WorkerAgent` uses it when the payload
   is not in its local vault, re-checks the allowlist, runs it through the
   reviewed adapter seam and submits the verified result as before.
-- `osp_cli --worker-join <host> <port> <id> --run synthetic` executes
-  claimed jobs with `make_synthetic_engine_run()`: deterministic, clearly
-  labelled synthetic energies for demos and smoke tests. Real engines plug
-  into the same `EngineRun` seam; none is bundled.
+- `osp_cli --worker-join <host> <port> <id> --run xtb [--xtb PATH]
+  [--threads N] [--scratch DIR]` executes claimed xtb jobs with the real
+  xtb program (OSP-ENGINE-01, `engines/osp/xtb_runner.hpp`): one single
+  point per species at a built-in experimental reference geometry, argv
+  array launch, isolated scratch directory, hard timeout, strict parsing of
+  the live log (normal termination, converged SCC, TOTAL ENERGY in Eh),
+  Hartree -> kJ/mol by the core trust gate. Species without a reference
+  geometry (e.g. demo-mol-a) and non-xtb engines come back as
+  engine-unavailable with the reason. `osp_cli --xtb-probe` shows the xtb
+  found and the species list; `osp_cli --xtb-run <species,...>` runs the
+  same path locally.
+- `--run synthetic` keeps the deterministic, labelled synthetic runner for
+  demos and smoke tests.
 - `osp_cli --worker-status <host> <port> <job-id>` and the roster's job
   overview (`fields["job.N"]`, shown in the GUI) report state, worker and
   result.

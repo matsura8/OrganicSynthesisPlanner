@@ -121,3 +121,32 @@ run the allowlisted binary with the validated argv array and timeout,
 then parse the log with the matching `parse_*_output` helper and file
 the receipt outside Git. Scratch leaves, engine logs and credentials
 stay outside Git (see `.gitignore`).
+
+## Live xtb runner for workers (OSP-ENGINE-01)
+
+The core still never spawns processes. The separate `osp_engines` library
+(`src/engines/`) provides the injected pieces for xtb:
+
+- `run_process`: argv-array launch (CreateProcessW / fork+execv), captured
+  stdout/stderr, per-child environment (OMP_NUM_THREADS), hard timeout
+  that kills the child, launch errors reported explicitly.
+- `locate_xtb`: explicit path, `OSP_XTB`, then PATH; the file name must be
+  on the core executable allowlist.
+- `make_process_runner`: the real `ExternalRunner` - isolated scratch
+  directory (default: canonical temp dir + `osp-xtb`, which passes the core
+  path rules even with Windows 8.3 names), input staging, parse, cleanup.
+- `parse_xtb_run_output`: accepts a result only with exit code 0, "normal
+  termination", "convergence criteria satisfied" and a TOTAL ENERGY line
+  in Eh (checked against real xtb 6.8.0 output); non-convergence and
+  abnormal termination keep the energy unknown.
+- `make_xtb_engine_run`: worker `EngineRun` mapping CalcRequest (gfn1/gfn2,
+  gas or ALPB(water), charge/spin) to one single point per species using
+  built-in experimental reference geometries with explicit hydrogens
+  (bench-h2, -h2o, -nh3, -ch4, -co2, -hcn, -formaldehyde, -ethene, -ethyne,
+  -ethane, -methanol).
+
+Verified on Windows with xtb 6.8.0 (conda-forge, isolated environment
+C:\osp-deps\xtb): GFN2 single points through a remote worker
+gave water -13312.26, ammonia -11620.82 and methane -10961.87 kJ/mol
+(-5.0704, -4.4262, -4.1752 Eh). The live CTest case runs whenever xtb is
+found and returns early otherwise.

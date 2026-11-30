@@ -33,6 +33,7 @@ if(OSP_WITH_RDKIT)
 endif()
 
 add_subdirectory(src/core)
+add_subdirectory(src/engines)
 add_subdirectory(src/cli)
 
 if(OSP_BUILD_GUI AND Qt6_FOUND)

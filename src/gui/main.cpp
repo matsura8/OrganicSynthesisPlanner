@@ -75,6 +75,7 @@
 #include "core/osp/fixtures.hpp"
 #include "core/osp/geometry.hpp"
 #include "core/osp/structure_check.hpp"
+#include "engines/osp/xtb_runner.hpp"
 #include "core/osp/inference.hpp"
 #include "core/osp/ranking.hpp"
 #include "core/osp/route_compare.hpp"
@@ -983,8 +984,14 @@ int main(int argc, char** argv) {
     for (auto e : {"xtb", "tblite", "cp2k", "psi4"}) jobEngine->addItem(QString::fromLatin1(e));
     auto* jobMethod = new QLineEdit(QStringLiteral("gfn2"));
     auto* jobSpecies = new QLineEdit(QStringLiteral("bench-h2o"));
-    jobSpecies->setToolTip(QStringLiteral(
-        "Comma-separated allowlisted species ids (bench-<name>, demo-mol-a, demo-mol-b)"));
+    {
+        QString ids;
+        for (const auto& sp : osp::species_with_geometry())
+            ids += (ids.isEmpty() ? QString() : QStringLiteral(", ")) + QString::fromStdString(sp);
+        jobSpecies->setToolTip(QStringLiteral(
+            "Comma-separated allowlisted species ids. Workers running real xtb have "
+            "reference geometries for: %1").arg(ids));
+    }
     auto* jobSubmitBtn = new QPushButton(QStringLiteral("Submit job"));
     jobSubmitBtn->setEnabled(false);
     submitRow->addWidget(new QLabel(QStringLiteral("Engine:")));
@@ -1004,8 +1011,9 @@ int main(int argc, char** argv) {
     compLayout->addWidget(make_note(QStringLiteral(
         "Start a coordinator: osp_cli --worker-serve 0.0.0.0 47000 "
         "--payload-transfer (set OSP_WORKER_TOKEN first). Each worker machine "
-        "runs jobs with: osp_cli --worker-join <host> 47000 <name> --run "
-        "synthetic. No TLS - use a trusted network or an SSH tunnel.")));
+        "runs jobs with: osp_cli --worker-join <host> 47000 <name> --run xtb "
+        "(real xtb; set OSP_XTB or put xtb on PATH) or --run synthetic. No "
+        "TLS - use a trusted network or an SSH tunnel.")));
     serversLayout->addWidget(compBox, 1);
     tabs->addTab(serversTab, QStringLiteral("Servers"));
 

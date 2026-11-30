@@ -1,7 +1,7 @@
 # Qt 6 Widgets shell - only configured when OSP_BUILD_GUI=ON and Qt6 is found.
 qt_standard_project_setup()
 qt_add_executable(osp_gui main.cpp)
-target_link_libraries(osp_gui PRIVATE osp_core Qt6::Widgets)
+target_link_libraries(osp_gui PRIVATE osp_core osp_engines Qt6::Widgets)
 # Core headers use identifiers such as "slots"; the GUI never needs the
 # Qt keyword macros (no Q_OBJECT classes), so switch them off.
 target_compile_definitions(osp_gui PRIVATE QT_NO_KEYWORDS)

@@ -1,0 +1,95 @@
+// Organic Synthesis Planner - compute runner (OSP-COMPUTE-05).
+// SPDX-License-Identifier: Apache-2.0
+//
+// `osp_cli --runner` is the long-running worker that runs on every linked
+// computer (natively or in the Docker image under docker/runner). It
+//
+//  * detects what the computer can do - CPU count, NVIDIA CUDA GPUs (via
+//    nvidia-smi: name, compute capability, memory), the engines installed
+//    (xtb, tblite, PySCF, GPU4PySCF) and whether it runs in a container;
+//  * announces itself on the local network (core/osp/discovery.hpp) so the
+//    coordinator lists it with CUDA marked, even before it joins;
+//  * joins the coordinator given with --server, or the first one whose
+//    beacon it hears, sending its capabilities with every hello;
+//  * claims and runs allowlisted jobs (xtb and tblite single points) and
+//    returns verified results; falls back to discovery when the
+//    coordinator goes away.
+//
+// The join token comes from OSP_WORKER_TOKEN or a file
+// (OSP_WORKER_TOKEN_FILE / --token-file, e.g. a Docker secret). It is never
+// announced, logged or written anywhere.
+#pragma once
+
+#include <atomic>
+#include <functional>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <vector>
+
+#include "core/osp/discovery.hpp"
+#include "core/osp/engine_adapters.hpp"
+#include "engines/osp/research_engines.hpp"
+#include "engines/osp/xtb_runner.hpp"
+
+namespace osp {
+
+struct GpuInfo {
+    std::string name;
+    std::string compute_capability;  // "8.6"
+    long long memory_mib{0};
+    long long free_mib{-1};   // -1 = unknown
+};
+
+// NVIDIA GPUs from `nvidia-smi` (empty when there is none or no driver).
+[[nodiscard]] std::vector<GpuInfo> query_nvidia_gpus(const std::string& scratch_root = {});
+// Path of nvidia-smi if present.
+[[nodiscard]] std::optional<std::string> locate_nvidia_smi();
+
+struct RunnerProbeOptions {
+    std::string xtb_path;        // resolved paths ("" = not available)
+    std::string tblite_path;
+    std::string pyscf_python;
+    std::string pyscf_runner;
+    std::string scratch_root;
+    std::string version{"osp-runner-1"};
+};
+
+// host, os, cpus, cuda, gpus, driver, engines, container, version.
+[[nodiscard]] CapabilityMap detect_runner_capabilities(const RunnerProbeOptions& opt);
+
+// Worker jobs for engine tblite (allowlisted methods gfn1/gfn2, gas or
+// ALPB(water)) as single points at the built-in reference geometries.
+[[nodiscard]] EngineRun make_tblite_engine_run(const ResearchRunOptions& opt);
+
+// Dispatch by engine: xtb and tblite when installed, explicit
+// EngineUnavailable otherwise.
+[[nodiscard]] EngineRun make_runner_engine_run(const XtbRunnerOptions& xtb,
+                                               const ResearchRunOptions& tblite);
+
+struct RunnerConfig {
+    std::string id;                    // runner id (default: hostname)
+    std::string server_host;           // "" = find one through discovery
+    int server_port{0};
+    std::string token;
+    int discovery_port{kDiscoveryPort};   // listen here for server beacons
+    int announce_port{kDiscoveryPort};    // send runner announcements here
+    bool announce{true};
+    bool broadcast{true};                  // announce to interface broadcasts
+    std::vector<std::string> announce_to;  // extra unicast targets
+    RunnerProbeOptions probe;
+    XtbRunnerOptions xtb;
+    ResearchRunOptions tblite;
+    int max_cycles{0};                 // 0 = run until stopped (tests use > 0)
+    int idle_sleep_ms{2000};
+};
+
+// Token from OSP_WORKER_TOKEN, else the file named by `file` or
+// OSP_WORKER_TOKEN_FILE (first line, trimmed). "" when none.
+[[nodiscard]] std::string read_worker_token(const std::string& file = {});
+
+// Run until `stop` becomes true (or max_cycles). Progress goes to `log`.
+// Returns 0 on a clean stop, 2 for configuration errors.
+int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& log);
+
+}  // namespace osp

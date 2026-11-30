@@ -32,6 +32,7 @@ add_library(osp_core
   accounting.cpp
   compute_dispatch.cpp
   worker_net.cpp
+  discovery.cpp
   geometry.cpp
   structure_check.cpp
   json_lite.cpp
@@ -43,7 +44,7 @@ add_library(osp_core
 # Windows (system library, no third-party dependency). POSIX hosts need no
 # extra link (sockets live in libc).
 if(WIN32)
-  target_link_libraries(osp_core PUBLIC ws2_32)
+  target_link_libraries(osp_core PUBLIC ws2_32 iphlpapi)
 endif()
 target_include_directories(osp_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>

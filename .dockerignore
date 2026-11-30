@@ -1,0 +1,15 @@
+# Keep the build context small and free of secrets.
+.git
+build
+build-*
+out
+data
+tools/ord
+tests
+**/__pycache__
+**/*.sqlite
+**/*.tar.zst
+docker/runner/secrets
+**/worker-token
+**/*.token
+.env

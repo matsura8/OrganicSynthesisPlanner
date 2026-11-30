@@ -187,3 +187,13 @@ single-point engine runs stay manual and out-of-tree as in
 are test-only placeholders, never real credentials, and no credentials,
 cache files, scratch leaves or generated artifacts are committed (see
 `.gitignore`).
+
+## LAN discovery, runners and Docker (OSP-COMPUTE-05)
+
+`--worker-serve ... --announce` sends a server beacon and lists runner
+announcements; `osp_cli --runner` finds and joins the coordinator, reports
+CPUs, CUDA GPUs and engines, and runs xtb/tblite jobs; `--discover` and
+`--worker-clients` inspect the network. Tokens come from
+`OSP_WORKER_TOKEN`, `--token-file` / `OSP_WORKER_TOKEN_FILE` or a Docker
+secret. Windows service installers live in `deploy/windows`, the CUDA
+runner image in `docker/runner`. See docs/RUNNER-DOCKER.md.

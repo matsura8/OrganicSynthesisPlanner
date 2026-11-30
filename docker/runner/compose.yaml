@@ -1,0 +1,33 @@
+# Organic Synthesis Planner - compute runner (OSP-COMPUTE-05).
+# Put the coordinator's join token in docker/runner/secrets/worker-token
+# (git-ignored), then:  docker compose -f docker/runner/compose.yaml up -d
+services:
+  osp-runner:
+    image: osp-runner:cuda
+    build:
+      context: ../..
+      dockerfile: docker/runner/Dockerfile
+      args:
+        WITH_GPU: "1"
+    # Host networking lets discovery broadcasts reach the LAN (Linux hosts,
+    # or Docker Desktop with host networking enabled). Otherwise set
+    # OSP_SERVER and/or OSP_ANNOUNCE_TO.
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      OSP_RUNNER_ID: ${OSP_RUNNER_ID:-}
+      OSP_SERVER: ${OSP_SERVER:-}
+      OSP_ANNOUNCE_TO: ${OSP_ANNOUNCE_TO:-}
+      OSP_THREADS: ${OSP_THREADS:-}
+    secrets:
+      - osp_worker_token
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+secrets:
+  osp_worker_token:
+    file: ./secrets/worker-token

@@ -52,3 +52,9 @@ CPackSourceConfig.cmake
 *.tar.gz
 *.tar.bz2
 OrganicSynthesisPlanner-*.zip
+
+# OSP-COMPUTE-05: runner/coordinator secrets never enter the repo.
+docker/runner/secrets/
+**/worker-token
+*.token
+.env

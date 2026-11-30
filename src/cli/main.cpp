@@ -7,7 +7,11 @@
 // Uses only <iostream>/<string> so the project builds under strict C++20
 // on MSVC, clang and gcc without format-library availability differences.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <csignal>
+#include <map>
+#include <mutex>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -49,6 +53,9 @@
 #include "core/osp/geometry.hpp"
 #include "core/osp/structure_check.hpp"
 #include "engines/osp/xtb_runner.hpp"
+#include "core/osp/discovery.hpp"
+#include "engines/osp/research_engines.hpp"
+#include "engines/osp/runner.hpp"
 #include "reactions/osp/precedent_routes.hpp"
 #include "reactions/osp/reaction_db.hpp"
 #include <filesystem>
@@ -106,7 +113,15 @@ void print_usage() {
         "               captured-output runners; CPU fallback explicit)\n"
         "       osp_cli --worker-serve <bind-ip> <port>  (compute coordinator;\n"
         "                 needs OSP_WORKER_TOKEN; 0.0.0.0 accepts remote peers)\n"
-        "                 add --payload-transfer to ship jobs to remote workers\n"
+        "                 add --payload-transfer to ship jobs to remote workers,\n"
+        "                 --announce for LAN discovery, --token-file F, --name N\n"
+        "       osp_cli --runner [--server host:port] [--id NAME] [--token-file F]\n"
+        "                 [--announce-to ip,...] [--no-announce] [--threads N]\n"
+        "                 (compute runner: finds the coordinator by discovery when no\n"
+        "                 --server is given; reports CPUs, CUDA GPUs and engines)\n"
+        "       osp_cli --discover [seconds]  (list coordinators and runners on the LAN)\n"
+        "       osp_cli --worker-clients <host> <port> [--token-file F]  (roster + discovered\n"
+        "                 runners with CUDA status)\n"
         "       osp_cli --worker-join <host> <port> <client-id> [--run synthetic|xtb]\n"
         "                 [--xtb PATH] [--scratch DIR] [--threads N] [--beats N]\n"
         "                 (standby heartbeat, or execute claimed jobs)\n"
@@ -116,6 +131,9 @@ void print_usage() {
         "       osp_cli --rxn-info | --rxn-search \"+ester -carboxylic_acid yield>=70\"\n"
         "               | --rxn-target <SMILES>  (ORD reaction database, OSP_REACTION_DB)\n"
         "               | --rxn-route <SMILES> [--depth N] [--routes N] [--no-templates]\n"
+        "       osp_cli --research <pyscf|tblite> <file.xyz|SMILES> [key=value ...]\n"
+        "               [--params preset.json] [--charge N] [--mult N] [--keep-scratch]\n"
+        "       osp_cli --research-params <pyscf|tblite>  (every editable parameter)\n"
         "                 (multi-step routes from ORD precedents + retro-templates)\n"
         "       osp_cli --xtb-conformers <SMILES|starter-id> [gfn1|gfn2] [--max N]\n"
         "                 (conformer search: lowest-energy shape and other minima)\n"
@@ -1094,13 +1112,10 @@ void print_compute_dispatch() {
 // publicly and nothing persists after the process exits.
 // ---------- coordinator / join (OSP-UI-01) ----------
 
-std::string worker_token_from_env() {
-#ifdef _MSC_VER
-#pragma warning(suppress : 4996)  // read-only env lookup
-#endif
-    const char* t = std::getenv("OSP_WORKER_TOKEN");
-    return t ? std::string(t) : std::string();
-}
+// OSP_WORKER_TOKEN, else the file named by OSP_WORKER_TOKEN_FILE / --token-file
+// (OSP-COMPUTE-05: keeps the token out of command lines and the repo).
+std::string g_token_file;
+std::string worker_token_from_env() { return osp::read_worker_token(g_token_file); }
 
 void print_roster(const std::vector<osp::ConnectedClient>& roster) {
     std::size_t remote = 0;
@@ -1112,14 +1127,21 @@ void print_roster(const std::vector<osp::ConnectedClient>& roster) {
         std::cout << "  " << c.client_id << "  peer=" << c.peer
                   << "  role=" << c.role << "  seen=" << c.seconds_since_seen
                   << "s ago  leases=" << c.active_leases
-                  << "  results=" << c.results_submitted << "\n";
+                  << "  results=" << c.results_submitted
+                  << (c.capabilities.empty()
+                          ? std::string()
+                          : "  " + osp::describe_cuda(osp::parse_capabilities(c.capabilities)))
+                  << "\n";
 }
+
+std::atomic<bool> g_stop{false};
+extern "C" void osp_on_signal(int) { g_stop = true; }
 
 // Run a compute coordinator until interrupted. Remote peers are accepted
 // only when bind_address is non-loopback (explicit opt-in); a token of at
 // least 12 characters is then required.
 int run_worker_serve(const std::string& bind, const std::string& port_text,
-                     bool payload_transfer) {
+                     bool payload_transfer, bool announce, std::string name) {
     int port = 0;
     try {
         port = std::stoi(port_text);
@@ -1159,19 +1181,155 @@ int run_worker_serve(const std::string& bind, const std::string& port_text,
                                    : "off (payloads stay here)")
               << "\nPress Ctrl+C to stop.\n"
               << std::flush;
+    // OSP-COMPUTE-05: beacon for runners + listener for their announcements.
+    if (name.empty()) name = "osp-coordinator";
+    const int bound_port = server.port();
+    osp::DiscoveryBeacon beacon({}, [&] {
+        osp::DiscoveryAnnouncement a;
+        a.kind = "server";
+        a.id = name;
+        a.port = bound_port;
+        a.version = "osp-coordinator-1";
+        return a;
+    });
+    osp::DiscoveryListener listener({}, [&](const osp::DiscoveryAnnouncement& a,
+                                            const std::string& from) {
+        if (a.kind == "runner") service.note_discovered(a.id, from, a.caps, a.joined);
+    });
+    if (announce) {
+        if (!remote)
+            std::cout << "discovery: off (a loopback coordinator cannot be reached from the "
+                         "network)\n";
+        else if (!beacon.start())
+            std::cout << "discovery beacon failed: " << beacon.last_error() << "\n";
+        else
+            std::cout << "discovery: announcing '" << name << "' on UDP " << osp::kDiscoveryPort
+                      << "\n";
+        if (remote && !listener.start())
+            std::cout << "discovery listener failed: " << listener.last_error() << "\n";
+        std::cout << std::flush;
+    }
+    std::signal(SIGINT, osp_on_signal);
+    std::signal(SIGTERM, osp_on_signal);
     std::string last;
-    for (;;) {
-        std::this_thread::sleep_for(std::chrono::seconds(5));
+    while (!g_stop) {
+        for (int t = 0; t < 50 && !g_stop; ++t)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
         std::ostringstream os;
         const auto roster = service.connected_clients();
         for (const auto& c : roster)
             os << c.client_id << c.peer << c.role << c.active_leases << ';';
+        const auto found = service.discovered_runners();
+        for (const auto& d : found) os << "d:" << d.runner_id << d.address << d.joined << ';';
         if (os.str() != last) {
             last = os.str();
             print_roster(roster);
+            for (const auto& d : found)
+                std::cout << "  discovered " << d.runner_id << " at " << d.address << "  "
+                          << osp::describe_cuda(osp::parse_capabilities(d.capabilities))
+                          << (d.joined.empty() ? "  (not joined)" : "  joined " + d.joined) << "\n";
             std::cout << std::flush;
         }
     }
+    beacon.stop();
+    listener.stop();
+    server.stop();
+    return 0;
+}
+
+// Listen for discovery announcements and print them.
+int run_discover(int seconds) {
+    std::mutex mu;
+    std::map<std::string, std::string> seen;
+    osp::DiscoveryListener listener({}, [&](const osp::DiscoveryAnnouncement& a, const std::string& from) {
+        std::ostringstream os;
+        os << a.kind << " " << a.id << " at " << from;
+        if (a.kind == "server") os << ":" << a.port;
+        else os << "  " << osp::describe_cuda(osp::parse_capabilities(a.caps)) << "  engines="
+                << osp::parse_capabilities(a.caps)["engines"]
+                << (a.joined.empty() ? "  (idle)" : "  joined " + a.joined);
+        std::lock_guard<std::mutex> l(mu);
+        if (seen[a.kind + a.id] != os.str()) {
+            seen[a.kind + a.id] = os.str();
+            std::cout << os.str() << "\n" << std::flush;
+        }
+    });
+    if (!listener.start()) {
+        std::cerr << listener.last_error() << "\n";
+        return 1;
+    }
+    std::cout << "listening for OSP announcements on UDP " << listener.port() << " for " << seconds
+              << " s...\n" << std::flush;
+    std::this_thread::sleep_for(std::chrono::seconds(seconds));
+    listener.stop();
+    std::cout << seen.size() << " announcement source(s)\n";
+    return 0;
+}
+
+osp::XtbRunnerOptions xtb_options(const std::string& xtb_path, const std::string& scratch,
+                                  int threads);
+
+// OSP-COMPUTE-05: long-running runner (see engines/osp/runner.hpp).
+int run_runner_cli(int argc, char** argv, int& i, const char* exe0) {
+    osp::RunnerConfig cfg;
+    std::string threads = "0", cycles = "0", announce_to, server, dport;
+    bool no_announce = false;
+    while (i + 1 < argc) {
+        const std::string_view o = argv[i + 1];
+        std::string* slot = o == "--server"           ? &server
+                            : o == "--id"             ? &cfg.id
+                            : o == "--token-file"     ? &g_token_file
+                            : o == "--announce-to"    ? &announce_to
+                            : o == "--threads"        ? &threads
+                            : o == "--cycles"         ? &cycles
+                            : o == "--discovery-port" ? &dport
+                                                      : nullptr;
+        if (o == "--no-announce") {
+            no_announce = true;
+            ++i;
+            continue;
+        }
+        if (!slot || i + 2 >= argc) break;
+        *slot = argv[i + 2];
+        i += 2;
+    }
+    if (!server.empty()) {
+        const auto colon = server.rfind(':');
+        if (colon == std::string::npos) {
+            std::cerr << "--server must be host:port\n";
+            return 2;
+        }
+        cfg.server_host = server.substr(0, colon);
+        cfg.server_port = std::atoi(server.c_str() + colon + 1);
+    }
+    for (std::size_t at = 0; at < announce_to.size();) {
+        const auto end = std::min(announce_to.find(',', at), announce_to.size());
+        if (end > at) cfg.announce_to.push_back(announce_to.substr(at, end - at));
+        at = end + 1;
+    }
+    if (!dport.empty()) cfg.discovery_port = cfg.announce_port = std::atoi(dport.c_str());
+    cfg.announce = !no_announce;
+    cfg.max_cycles = std::atoi(cycles.c_str());
+    cfg.token = worker_token_from_env();
+    int nthreads = std::atoi(threads.c_str());
+    if (nthreads <= 0) nthreads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+    cfg.xtb = xtb_options("", "", nthreads);
+    cfg.tblite.program = osp::locate_tblite({}, cfg.xtb.xtb_path).value_or("");
+    cfg.tblite.scratch_root = cfg.xtb.scratch_root;
+    cfg.tblite.threads = nthreads;
+    cfg.probe.xtb_path = cfg.xtb.xtb_path;
+    cfg.probe.tblite_path = cfg.tblite.program;
+    cfg.probe.pyscf_python = osp::locate_pyscf_python().value_or("");
+    std::error_code ec;
+    const auto exe = std::filesystem::weakly_canonical(exe0, ec).parent_path();
+    cfg.probe.pyscf_runner =
+        osp::locate_pyscf_runner({(exe / ".." / "share" / "osp" / "engines" / "osp_pyscf_runner.py").string(),
+                                  OSP_PYSCF_RUNNER_SOURCE})
+            .value_or("");
+    cfg.probe.scratch_root = cfg.xtb.scratch_root;
+    std::signal(SIGINT, osp_on_signal);
+    std::signal(SIGTERM, osp_on_signal);
+    return osp::run_runner(cfg, g_stop, std::cout);
 }
 
 osp::WorkerClient remote_client(osp::WorkerTcpTransport& transport,
@@ -1232,6 +1390,32 @@ int run_worker_submit(const std::string& host, int port, const std::string& job_
     }
     std::cout << "submit rejected: " << reply_detail(r) << "\n";
     return 1;
+}
+
+// OSP-COMPUTE-05: connected clients and discovered runners (with CUDA).
+int run_worker_clients(const std::string& host, int port) {
+    osp::WorkerTcpTransport transport(remote_cfg(host, port));
+    osp::WorkerMessage q;
+    q.type = osp::MessageType::Clients;
+    q.token = worker_token_from_env();
+    q.client_id = "cli-monitor";
+    const auto r = transport.send(q);
+    const auto roster = osp::decode_clients_reply(r);
+    if (!roster) {
+        std::cout << "roster rejected: " << reply_detail(r) << "\n";
+        return 1;
+    }
+    print_roster(*roster);
+    const auto found = osp::decode_discovered_reply(r);
+    std::cout << "discovered on the network: " << found.size() << "\n";
+    for (const auto& d : found) {
+        const auto caps = osp::parse_capabilities(d.capabilities);
+        std::cout << "  " << d.runner_id << " at " << d.address << "  "
+                  << osp::describe_cuda(caps) << "  cpus=" << (caps.count("cpus") ? caps.at("cpus") : "?")
+                  << "  engines=" << (caps.count("engines") ? caps.at("engines") : "")
+                  << (d.joined.empty() ? "  (not joined)" : "  joined " + d.joined) << "\n";
+    }
+    return 0;
 }
 
 int run_worker_status(const std::string& host, int port, const std::string& job_id) {
@@ -1745,12 +1929,30 @@ int main(int argc, char** argv) {
         if (a == "--worker-serve") {
             std::string bind, port;
             if (!next(bind) || !next(port)) return 2;
-            bool transfer = false;
-            if (i + 1 < argc && std::string_view(argv[i + 1]) == "--payload-transfer") {
-                transfer = true;
-                ++i;
+            bool transfer = false, announce = false;
+            std::string name;
+            while (i + 1 < argc) {
+                const std::string_view o = argv[i + 1];
+                if (o == "--payload-transfer") {
+                    transfer = true;
+                    ++i;
+                } else if (o == "--announce") {
+                    announce = true;
+                    ++i;
+                } else if ((o == "--token-file" || o == "--name") && i + 2 < argc) {
+                    (o == "--name" ? name : g_token_file) = argv[i + 2];
+                    i += 2;
+                } else {
+                    break;
+                }
             }
-            return run_worker_serve(bind, port, transfer);
+            return run_worker_serve(bind, port, transfer, announce, name);
+        }
+        if (a == "--runner") return run_runner_cli(argc, argv, i, argv[0]);
+        if (a == "--discover") {
+            std::string secs = "15";
+            if (i + 1 < argc && argv[i + 1][0] != '-') secs = argv[++i];
+            return run_discover(std::max(1, std::atoi(secs.c_str())));
         }
         if (a == "--worker-join") {
             std::string host, port, id, beats = "0", runner, xtb_path, scratch, threads = "1";
@@ -1921,6 +2123,131 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
+        if (a == "--research-params" || a == "--research") {
+            // OSP-ENGINE-06: research engines with editable parameters.
+            std::string engine;
+            if (!next(engine)) return 2;
+            const osp::ResearchEngineInfo* info = osp::research_engine_info(engine);
+            if (!info) {
+                std::cerr << "unknown engine '" << engine << "' (pyscf or tblite)\n";
+                return 2;
+            }
+            if (a == "--research-params") {
+                std::cout << info->name << " (" << info->license << "): " << info->summary << "\n";
+                std::string group;
+                for (const auto& p : info->params) {
+                    if (p.group != group) std::cout << "[" << (group = p.group) << "]\n";
+                    std::cout << "  " << p.key << " = "
+                              << (p.default_value.empty() ? std::string("(program default)")
+                                                          : p.default_value);
+                    if (!p.choices.empty()) {
+                        std::cout << "  {";
+                        for (std::size_t k = 0; k < p.choices.size(); ++k)
+                            std::cout << (k ? "|" : "") << p.choices[k];
+                        std::cout << "}";
+                    } else if (p.type == osp::ParamType::Integer || p.type == osp::ParamType::Real) {
+                        std::cout << "  [" << p.min << " .. " << p.max << "]";
+                    }
+                    std::cout << "\n      " << p.help << "\n";
+                }
+                return 0;
+            }
+            std::string what;
+            if (!next(what)) return 2;
+            std::vector<std::string> assignments;
+            std::string preset;
+            std::optional<int> charge, mult;
+            bool keep = false;
+            while (i + 1 < argc) {
+                const std::string o = argv[i + 1];
+                if (o == "--params" && i + 2 < argc) {
+                    preset = argv[i + 2];
+                    i += 2;
+                } else if (o == "--charge" && i + 2 < argc) {
+                    charge = std::atoi(argv[i + 2]);
+                    i += 2;
+                } else if (o == "--mult" && i + 2 < argc) {
+                    mult = std::atoi(argv[i + 2]);
+                    i += 2;
+                } else if (o == "--keep-scratch") {
+                    keep = true;
+                    ++i;
+                } else if (o.find('=') != std::string::npos && o.rfind("--", 0) != 0) {
+                    assignments.push_back(o);
+                    ++i;
+                } else {
+                    break;
+                }
+            }
+            std::string err;
+            osp::ParamSet params;
+            if (!preset.empty()) {
+                std::ifstream f(preset);
+                std::stringstream ss;
+                ss << f.rdbuf();
+                auto p = osp::params_from_json(ss.str(), err);
+                if (!p) {
+                    std::cerr << preset << ": " << err << "\n";
+                    return 2;
+                }
+                params = *p;
+            }
+            auto kv = osp::parse_param_assignments(assignments, err);
+            if (!kv) {
+                std::cerr << err << "\n";
+                return 2;
+            }
+            for (const auto& [k, v] : *kv) params[k] = v;
+            if (const auto issues = osp::validate_params(*info, params); !issues.empty()) {
+                for (const auto& s : issues) std::cerr << "parameter " << s << "\n";
+                return 2;
+            }
+            osp::ResearchInput in;
+            std::error_code ec;
+            if (what.size() > 4 && what.substr(what.size() - 4) == ".xyz" &&
+                std::filesystem::is_regular_file(what, ec)) {
+                std::ifstream f(what);
+                std::stringstream ss;
+                ss << f.rdbuf();
+                in.xyz = ss.str();
+                in.label = std::filesystem::path(what).stem().string();
+            } else {
+                osp::Workbench wb(osp::make_rdkit_codec_set().value_or(osp::make_fixture_codec_set()));
+                if (wb.add_from_structure(what, osp::StructureFormat::Smiles, "cli:research") !=
+                    osp::DecodeStatus::Ok) {
+                    std::cerr << "not an .xyz file or decodable SMILES: " << what << "\n";
+                    return 2;
+                }
+                auto made = osp::research_input_from_molecule(wb.entries().front().molecule, "", err);
+                if (!made) {
+                    std::cerr << err << "\n";
+                    return 2;
+                }
+                in = *made;
+            }
+            if (charge) in.charge = *charge;
+            if (mult) in.multiplicity = *mult;
+            osp::ResearchRunOptions ro;
+            ro.keep_scratch = keep;
+            ro.threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency() / 2));
+            std::error_code ec2;
+            const auto exe = std::filesystem::weakly_canonical(argv[0], ec2).parent_path();
+            osp::ResearchResult res;
+            if (engine == "tblite") {
+                ro.program = osp::locate_tblite({}, osp::locate_xtb().value_or("")).value_or("");
+                res = osp::run_tblite(in, params, ro);
+            } else {
+                ro.program = osp::locate_pyscf_python().value_or("");
+                ro.runner_script =
+                    osp::locate_pyscf_runner(
+                        {(exe / ".." / "share" / "osp" / "engines" / "osp_pyscf_runner.py").string(),
+                         OSP_PYSCF_RUNNER_SOURCE})
+                        .value_or("");
+                res = osp::run_pyscf(in, params, ro);
+            }
+            std::cout << osp::format_research_result(res);
+            return res.ok ? 0 : 1;
+        }
         if (a == "--xtb-conformers") {
             // OSP-ENGINE-03: rotor-based conformer search with xtb.
             std::string what, method = "gfn2";
@@ -1996,6 +2323,15 @@ int main(int argc, char** argv) {
                 std::cout << en.species_id << ": " << *en.energy_kj_per_mol.value
                           << " kJ/mol  [" << en.energy_kj_per_mol.source << "]\n";
             return res.status == osp::CalcStatus::Completed ? 0 : 1;
+        }
+        if (a == "--worker-clients") {
+            std::string host, port;
+            if (!next(host) || !next(port)) return 2;
+            while (i + 2 < argc && std::string_view(argv[i + 1]) == "--token-file") {
+                g_token_file = argv[i + 2];
+                i += 2;
+            }
+            return run_worker_clients(host, std::atoi(port.c_str()));
         }
         if (a == "--worker-submit" || a == "--worker-status") {
             std::string host, port, job;

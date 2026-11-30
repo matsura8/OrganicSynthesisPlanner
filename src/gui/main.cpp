@@ -26,6 +26,12 @@
 #include <QClipboard>
 #include <QFileDialog>
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QFontDatabase>
+#include <QInputDialog>
+#include <QScrollArea>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -84,6 +90,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <future>
 #include <optional>
 #include <thread>
@@ -99,6 +106,8 @@
 #include "core/osp/geometry.hpp"
 #include "core/osp/structure_check.hpp"
 #include "engines/osp/xtb_runner.hpp"
+#include "core/osp/discovery.hpp"
+#include "engines/osp/research_engines.hpp"
 #include "reactions/osp/reaction_db.hpp"
 #include "core/osp/inference.hpp"
 #include "core/osp/ranking.hpp"
@@ -1237,9 +1246,30 @@ int main(int argc, char** argv) {
         {QStringLiteral("Client ID"), QStringLiteral("Address"),
          QStringLiteral("Role"), QStringLiteral("Last seen"),
          QStringLiteral("Active jobs"), QStringLiteral("Results"),
-         QStringLiteral("Messages")});
+         QStringLiteral("Messages"), QStringLiteral("CUDA"), QStringLiteral("Engines")});
     clientsTable->setMinimumHeight(130);
     compLayout->addWidget(clientsTable, 1);
+    // OSP-COMPUTE-05: runners heard on the local network (the coordinator
+    // listens for their announcements), joined or not, with CUDA marked.
+    auto* discBox = new QGroupBox(QStringLiteral("Discovered on this network"));
+    auto* discLayout = new QVBoxLayout(discBox);
+    auto* discTable = make_table({QStringLiteral("Runner"), QStringLiteral("Address"),
+                                  QStringLiteral("CUDA"), QStringLiteral("CPUs"),
+                                  QStringLiteral("Engines"), QStringLiteral("System"),
+                                  QStringLiteral("Status"), QStringLiteral("Last seen")});
+    discTable->setMinimumHeight(100);
+    discLayout->addWidget(discTable);
+    auto* discNote = make_note(QStringLiteral(
+        "Filled by a coordinator started with --announce. Runners (osp_cli --runner, or the "
+        "Docker image in docker/runner) announce themselves on UDP 47811 and join automatically "
+        "when they have the token."));
+    discLayout->addWidget(discNote);
+    compLayout->addWidget(discBox, 1);
+    auto* findServersBtn = new QPushButton(QStringLiteral("Find servers"));
+    findServersBtn->setToolTip(QStringLiteral(
+        "Listen for coordinator beacons on the local network for a few seconds and fill in "
+        "the host and port"));
+    compBtnRow->insertWidget(compBtnRow->count() - 1, findServersBtn);
 
     // OSP-UI-02: distributed jobs - submit with the request inline (needs a
     // coordinator started with --payload-transfer) and watch who runs them.
@@ -1843,6 +1873,7 @@ int main(int argc, char** argv) {
     };
 
     // want >= 0 selects that row after the rebuild (e.g. a just-added entry).
+    std::function<void()> on_workbench_changed = [] {};
     auto wbRefresh = [&](int want = -1) {
         const int keep = want >= 0 ? want : entryList->currentRow();
         entryList->blockSignals(true);
@@ -1952,6 +1983,7 @@ int main(int argc, char** argv) {
         wbStatus->setText(status);
         // Workbench ids are search targets too: keep the Routes tab in sync.
         if (refresh_search_targets()) refresh_search_results();
+        on_workbench_changed();  // Calculations tab molecule list
     };
 
     QObject::connect(entryList, &QListWidget::currentRowChanged,
@@ -2747,9 +2779,57 @@ int main(int argc, char** argv) {
             clientsTable->setItem(row, 4, new QTableWidgetItem(QString::number(c.active_leases)));
             clientsTable->setItem(row, 5, new QTableWidgetItem(QString::number(c.results_submitted)));
             clientsTable->setItem(row, 6, new QTableWidgetItem(QString::number(c.messages)));
+            {
+                const auto caps = osp::parse_capabilities(c.capabilities);
+                auto* cuda = new QTableWidgetItem(
+                    c.capabilities.empty() ? QString() : QString::fromStdString(osp::describe_cuda(caps)));
+                if (caps.count("cuda") && caps.at("cuda") == "1")
+                    cuda->setBackground(QColor(0xd8, 0xf5, 0xd0));
+                clientsTable->setItem(row, 7, cuda);
+                clientsTable->setItem(row, 8, new QTableWidgetItem(
+                    caps.count("engines") ? QString::fromStdString(caps.at("engines")) : QString()));
+            }
             ++row;
         }
         fit_columns(clientsTable);
+        {
+            const auto found = osp::decode_discovered_reply(reply);
+            discTable->setRowCount(static_cast<int>(found.size()));
+            int dr = 0;
+            for (const auto& d : found) {
+                const auto caps = osp::parse_capabilities(d.capabilities);
+                auto cap = [&](const char* k) {
+                    const auto it = caps.find(k);
+                    return it == caps.end() ? QString() : QString::fromStdString(it->second);
+                };
+                const bool has_cuda = cap("cuda") == QStringLiteral("1");
+                auto* cuda = new QTableWidgetItem(QString::fromStdString(osp::describe_cuda(caps)));
+                if (has_cuda) cuda->setBackground(QColor(0xd8, 0xf5, 0xd0));
+                const QString system = cap("os") + (cap("container") == QStringLiteral("1")
+                                                        ? QStringLiteral(" (container)")
+                                                        : QString());
+                discTable->setItem(dr, 0, new QTableWidgetItem(QString::fromStdString(d.runner_id)));
+                discTable->setItem(dr, 1, new QTableWidgetItem(QString::fromStdString(d.address)));
+                discTable->setItem(dr, 2, cuda);
+                discTable->setItem(dr, 3, new QTableWidgetItem(cap("cpus")));
+                discTable->setItem(dr, 4, new QTableWidgetItem(cap("engines")));
+                discTable->setItem(dr, 5, new QTableWidgetItem(system));
+                discTable->setItem(dr, 6, new QTableWidgetItem(
+                    d.joined.empty() ? QStringLiteral("not joined")
+                                     : QStringLiteral("working for %1").arg(QString::fromStdString(d.joined))));
+                discTable->setItem(dr, 7, new QTableWidgetItem(
+                    d.seconds_since_seen <= 1 ? QStringLiteral("just now")
+                                              : QStringLiteral("%1 s ago").arg(d.seconds_since_seen)));
+                ++dr;
+            }
+            fit_columns(discTable);
+            discBox->setTitle(QStringLiteral("Discovered on this network - %1 runner(s), %2 with CUDA")
+                                  .arg(found.size())
+                                  .arg(std::count_if(found.begin(), found.end(), [](const auto& d) {
+                                      const auto c = osp::parse_capabilities(d.capabilities);
+                                      return c.count("cuda") && c.at("cuda") == "1";
+                                  })));
+        }
         const auto jobs = osp::decode_jobs_reply(reply);
         jobsTable->setRowCount(static_cast<int>(jobs.size()));
         int jr = 0;
@@ -2801,8 +2881,63 @@ int main(int argc, char** argv) {
         refresh_compute();
         QApplication::restoreOverrideCursor();
     });
+    // Find servers: listen for coordinator beacons for a few seconds.
+    auto beacons = std::make_shared<std::vector<std::pair<std::string, int>>>();
+    auto beacons_mu = std::make_shared<std::mutex>();
+    auto beacon_listener = std::make_shared<std::unique_ptr<osp::DiscoveryListener>>();
+    auto beacon_clock = std::make_shared<QElapsedTimer>();
+    auto beaconTimer = new QTimer(&window);
+    beaconTimer->setInterval(300);
+    QObject::connect(findServersBtn, &QPushButton::clicked, [&] {
+        {
+            std::lock_guard<std::mutex> l(*beacons_mu);
+            beacons->clear();
+        }
+        *beacon_listener = std::make_unique<osp::DiscoveryListener>(
+            osp::DiscoveryListener::Config{},
+            [beacons, beacons_mu](const osp::DiscoveryAnnouncement& a, const std::string& from) {
+                if (a.kind != "server") return;
+                std::lock_guard<std::mutex> l(*beacons_mu);
+                for (const auto& b : *beacons)
+                    if (b.first == from && b.second == a.port) return;
+                beacons->emplace_back(from, a.port);
+            });
+        if (!(*beacon_listener)->start()) {
+            report(compState, QStringLiteral("Cannot listen for servers: %1")
+                                  .arg(QString::fromStdString((*beacon_listener)->last_error())));
+            beacon_listener->reset();
+            return;
+        }
+        findServersBtn->setEnabled(false);
+        report(compState, QStringLiteral("Listening for computation servers on the local network..."));
+        beacon_clock->start();
+        beaconTimer->start();
+    });
+    QObject::connect(beaconTimer, &QTimer::timeout, [&] {
+        std::vector<std::pair<std::string, int>> got;
+        {
+            std::lock_guard<std::mutex> l(*beacons_mu);
+            got = *beacons;
+        }
+        if (got.empty() && beacon_clock->elapsed() < 7000) return;
+        beaconTimer->stop();
+        if (*beacon_listener) (*beacon_listener)->stop();
+        beacon_listener->reset();
+        findServersBtn->setEnabled(true);
+        if (got.empty()) {
+            report(compState, QStringLiteral("No computation server announced itself (start it with "
+                                             "--announce, and allow UDP 47811 through the firewall)."));
+            return;
+        }
+        compHost->setText(QString::fromStdString(got.front().first));
+        compPort->setValue(got.front().second);
+        QStringList all;
+        for (const auto& [h, p] : got) all << QStringLiteral("%1:%2").arg(QString::fromStdString(h)).arg(p);
+        report(compState, QStringLiteral("Found %1 - enter the token and Connect.").arg(all.join(QStringLiteral(", "))));
+    });
     QObject::connect(compDisconnectBtn, &QPushButton::clicked, [&] {
         set_comp_connected(false);
+        discTable->setRowCount(0);
         clientsTable->setRowCount(0);
         jobsTable->setRowCount(0);
         report(compState, QStringLiteral("Disconnected."));
@@ -3111,6 +3246,584 @@ int main(int argc, char** argv) {
         wbRefresh();
         statusBar->showMessage(QStringLiteral("Added %1 reactant(s) to the workbench.").arg(added), 8000);
     });
+
+    // =====================================================================
+    // OSP-ENGINE-06: Calculations tab - research engines (PySCF, tblite)
+    // with every parameter editable, presets, and a run history for
+    // comparing methods and settings.
+    // =====================================================================
+    auto* calcTab = new QWidget();
+    auto* calcLayout = new QVBoxLayout(calcTab);
+    auto* calcTop = new QHBoxLayout();
+    auto* calcMolBox = new QComboBox();
+    calcMolBox->setMinimumWidth(220);
+    auto* calcGeomBox = new QComboBox();
+    calcGeomBox->addItem(QStringLiteral("xtb geometry from Drawing (else force field)"));
+    calcGeomBox->addItem(QStringLiteral("Force-field geometry"));
+    calcGeomBox->addItem(QStringLiteral("XYZ (file or earlier run)"));
+    calcGeomBox->setToolTip(QStringLiteral(
+        "Coordinates for the calculation. The xtb geometry is the one optimised with Done on the "
+        "Drawing tab (if the drawing has not changed since)."));
+    auto* calcXyzBtn = new QPushButton(QStringLiteral("Load XYZ..."));
+    auto* calcOverride = new QCheckBox(QStringLiteral("Set charge/multiplicity"));
+    calcOverride->setToolTip(QStringLiteral(
+        "Off: charge from the formal charges and multiplicity from the electron count "
+        "(XYZ input: neutral singlet)."));
+    auto* calcCharge = new QSpinBox();
+    calcCharge->setRange(-10, 10);
+    auto* calcMult = new QSpinBox();
+    calcMult->setRange(1, 11);
+    calcCharge->setEnabled(false);
+    calcMult->setEnabled(false);
+    calcTop->addWidget(new QLabel(QStringLiteral("Molecule:")));
+    calcTop->addWidget(calcMolBox, 1);
+    calcTop->addWidget(new QLabel(QStringLiteral("Geometry:")));
+    calcTop->addWidget(calcGeomBox);
+    calcTop->addWidget(calcXyzBtn);
+    calcTop->addWidget(calcOverride);
+    calcTop->addWidget(new QLabel(QStringLiteral("Charge")));
+    calcTop->addWidget(calcCharge);
+    calcTop->addWidget(new QLabel(QStringLiteral("Mult.")));
+    calcTop->addWidget(calcMult);
+    calcLayout->addLayout(calcTop);
+    auto* calcEngRow = new QHBoxLayout();
+    auto* calcEngine = new QComboBox();
+    calcEngine->addItem(QStringLiteral("PySCF - ab initio / DFT"), QStringLiteral("pyscf"));
+    calcEngine->addItem(QStringLiteral("tblite - xTB with solvent models"), QStringLiteral("tblite"));
+    auto* calcProgStatus = make_status();
+    auto* calcProgBtn = new QPushButton(QStringLiteral("Program..."));
+    calcEngRow->addWidget(new QLabel(QStringLiteral("Engine:")));
+    calcEngRow->addWidget(calcEngine);
+    calcEngRow->addWidget(calcProgStatus, 1);
+    calcEngRow->addWidget(calcProgBtn);
+    calcLayout->addLayout(calcEngRow);
+
+    auto* calcSplit = new QSplitter(Qt::Horizontal);
+    auto* calcParamBox = new QGroupBox(QStringLiteral("Parameters"));
+    auto* calcParamLayout = new QVBoxLayout(calcParamBox);
+    auto* calcPresetRow = new QHBoxLayout();
+    auto* calcPresetBox = new QComboBox();
+    calcPresetBox->setMinimumWidth(180);
+    calcPresetBox->setToolTip(QStringLiteral("Load a saved or built-in parameter set"));
+    auto* calcPresetSave = new QPushButton(QStringLiteral("Save preset..."));
+    auto* calcPresetDel = new QPushButton(QStringLiteral("Delete"));
+    auto* calcReset = new QPushButton(QStringLiteral("Defaults"));
+    calcPresetRow->addWidget(calcPresetBox, 1);
+    calcPresetRow->addWidget(calcPresetSave);
+    calcPresetRow->addWidget(calcPresetDel);
+    calcPresetRow->addWidget(calcReset);
+    calcParamLayout->addLayout(calcPresetRow);
+    auto* calcScroll = new QScrollArea();
+    calcScroll->setWidgetResizable(true);
+    calcParamLayout->addWidget(calcScroll, 1);
+    auto* calcRunRow = new QHBoxLayout();
+    auto* calcRunBtn = new QPushButton(QStringLiteral("Run calculation"));
+    auto* calcRunStatus = make_status();
+    calcRunRow->addWidget(calcRunBtn);
+    calcRunRow->addWidget(calcRunStatus, 1);
+    calcParamLayout->addLayout(calcRunRow);
+    calcSplit->addWidget(calcParamBox);
+
+    auto* calcResBox = new QGroupBox(QStringLiteral("Runs"));
+    auto* calcResLayout = new QVBoxLayout(calcResBox);
+    auto* calcTable = make_table({QStringLiteral("#"), QStringLiteral("Engine"),
+                                  QStringLiteral("Molecule"), QStringLiteral("Settings"),
+                                  QStringLiteral("Energy (Eh)"), QStringLiteral("Solvation (kJ/mol)"),
+                                  QStringLiteral("Gap (eV)"), QStringLiteral("Dipole (D)"),
+                                  QStringLiteral("SCF"), QStringLiteral("Time (s)"),
+                                  QStringLiteral("Status")});
+    calcResLayout->addWidget(calcTable, 2);
+    auto* calcDetail = new QTextEdit();
+    calcDetail->setReadOnly(true);
+    calcDetail->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    calcResLayout->addWidget(calcDetail, 3);
+    auto* calcResRow = new QHBoxLayout();
+    auto* calcCopyBtn = new QPushButton(QStringLiteral("Copy result"));
+    auto* calcCopyParamsBtn = new QPushButton(QStringLiteral("Copy settings (JSON)"));
+    auto* calcUseGeomBtn = new QPushButton(QStringLiteral("Use optimised geometry"));
+    calcUseGeomBtn->setToolTip(QStringLiteral(
+        "Take the geometry from the selected PySCF optimisation as the XYZ input, e.g. to run a "
+        "single point at a higher level"));
+    auto* calcCsvBtn = new QPushButton(QStringLiteral("Export CSV..."));
+    auto* calcClearBtn = new QPushButton(QStringLiteral("Clear runs"));
+    for (QPushButton* b : {calcCopyBtn, calcCopyParamsBtn, calcUseGeomBtn, calcCsvBtn, calcClearBtn})
+        calcResRow->addWidget(b);
+    calcResRow->addStretch();
+    calcResLayout->addLayout(calcResRow);
+    calcSplit->addWidget(calcResBox);
+    calcSplit->setStretchFactor(0, 2);
+    calcSplit->setStretchFactor(1, 3);
+    calcLayout->addWidget(calcSplit, 1);
+    calcLayout->addWidget(make_note(QStringLiteral(
+        "PySCF (Apache-2.0) and tblite (LGPL-3.0) run as separate programs; every result records "
+        "the full parameter set that produced it. PySCF has no Windows builds - on Windows choose a "
+        "Python inside WSL (Program..., e.g. wsl:Debian:/home/you/osp-pyscf/bin/python) or run it "
+        "on a Linux computer.")));
+    tabs->insertTab(tabs->indexOf(drawTab) + 1, calcTab, QStringLiteral("Calculations"));
+
+    // ---- Calculations state and logic ----
+    struct CalcRun {
+        osp::ResearchResult result;
+        QString molecule;
+    };
+    auto calc_runs = std::make_shared<std::vector<CalcRun>>();
+    auto calc_future = std::make_shared<std::future<osp::ResearchResult>>();
+    auto calc_probe = std::make_shared<std::future<std::pair<bool, std::string>>>();
+    auto calc_pending_label = std::make_shared<QString>();
+    auto calc_clock = std::make_shared<QElapsedTimer>();
+    auto calc_xyz = std::make_shared<std::pair<std::string, QString>>();  // text, label
+    std::map<std::string, QWidget*> calc_widgets;
+    osp::ResearchRunOptions calc_pyscf, calc_tblite;
+    {
+        const QString exe_dir = QCoreApplication::applicationDirPath();
+        calc_pyscf.runner_script =
+            osp::locate_pyscf_runner(
+                {(exe_dir + QStringLiteral("/../share/osp/engines/osp_pyscf_runner.py")).toStdString(),
+                 OSP_PYSCF_RUNNER_SOURCE})
+                .value_or("");
+        calc_pyscf.program =
+            osp::locate_pyscf_python(
+                settings.value(QStringLiteral("research/pyscf_python")).toString().toStdString())
+                .value_or(osp::locate_pyscf_python().value_or(""));
+        calc_tblite.program =
+            osp::locate_tblite(settings.value(QStringLiteral("research/tblite")).toString().toStdString(),
+                               gui_xtb.xtb_path)
+                .value_or(osp::locate_tblite({}, gui_xtb.xtb_path).value_or(""));
+        const int threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency() / 2));
+        for (auto* o : {&calc_pyscf, &calc_tblite}) {
+            o->scratch_root = osp::default_xtb_scratch_root();
+            o->threads = threads;
+            o->timeout_ms = 6LL * 3600 * 1000;
+        }
+    }
+    auto calc_engine = [calcEngine] { return calcEngine->currentData().toString().toStdString(); };
+    auto calc_opts = [&]() -> osp::ResearchRunOptions& {
+        return calc_engine() == "pyscf" ? calc_pyscf : calc_tblite;
+    };
+    // Built-in starting points for common levels of theory.
+    auto calc_builtin_presets = [](const std::string& engine) {
+        std::vector<std::pair<QString, osp::ParamSet>> v;
+        if (engine == "pyscf") {
+            v = {{QStringLiteral("HF/STO-3G (quick test)"), {{"method", "HF"}, {"basis", "sto-3g"}}},
+                 {QStringLiteral("B3LYP-D3(BJ)/def2-SVP"), {{"xc", "B3LYP"}, {"dispersion", "d3bj"}}},
+                 {QStringLiteral("PBE0-D3(BJ)/def2-TZVP, RI"),
+                  {{"xc", "PBE0"}, {"dispersion", "d3bj"}, {"basis", "def2-TZVP"}, {"density_fit", "true"}}},
+                 {QStringLiteral("wB97X-D3(BJ)/def2-TZVP, RI"),
+                  {{"xc", "wB97X-D3BJ"}, {"basis", "def2-TZVP"}, {"density_fit", "true"}}},
+                 {QStringLiteral("MP2/cc-pVTZ, RI"),
+                  {{"method", "MP2"}, {"basis", "cc-pVTZ"}, {"density_fit", "true"}}},
+                 {QStringLiteral("CCSD(T)/cc-pVDZ"), {{"method", "CCSD(T)"}, {"basis", "cc-pVDZ"}}},
+                 {QStringLiteral("B3LYP/def2-SVP, SMD water"),
+                  {{"solvent_model", "SMD"}, {"solvent", "water"}}}};
+        } else {
+            v = {{QStringLiteral("GFN2, gas phase"), {}},
+                 {QStringLiteral("GFN2, ALPB water"), {{"solvation", "alpb"}, {"solvent", "water"}}},
+                 {QStringLiteral("GFN2, GBSA methanol"), {{"solvation", "gbsa"}, {"solvent", "methanol"}}},
+                 {QStringLiteral("GFN2, CPCM (eps 20)"),
+                  {{"solvation", "cpcm"}, {"solvent", "custom"}, {"solvent_eps", "20"}}},
+                 {QStringLiteral("GFN1, ALPB DMSO"),
+                  {{"method", "gfn1"}, {"solvation", "alpb"}, {"solvent", "dmso"}}}};
+        }
+        return v;
+    };
+    auto calc_read_params = [&] {
+        osp::ParamSet p;
+        for (const auto& [key, w] : calc_widgets) {
+            if (auto* cb = qobject_cast<QComboBox*>(w)) p[key] = cb->currentText().toStdString();
+            else if (auto* ch = qobject_cast<QCheckBox*>(w)) p[key] = ch->isChecked() ? "true" : "false";
+            else if (auto* sb = qobject_cast<QSpinBox*>(w)) p[key] = std::to_string(sb->value());
+            else if (auto* le = qobject_cast<QLineEdit*>(w)) p[key] = le->text().trimmed().toStdString();
+        }
+        return p;
+    };
+    auto calc_write_params = [&](const osp::ParamSet& given) {
+        const auto* info = osp::research_engine_info(calc_engine());
+        const osp::ParamSet p = osp::complete_params(*info, given);
+        for (const auto& [key, w] : calc_widgets) {
+            const QString v = QString::fromStdString(p.at(key));
+            if (auto* cb = qobject_cast<QComboBox*>(w)) cb->setCurrentText(v);
+            else if (auto* ch = qobject_cast<QCheckBox*>(w)) ch->setChecked(v == QStringLiteral("true"));
+            else if (auto* sb = qobject_cast<QSpinBox*>(w)) sb->setValue(v.toInt());
+            else if (auto* le = qobject_cast<QLineEdit*>(w)) le->setText(v);
+        }
+    };
+    auto calc_fill_presets = [&] {
+        calcPresetBox->blockSignals(true);
+        calcPresetBox->clear();
+        calcPresetBox->addItem(QStringLiteral("Presets..."));
+        for (const auto& [name, p] : calc_builtin_presets(calc_engine()))
+            calcPresetBox->addItem(name + QStringLiteral("  [built-in]"), QStringLiteral("b:") + name);
+        settings.beginGroup(QStringLiteral("research/presets/") + QString::fromStdString(calc_engine()));
+        for (const QString& name : settings.childKeys())
+            calcPresetBox->addItem(name, QStringLiteral("u:") + name);
+        settings.endGroup();
+        calcPresetBox->blockSignals(false);
+    };
+    auto calc_build_form = [&] {
+        const auto* info = osp::research_engine_info(calc_engine());
+        calc_widgets.clear();
+        auto* host = new QWidget();
+        auto* v = new QVBoxLayout(host);
+        std::map<std::string, QFormLayout*> forms;
+        for (const auto& p : info->params) {
+            auto it = forms.find(p.group);
+            if (it == forms.end()) {
+                auto* gb = new QGroupBox(QString::fromStdString(p.group));
+                it = forms.emplace(p.group, new QFormLayout(gb)).first;
+                v->addWidget(gb);
+            }
+            QString tip = QString::fromStdString(p.help);
+            if (p.type == osp::ParamType::Integer || p.type == osp::ParamType::Real)
+                tip += QStringLiteral(" [%1 .. %2]").arg(p.min).arg(p.max);
+            tip += QStringLiteral("\nkey: %1").arg(QString::fromStdString(p.key));
+            QWidget* editor = nullptr;
+            QWidget* shown = nullptr;
+            if (p.type == osp::ParamType::Choice) {
+                auto* cb = new QComboBox();
+                for (const auto& c : p.choices) cb->addItem(QString::fromStdString(c));
+                editor = shown = cb;
+            } else if (p.type == osp::ParamType::Bool) {
+                editor = shown = new QCheckBox();
+            } else if (p.type == osp::ParamType::Integer && !p.optional) {
+                auto* sb = new QSpinBox();
+                sb->setRange(static_cast<int>(p.min), static_cast<int>(p.max));
+                editor = shown = sb;
+            } else {
+                auto* le = new QLineEdit();
+                if (p.optional) le->setPlaceholderText(QStringLiteral("program default"));
+                editor = le;
+                shown = le;
+                if (p.type == osp::ParamType::Path) {
+                    auto* row = new QWidget();
+                    auto* h = new QHBoxLayout(row);
+                    h->setContentsMargins(0, 0, 0, 0);
+                    auto* browse = new QPushButton(QStringLiteral("..."));
+                    h->addWidget(le, 1);
+                    h->addWidget(browse);
+                    QObject::connect(browse, &QPushButton::clicked, [le, &window] {
+                        const QString f = QFileDialog::getOpenFileName(
+                            &window, QStringLiteral("Parameter file"), QString(),
+                            QStringLiteral("tblite parameters (*.toml)"));
+                        if (!f.isEmpty()) le->setText(QDir::toNativeSeparators(f));
+                    });
+                    shown = row;
+                }
+            }
+            editor->setToolTip(tip);
+            auto* label = new QLabel(QString::fromStdString(p.label));
+            label->setToolTip(tip);
+            it->second->addRow(label, shown);
+            calc_widgets[p.key] = editor;
+        }
+        v->addStretch();
+        calcScroll->setWidget(host);
+        // Last settings used with this engine, else defaults.
+        osp::ParamSet last;
+        const QString saved =
+            settings.value(QStringLiteral("research/last/") + QString::fromStdString(calc_engine()))
+                .toString();
+        std::string err;
+        if (!saved.isEmpty())
+            if (auto p = osp::params_from_json(saved.toStdString(), err)) last = *p;
+        calc_write_params(last);
+        calc_fill_presets();
+    };
+    auto calc_start_probe = [&] {
+        const osp::ResearchRunOptions o = calc_opts();
+        const std::string engine = calc_engine();
+        calcProgStatus->setText(QStringLiteral("Checking %1...")
+                                    .arg(engine == "pyscf" ? QStringLiteral("PySCF") : QStringLiteral("tblite")));
+        *calc_probe = std::async(std::launch::async, [o, engine] {
+            bool ok = false;
+            std::string s = engine == "pyscf" ? osp::probe_pyscf(o, &ok) : osp::probe_tblite(o, &ok);
+            return std::make_pair(ok, s);
+        });
+    };
+    auto calc_refresh_molecules = [&] {
+        const int keep = calcMolBox->currentIndex();
+        calcMolBox->blockSignals(true);
+        calcMolBox->clear();
+        for (const auto& e : wb.entries())
+            calcMolBox->addItem(QStringLiteral("%1  -  %2").arg(QString::fromStdString(e.molecule.id),
+                                                               QString::fromStdString(e.molecule.name)));
+        if (keep >= 0 && keep < calcMolBox->count()) calcMolBox->setCurrentIndex(keep);
+        calcMolBox->blockSignals(false);
+    };
+    auto calc_show_run = [&](int row) {
+        if (row < 0 || row >= static_cast<int>(calc_runs->size())) {
+            calcDetail->clear();
+            return;
+        }
+        const auto& run = (*calc_runs)[static_cast<std::size_t>(row)];
+        calcDetail->setPlainText(QStringLiteral("Run %1 - %2\n").arg(row + 1).arg(run.molecule) +
+                                 QString::fromStdString(osp::format_research_result(run.result)));
+        calcUseGeomBtn->setEnabled(!run.result.optimised_xyz.empty());
+    };
+    auto calc_add_row = [&](const CalcRun& run) {
+        const int r = calcTable->rowCount();
+        calcTable->insertRow(r);
+        const auto& res = run.result;
+        const auto* info = osp::research_engine_info(res.engine);
+        auto num = [](const std::optional<double>& v, int prec) {
+            return v ? QString::number(*v, 'f', prec) : QString();
+        };
+        std::optional<double> gap;
+        if (res.homo_ev && res.lumo_ev) gap = *res.lumo_ev - *res.homo_ev;
+        const QStringList cells = {
+            QString::number(r + 1),
+            info ? QString::fromStdString(info->name) : QString::fromStdString(res.engine),
+            run.molecule,
+            info ? QString::fromStdString(osp::describe_params(*info, res.params)) : QString(),
+            num(res.energy_eh, 8),
+            num(res.solvation_kj, 2),
+            num(gap, 3),
+            num(res.dipole_debye, 3),
+            res.scf_cycles ? QString::number(*res.scf_cycles) : QString(),
+            QString::number(res.wall_seconds, 'f', 1),
+            res.ok ? QStringLiteral("OK") : QStringLiteral("failed")};
+        for (int c = 0; c < cells.size(); ++c) {
+            auto* item = new QTableWidgetItem(cells[c]);
+            if (c == 3 || c == 10) item->setToolTip(QString::fromStdString(res.detail));
+            calcTable->setItem(r, c, item);
+        }
+        calcTable->selectRow(r);
+    };
+    auto calc_timer = new QTimer(&window);
+    calc_timer->setInterval(250);
+    QObject::connect(calc_timer, &QTimer::timeout, [&] {
+        if (calc_probe->valid() &&
+            calc_probe->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            const auto [ok, text] = calc_probe->get();
+            calcProgStatus->setText((ok ? QStringLiteral("Ready: ") : QStringLiteral("Not available: ")) +
+                                    QString::fromStdString(text));
+        }
+        if (calc_future->valid()) {
+            if (calc_future->wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+                calcRunStatus->setText(QStringLiteral("Running %1 ... %2 s")
+                                           .arg(*calc_pending_label)
+                                           .arg(calc_clock->elapsed() / 1000));
+                return;
+            }
+            CalcRun run{calc_future->get(), *calc_pending_label};
+            calc_runs->push_back(run);
+            calc_add_row(run);
+            calc_show_run(static_cast<int>(calc_runs->size()) - 1);
+            report(calcRunStatus, run.result.ok
+                                      ? QStringLiteral("Finished: %1").arg(QString::fromStdString(run.result.detail))
+                                      : QStringLiteral("Failed: %1").arg(QString::fromStdString(run.result.detail)));
+            calcRunBtn->setEnabled(true);
+        }
+        if (!calc_future->valid() && !calc_probe->valid()) calc_timer->stop();
+    });
+    QObject::connect(calcEngine, &QComboBox::currentIndexChanged, [&](int) {
+        calc_build_form();
+        calc_start_probe();
+        calc_timer->start();
+    });
+    QObject::connect(calcOverride, &QCheckBox::toggled, [&](bool on) {
+        calcCharge->setEnabled(on);
+        calcMult->setEnabled(on);
+    });
+    QObject::connect(calcXyzBtn, &QPushButton::clicked, [&] {
+        const QString f = QFileDialog::getOpenFileName(&window, QStringLiteral("Open XYZ"), QString(),
+                                                       QStringLiteral("XYZ files (*.xyz)"));
+        if (f.isEmpty()) return;
+        QFile file(f);
+        if (!file.open(QIODevice::ReadOnly)) {
+            report(calcRunStatus, QStringLiteral("Cannot read %1").arg(f));
+            return;
+        }
+        *calc_xyz = {QString::fromUtf8(file.readAll()).toStdString(), QFileInfo(f).completeBaseName()};
+        calcGeomBox->setCurrentIndex(2);
+        report(calcRunStatus, QStringLiteral("Loaded %1 - XYZ input is neutral singlet unless you set "
+                                             "charge/multiplicity.").arg(QFileInfo(f).fileName()));
+    });
+    QObject::connect(calcProgBtn, &QPushButton::clicked, [&] {
+        if (calc_engine() == "tblite") {
+            const QString f = QFileDialog::getOpenFileName(&window, QStringLiteral("Locate tblite"));
+            if (f.isEmpty()) return;
+            calc_tblite.program = QDir::toNativeSeparators(f).toStdString();
+            settings.setValue(QStringLiteral("research/tblite"), QDir::toNativeSeparators(f));
+        } else {
+            bool ok = false;
+            const QString v = QInputDialog::getText(
+                &window, QStringLiteral("Python with PySCF"),
+                QStringLiteral("Full path to a Python that has PySCF installed\n"
+                               "(on Windows: wsl:<distro>:<python path inside WSL>):"),
+                QLineEdit::Normal, QString::fromStdString(calc_pyscf.program), &ok);
+            if (!ok || v.trimmed().isEmpty()) return;
+            calc_pyscf.program = v.trimmed().toStdString();
+            settings.setValue(QStringLiteral("research/pyscf_python"), v.trimmed());
+        }
+        calc_start_probe();
+        calc_timer->start();
+    });
+    QObject::connect(calcPresetBox, &QComboBox::activated, [&](int index) {
+        if (index <= 0) return;
+        const QString key = calcPresetBox->itemData(index).toString();
+        if (key.startsWith(QStringLiteral("b:"))) {
+            for (const auto& [name, p] : calc_builtin_presets(calc_engine()))
+                if (name == key.mid(2)) calc_write_params(p);
+        } else {
+            const QString json =
+                settings.value(QStringLiteral("research/presets/") + QString::fromStdString(calc_engine()) +
+                               QStringLiteral("/") + key.mid(2))
+                    .toString();
+            std::string err;
+            if (auto p = osp::params_from_json(json.toStdString(), err)) calc_write_params(*p);
+        }
+        report(calcRunStatus, QStringLiteral("Loaded preset %1").arg(calcPresetBox->itemText(index)));
+    });
+    QObject::connect(calcPresetSave, &QPushButton::clicked, [&] {
+        bool ok = false;
+        const QString name = QInputDialog::getText(&window, QStringLiteral("Save preset"),
+                                                   QStringLiteral("Name for these settings:"),
+                                                   QLineEdit::Normal, QString(), &ok)
+                                 .trimmed()
+                                 .replace(QLatin1Char('/'), QLatin1Char('-'));
+        if (!ok || name.isEmpty()) return;
+        settings.setValue(QStringLiteral("research/presets/") + QString::fromStdString(calc_engine()) +
+                              QStringLiteral("/") + name,
+                          QString::fromStdString(osp::params_to_json(calc_read_params())));
+        calc_fill_presets();
+        report(calcRunStatus, QStringLiteral("Saved preset %1").arg(name));
+    });
+    QObject::connect(calcPresetDel, &QPushButton::clicked, [&] {
+        const QString key = calcPresetBox->currentData().toString();
+        if (!key.startsWith(QStringLiteral("u:"))) {
+            report(calcRunStatus, QStringLiteral("Choose one of your own presets to delete."));
+            return;
+        }
+        settings.remove(QStringLiteral("research/presets/") + QString::fromStdString(calc_engine()) +
+                        QStringLiteral("/") + key.mid(2));
+        calc_fill_presets();
+    });
+    QObject::connect(calcReset, &QPushButton::clicked, [&] { calc_write_params({}); });
+    QObject::connect(calcRunBtn, &QPushButton::clicked, [&] {
+        const std::string engine = calc_engine();
+        const auto* info = osp::research_engine_info(engine);
+        const osp::ParamSet params = calc_read_params();
+        if (const auto issues = osp::validate_params(*info, params); !issues.empty()) {
+            report(calcRunStatus, QStringLiteral("Fix the settings: %1").arg(QString::fromStdString(issues.front())));
+            return;
+        }
+        osp::ResearchInput in;
+        QString label;
+        if (calcGeomBox->currentIndex() == 2) {
+            if (calc_xyz->first.empty()) {
+                report(calcRunStatus, QStringLiteral("Load an XYZ file first."));
+                return;
+            }
+            in.xyz = calc_xyz->first;
+            in.label = calc_xyz->second.toStdString();
+            label = calc_xyz->second;
+        } else {
+            const int mi = calcMolBox->currentIndex();
+            if (mi < 0 || mi >= static_cast<int>(wb.entries().size())) {
+                report(calcRunStatus, QStringLiteral("Choose a molecule."));
+                return;
+            }
+            const osp::Molecule& m = wb.entries()[static_cast<std::size_t>(mi)].molecule;
+            std::string opt_xyz;
+            QString geom = QStringLiteral("force field");
+            if (calcGeomBox->currentIndex() == 0) {
+                const auto it = xtb_results.find(m.id);
+                if (it != xtb_results.end() && it->second.signature == signature(m) &&
+                    it->second.result.ok) {
+                    opt_xyz = it->second.result.xyz;
+                    geom = QStringLiteral("xtb");
+                }
+            }
+            std::string err;
+            const auto made = osp::research_input_from_molecule(m, opt_xyz, err);
+            if (!made) {
+                report(calcRunStatus, QStringLiteral("Cannot use %1: %2")
+                                          .arg(QString::fromStdString(m.id), QString::fromStdString(err)));
+                return;
+            }
+            in = *made;
+            label = QStringLiteral("%1 (%2 geometry)").arg(QString::fromStdString(m.id), geom);
+        }
+        if (calcOverride->isChecked()) {
+            in.charge = calcCharge->value();
+            in.multiplicity = calcMult->value();
+        }
+        if (const auto issues = osp::validate_research_input(in); !issues.empty()) {
+            report(calcRunStatus, QStringLiteral("Input problem: %1").arg(QString::fromStdString(issues.front())));
+            return;
+        }
+        settings.setValue(QStringLiteral("research/last/") + QString::fromStdString(engine),
+                          QString::fromStdString(osp::params_to_json(params)));
+        const osp::ResearchRunOptions opts = calc_opts();
+        *calc_pending_label = label;
+        calc_clock->start();
+        calcRunBtn->setEnabled(false);
+        *calc_future = std::async(std::launch::async, [in, params, opts, engine] {
+            return engine == "pyscf" ? osp::run_pyscf(in, params, opts) : osp::run_tblite(in, params, opts);
+        });
+        calc_timer->start();
+    });
+    QObject::connect(calcTable, &QTableWidget::currentCellChanged,
+                     [&](int row, int, int, int) { calc_show_run(row); });
+    QObject::connect(calcCopyBtn, &QPushButton::clicked, [&] {
+        QGuiApplication::clipboard()->setText(calcDetail->toPlainText());
+    });
+    QObject::connect(calcCopyParamsBtn, &QPushButton::clicked, [&] {
+        const int row = calcTable->currentRow();
+        if (row < 0 || row >= static_cast<int>(calc_runs->size())) return;
+        QGuiApplication::clipboard()->setText(QString::fromStdString(
+            osp::params_to_json((*calc_runs)[static_cast<std::size_t>(row)].result.params)));
+        statusBar->showMessage(QStringLiteral("Settings copied as JSON."), 5000);
+    });
+    QObject::connect(calcUseGeomBtn, &QPushButton::clicked, [&] {
+        const int row = calcTable->currentRow();
+        if (row < 0 || row >= static_cast<int>(calc_runs->size())) return;
+        const auto& run = (*calc_runs)[static_cast<std::size_t>(row)];
+        if (run.result.optimised_xyz.empty()) return;
+        *calc_xyz = {run.result.optimised_xyz, QStringLiteral("run %1 geometry").arg(row + 1)};
+        calcGeomBox->setCurrentIndex(2);
+        report(calcRunStatus, QStringLiteral("Next run uses the optimised geometry of run %1.").arg(row + 1));
+    });
+    QObject::connect(calcCsvBtn, &QPushButton::clicked, [&] {
+        if (calc_runs->empty()) return;
+        const QString f = QFileDialog::getSaveFileName(&window, QStringLiteral("Export runs"),
+                                                       QStringLiteral("osp-calculations.csv"),
+                                                       QStringLiteral("CSV (*.csv)"));
+        if (f.isEmpty()) return;
+        QFile file(f);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            report(calcRunStatus, QStringLiteral("Cannot write %1").arg(f));
+            return;
+        }
+        auto q = [](QString s) { return QLatin1Char('"') + s.replace(QLatin1Char('"'), QStringLiteral("\"\"")) + QLatin1Char('"'); };
+        QString out = QStringLiteral("run,engine,version,molecule,ok,energy_eh,gas_energy_eh,solvation_kj,"
+                                     "homo_ev,lumo_ev,dipole_debye,scf_cycles,wall_s,detail,settings_json\n");
+        auto num = [](const std::optional<double>& v) { return v ? QString::number(*v, 'g', 12) : QString(); };
+        for (std::size_t k = 0; k < calc_runs->size(); ++k) {
+            const auto& r = (*calc_runs)[k].result;
+            out += QStringList{QString::number(k + 1), QString::fromStdString(r.engine),
+                               QString::fromStdString(r.program_version), q((*calc_runs)[k].molecule),
+                               r.ok ? QStringLiteral("1") : QStringLiteral("0"), num(r.energy_eh),
+                               num(r.gas_energy_eh), num(r.solvation_kj), num(r.homo_ev), num(r.lumo_ev),
+                               num(r.dipole_debye), r.scf_cycles ? QString::number(*r.scf_cycles) : QString(),
+                               QString::number(r.wall_seconds, 'f', 2), q(QString::fromStdString(r.detail)),
+                               q(QString::fromStdString(osp::params_to_json(r.params)))}
+                       .join(QLatin1Char(',')) +
+                   QLatin1Char('\n');
+        }
+        file.write(out.toUtf8());
+        report(calcRunStatus, QStringLiteral("Exported %1 run(s) to %2").arg(calc_runs->size()).arg(f));
+    });
+    QObject::connect(calcClearBtn, &QPushButton::clicked, [&] {
+        calc_runs->clear();
+        calcTable->setRowCount(0);
+        calcDetail->clear();
+    });
+    on_workbench_changed = calc_refresh_molecules;
+    calcUseGeomBtn->setEnabled(false);
+    calc_build_form();
+    calc_start_probe();
+    calc_timer->start();
 
     // ---- initial state ----
     refresh_search_targets();

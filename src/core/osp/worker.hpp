@@ -175,7 +175,24 @@ struct ConnectedClient {
     std::uint64_t messages{0};
     std::uint64_t active_leases{0};
     std::uint64_t results_submitted{0};
+    // OSP-COMPUTE-05: capabilities the client declared in its hello
+    // ("key=value;..." - see core/osp/discovery.hpp), e.g. cuda=1.
+    std::string capabilities;
 };
+
+// Hello field carrying a runner's capability string.
+inline constexpr std::string_view kWorkerCapsField = "caps";
+
+// A runner heard through local-network discovery (it may not have joined).
+struct DiscoveredRunner {
+    std::string runner_id;
+    std::string address;        // sender IPv4 observed by the listener
+    std::string capabilities;   // capability string from the announcement
+    std::string joined;         // coordinator it reports working for
+    long long seconds_since_seen{0};
+};
+// Decode the "discovered.N" entries of a Clients Ack (empty when absent).
+[[nodiscard]] std::vector<DiscoveredRunner> decode_discovered_reply(const WorkerMessage& reply);
 
 // Wire field carrying the server-observed peer address. The TCP server
 // overwrites it on every request so clients cannot spoof it.
@@ -337,6 +354,13 @@ class WorkerService {
     [[nodiscard]] std::vector<ConnectedClient> connected_clients(
         std::chrono::seconds window = std::chrono::seconds(60)) const;
 
+    // OSP-COMPUTE-05: record a runner announcement heard on the local
+    // network; reported with the Clients roster ("discovered.N").
+    void note_discovered(const std::string& runner_id, const std::string& address,
+                         const std::string& capabilities, const std::string& joined);
+    [[nodiscard]] std::vector<DiscoveredRunner> discovered_runners(
+        std::chrono::seconds window = std::chrono::seconds(60)) const;
+
   private:
     enum class TrackedState : std::uint8_t {
         WaitingPayload,  // submitted, payload ref not yet resolvable
@@ -378,8 +402,15 @@ class WorkerService {
         std::chrono::steady_clock::time_point last_seen{};
         std::uint64_t messages{0};
         std::uint64_t results{0};
+        std::string caps;
     };
     std::map<std::string, ClientRecord> clients_;  // keyed by client_id
+    struct DiscoveredRecord {
+        std::string address, caps, joined;
+        std::chrono::steady_clock::time_point last_seen{};
+    };
+    std::map<std::string, DiscoveredRecord> discovered_;  // keyed by runner id
+    [[nodiscard]] std::vector<DiscoveredRunner> discovered_locked(std::chrono::seconds window) const;
 
     Config cfg_;
     PayloadVault& vault_;

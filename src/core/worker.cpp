@@ -1099,7 +1099,15 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                     std::to_string(c.seconds_since_seen) + '\t' +
                     std::to_string(c.messages) + '\t' +
                     std::to_string(c.active_leases) + '\t' +
-                    std::to_string(c.results_submitted);
+                    std::to_string(c.results_submitted) + '\t' + c.capabilities;
+            }
+            const std::vector<DiscoveredRunner> found = discovered_locked(window);
+            r.fields["discovered"] = std::to_string(found.size());
+            for (std::size_t i = 0; i < found.size(); ++i) {
+                const DiscoveredRunner& d = found[i];
+                r.fields["discovered." + std::to_string(i)] =
+                    d.runner_id + '\t' + d.address + '\t' + d.capabilities + '\t' + d.joined +
+                    '\t' + std::to_string(d.seconds_since_seen);
             }
             return r;
         }
@@ -1163,6 +1171,15 @@ void WorkerService::note_client_locked(const WorkerMessage& msg) {
                    ? it_peer->second
                    : std::string("local");
     if (rank(role) > rank(rec.role)) rec.role = role;
+    if (const auto it_caps = msg.fields.find(std::string(kWorkerCapsField));
+        it_caps != msg.fields.end()) {
+        std::string caps;
+        for (char ch : it_caps->second) {
+            if (caps.size() >= 768) break;
+            if (static_cast<unsigned char>(ch) >= 0x20) caps.push_back(ch);
+        }
+        rec.caps = std::move(caps);
+    }
     rec.last_seen = std::chrono::steady_clock::now();
     ++rec.messages;
     if (msg.type == MessageType::Result) ++rec.results;
@@ -1183,6 +1200,7 @@ std::vector<ConnectedClient> WorkerService::roster_locked(
         c.seconds_since_seen = age.count();
         c.messages = rec.messages;
         c.results_submitted = rec.results;
+        c.capabilities = rec.caps;
         for (const auto& [job_id, job] : jobs_)
             if (job.lease && job.lease->worker_id == id && job.lease->live(now))
                 ++c.active_leases;
@@ -1200,6 +1218,85 @@ std::vector<ConnectedClient> WorkerService::connected_clients(
     std::chrono::seconds window) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return roster_locked(window);
+}
+
+void WorkerService::note_discovered(const std::string& runner_id, const std::string& address,
+                                    const std::string& capabilities, const std::string& joined) {
+    if (runner_id.empty()) return;
+    auto clean = [](const std::string& s, std::size_t max) {
+        std::string out;
+        for (char ch : s) {
+            if (out.size() >= max) break;
+            if (static_cast<unsigned char>(ch) >= 0x20) out.push_back(ch);
+        }
+        return out;
+    };
+    std::lock_guard<std::mutex> lock(mutex_);
+    constexpr std::size_t kMaxDiscovered = 512;
+    const std::string id = clean(runner_id, 64);
+    if (discovered_.size() >= kMaxDiscovered && !discovered_.count(id)) {
+        auto oldest = discovered_.begin();
+        for (auto it = discovered_.begin(); it != discovered_.end(); ++it)
+            if (it->second.last_seen < oldest->second.last_seen) oldest = it;
+        discovered_.erase(oldest);
+    }
+    DiscoveredRecord& rec = discovered_[id];
+    rec.address = clean(address, 64);
+    rec.caps = clean(capabilities, 768);
+    rec.joined = clean(joined, 128);
+    rec.last_seen = std::chrono::steady_clock::now();
+}
+
+std::vector<DiscoveredRunner> WorkerService::discovered_locked(std::chrono::seconds window) const {
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<DiscoveredRunner> out;
+    for (const auto& [id, rec] : discovered_) {
+        const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - rec.last_seen);
+        if (age > window) continue;
+        out.push_back({id, rec.address, rec.caps, rec.joined, age.count()});
+    }
+    return out;
+}
+
+std::vector<DiscoveredRunner> WorkerService::discovered_runners(std::chrono::seconds window) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return discovered_locked(window);
+}
+
+std::vector<DiscoveredRunner> decode_discovered_reply(const WorkerMessage& reply) {
+    std::vector<DiscoveredRunner> out;
+    if (reply.type != MessageType::Ack) return out;
+    const auto it = reply.fields.find("discovered");
+    if (it == reply.fields.end()) return out;
+    long long n = 0;
+    try {
+        n = std::stoll(it->second);
+    } catch (const std::exception&) {
+        return out;
+    }
+    for (long long i = 0; i < n && i < 512; ++i) {
+        const auto e = reply.fields.find("discovered." + std::to_string(i));
+        if (e == reply.fields.end()) break;
+        std::vector<std::string> parts;
+        std::string cur;
+        for (char ch : e->second) {
+            if (ch == '\t') {
+                parts.push_back(cur);
+                cur.clear();
+            } else {
+                cur.push_back(ch);
+            }
+        }
+        parts.push_back(cur);
+        if (parts.size() != 5) continue;
+        DiscoveredRunner d{parts[0], parts[1], parts[2], parts[3], 0};
+        try {
+            d.seconds_since_seen = std::stoll(parts[4]);
+        } catch (const std::exception&) {
+        }
+        out.push_back(std::move(d));
+    }
+    return out;
 }
 
 std::vector<JobSummary> decode_jobs_reply(const WorkerMessage& reply) {
@@ -1258,7 +1355,8 @@ std::optional<std::vector<ConnectedClient>> decode_clients_reply(
             }
         }
         parts.push_back(cur);
-        if (parts.size() != 7) return std::nullopt;
+        // 7 fields (older coordinators) or 8 with the capability string.
+        if (parts.size() != 7 && parts.size() != 8) return std::nullopt;
         ConnectedClient c;
         c.client_id = parts[0];
         c.peer = parts[1];
@@ -1271,6 +1369,7 @@ std::optional<std::vector<ConnectedClient>> decode_clients_reply(
         } catch (const std::exception&) {
             return std::nullopt;
         }
+        if (parts.size() == 8) c.capabilities = parts[7];
         out.push_back(std::move(c));
     }
     return out;

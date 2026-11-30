@@ -40,6 +40,13 @@ see docs/LICENSE-MANIFEST.md for the full dependency/data inventory):
   Redistributions must keep this attribution and the same license; the
   license covers the data only, not the Apache-2.0 source code.
 - SQLite (third_party/sqlite3): public domain.
+- PySCF (optional research engine): Apache-2.0. Not bundled; runs in a
+  user-supplied Python through the OSP runner script
+  (share/osp/engines/osp_pyscf_runner.py, Apache-2.0). geomeTRIC
+  (BSD-3-Clause) and pyscf-dispersion (Apache-2.0, wrapping the LGPL-3.0
+  simple-dftd3/dftd4 libraries) are optional add-ons, installed by the user.
+- tblite (optional research engine): LGPL-3.0-or-later. Invoked only as a
+  separate executable, never linked.
 - DSSTox / PubChem / CAS Common Chemistry: source terms apply; CAS
   Common Chemistry is opt-in. Transports stay offline by default.
 

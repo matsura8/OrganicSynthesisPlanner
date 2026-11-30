@@ -16,8 +16,10 @@
 //    coordinator goes away.
 //
 // The join token comes from OSP_WORKER_TOKEN or a file
-// (OSP_WORKER_TOKEN_FILE / --token-file, e.g. a Docker secret). It is never
-// announced, logged or written anywhere.
+// (OSP_WORKER_TOKEN_FILE / --token-file, e.g. a Docker secret). Without one
+// the runner pairs (OSP-COMPUTE-06): it shows a verification code and waits
+// for Accept in the coordinator's Servers tab, or uses a one-time PIN, then
+// saves its own token (owner-only file). Tokens are never announced or logged.
 #pragma once
 
 #include <atomic>
@@ -82,13 +84,23 @@ struct RunnerConfig {
     ResearchRunOptions tblite;
     int max_cycles{0};                 // 0 = run until stopped (tests use > 0)
     int idle_sleep_ms{2000};
+    // OSP-COMPUTE-06: without a token the runner pairs: with a one-time PIN
+    // from the coordinator's "Add runner" (pair_pin), or by asking to join
+    // and waiting for the admin's Accept. The issued token is saved here.
+    std::string pair_pin;
+    std::string token_file;            // "" = default_runner_token_path()
 };
+
+// Where a paired runner keeps its token: %ProgramData%\OrganicSynthesisPlanner\
+// runner\worker-token on Windows, ~/.config/osp/worker-token elsewhere.
+[[nodiscard]] std::string default_runner_token_path();
 
 // Token from OSP_WORKER_TOKEN, else the file named by `file` or
 // OSP_WORKER_TOKEN_FILE (first line, trimmed). "" when none.
 [[nodiscard]] std::string read_worker_token(const std::string& file = {});
 
 // Run until `stop` becomes true (or max_cycles). Progress goes to `log`.
+// Without a token the runner pairs first (see RunnerConfig::pair_pin).
 // Returns 0 on a clean stop, 2 for configuration errors.
 int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& log);
 

@@ -91,6 +91,8 @@ enum class MessageType : std::uint8_t {
     Ack,          // service accepted a message
     Rejected,     // service refused a message (reason included)
     Clients,      // monitor asks for the connected-client roster (OSP-UI-01)
+    Pair,         // runner asks to join without a token (OSP-COMPUTE-06)
+    PairAdmin,    // admin approves/rejects requests, issues PINs, revokes
 };
 
 [[nodiscard]] constexpr std::string_view to_string(MessageType t) noexcept {
@@ -105,6 +107,8 @@ enum class MessageType : std::uint8_t {
         case MessageType::Ack:     return "ack";
         case MessageType::Rejected: return "rejected";
         case MessageType::Clients: return "clients";
+        case MessageType::Pair:    return "pair";
+        case MessageType::PairAdmin: return "pair-admin";
     }
     return "invalid";
 }
@@ -191,6 +195,33 @@ struct DiscoveredRunner {
     std::string joined;         // coordinator it reports working for
     long long seconds_since_seen{0};
 };
+// ---------- runner pairing (OSP-COMPUTE-06) ----------
+//
+// A runner without a token sends Pair (no token needed) with a random nonce:
+//  * with a valid one-time PIN (fields["pin"]) it gets its own token at once;
+//  * otherwise the request waits for approval. Both sides show the same
+//    verification code (pairing_code(nonce)); an admin approves or rejects it
+//    (PairAdmin, master token) and the runner's next Pair poll receives its
+//    token. Per-runner tokens authenticate only their own client id, cannot
+//    administer pairing, are stored hashed and can be revoked.
+struct PendingPairing {
+    std::string code;        // "K7F-2QX"
+    std::string runner_id;
+    std::string address;
+    std::string capabilities;
+    long long seconds_waiting{0};
+};
+struct PairedRunner {
+    std::string runner_id;
+    long long created_epoch{0};
+};
+// Verification code shown on the runner and in the GUI.
+[[nodiscard]] std::string pairing_code(std::string_view nonce);
+[[nodiscard]] std::vector<PendingPairing> decode_pending_reply(const WorkerMessage& reply);
+[[nodiscard]] std::vector<PairedRunner> decode_paired_reply(const WorkerMessage& reply);
+// Random token / nonce (alphanumeric, OS random source).
+[[nodiscard]] std::string random_token(std::size_t length = 32);
+
 // Decode the "discovered.N" entries of a Clients Ack (empty when absent).
 [[nodiscard]] std::vector<DiscoveredRunner> decode_discovered_reply(const WorkerMessage& reply);
 
@@ -321,6 +352,12 @@ class WorkerService {
         // OSP-UI-02: opt-in payload transfer for remote workers (see
         // encode_calc_request). Off by default: payloads stay in the vault.
         bool payload_transfer{false};
+        // OSP-COMPUTE-06: runner pairing. Per-runner tokens are stored as
+        // SHA-256 hashes in this file ("" = kept in memory only).
+        std::string credentials_path;
+        std::chrono::seconds pin_ttl{std::chrono::minutes(10)};
+        int pin_max_attempts{5};
+        std::chrono::seconds pair_request_ttl{std::chrono::minutes(15)};
     };
 
     WorkerService(Config cfg, PayloadVault& vault);
@@ -360,6 +397,13 @@ class WorkerService {
                          const std::string& capabilities, const std::string& joined);
     [[nodiscard]] std::vector<DiscoveredRunner> discovered_runners(
         std::chrono::seconds window = std::chrono::seconds(60)) const;
+
+    // OSP-COMPUTE-06: pairing state (also reported with the Clients roster).
+    [[nodiscard]] std::vector<PendingPairing> pending_pairings() const;
+    [[nodiscard]] std::vector<PairedRunner> paired_runners() const;
+    // Load per-runner credentials from Config::credentials_path (called by
+    // the constructor; returns false if the file exists but is unreadable).
+    bool load_credentials();
 
   private:
     enum class TrackedState : std::uint8_t {
@@ -411,6 +455,30 @@ class WorkerService {
     };
     std::map<std::string, DiscoveredRecord> discovered_;  // keyed by runner id
     [[nodiscard]] std::vector<DiscoveredRunner> discovered_locked(std::chrono::seconds window) const;
+    struct Credential {
+        std::string runner_id;
+        std::string token_sha256;
+        long long created_epoch{0};
+    };
+    struct PairRequest {
+        std::string runner_id, address, caps, code;
+        std::chrono::steady_clock::time_point created{};
+        enum class State { Pending, Approved, Rejected } state{State::Pending};
+        std::string token;  // issued token awaiting delivery
+    };
+    struct Pin {
+        std::string code;
+        std::chrono::steady_clock::time_point expires{};
+        int attempts{0};
+    };
+    std::vector<Credential> credentials_;
+    std::map<std::string, PairRequest> pair_requests_;  // keyed by nonce
+    std::optional<Pin> pin_;
+    WorkerMessage handle_pair_locked(const WorkerMessage& msg);
+    WorkerMessage handle_pair_admin_locked(const WorkerMessage& msg);
+    std::string issue_credential_locked(const std::string& runner_id);
+    void save_credentials_locked() const;
+    [[nodiscard]] bool master_token(const WorkerMessage& msg) const;
 
     Config cfg_;
     PayloadVault& vault_;

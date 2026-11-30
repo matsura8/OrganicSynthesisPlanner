@@ -1,6 +1,7 @@
-# Organic Synthesis Planner - compute runner (OSP-COMPUTE-05).
-# Put the coordinator's join token in docker/runner/secrets/worker-token
-# (git-ignored), then:  docker compose -f docker/runner/compose.yaml up -d
+# Organic Synthesis Planner - compute runner (OSP-COMPUTE-05/06).
+#   OSP_PAIR_CODE=<PIN from "Add runner"> docker compose -f docker/runner/compose.yaml up -d
+# or start it without a PIN and click Accept in the Servers tab. The paired
+# token is kept in the osp-runner-state volume.
 services:
   osp-runner:
     image: osp-runner:cuda
@@ -19,8 +20,12 @@ services:
       OSP_SERVER: ${OSP_SERVER:-}
       OSP_ANNOUNCE_TO: ${OSP_ANNOUNCE_TO:-}
       OSP_THREADS: ${OSP_THREADS:-}
-    secrets:
-      - osp_worker_token
+      OSP_PAIR_CODE: ${OSP_PAIR_CODE:-}
+    volumes:
+      - osp-runner-state:/home/osp/.config/osp
+    # Alternatively supply the coordinator token as a secret:
+    # secrets:
+    #   - osp_worker_token
     deploy:
       resources:
         reservations:
@@ -28,6 +33,8 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
-secrets:
-  osp_worker_token:
-    file: ./secrets/worker-token
+volumes:
+  osp-runner-state:
+# secrets:
+#   osp_worker_token:
+#     file: ./secrets/worker-token   # git-ignored

@@ -204,9 +204,4 @@ TEST_CASE(runner_discovers_and_joins_coordinator) {
     CHECK(joined);
     CHECK(log.str().find("found coordinator at 127.0.0.1") != std::string::npos);
     CHECK(log.str().find("joined 127.0.0.1") != std::string::npos);
-    // Without a token the runner refuses to start.
-    RunnerConfig none = rc;
-    none.token.clear();
-    std::ostringstream log2;
-    CHECK_EQ(run_runner(none, stop, log2), 2);
 }

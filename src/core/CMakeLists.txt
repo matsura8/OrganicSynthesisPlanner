@@ -33,6 +33,7 @@ add_library(osp_core
   compute_dispatch.cpp
   worker_net.cpp
   discovery.cpp
+  sha256.cpp
   geometry.cpp
   structure_check.cpp
   json_lite.cpp

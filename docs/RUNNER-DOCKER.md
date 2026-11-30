@@ -30,6 +30,45 @@ CUDA.
   through a VPN or SSH tunnel. The Windows installers open the ports only
   to the local subnet, on the Domain and Private firewall profiles.
 
+## Adding runners without copying tokens (pairing, OSP-COMPUTE-06)
+
+A runner started **without a token** pairs with the coordinator it finds,
+and receives a token of its own:
+
+- **Accept click.** The runner asks to join and prints a verification code,
+  for example `join request sent to 192.0.2.120:7411 - verification code
+  ZHB-JYP`.
+  1. Open **Servers → Computation server → Join requests**.
+  2. Check that the same code is shown, select the request and click
+     **Accept** (or **Reject**).
+  3. Headless alternative:
+     `osp_cli --worker-pair <host> 7411 approve ZHB-JYP --token-file <coordinator token>`.
+- **One-time PIN.** **Add runner (PIN)...** shows a 6-digit PIN, valid for
+  10 minutes for one runner (`osp_cli --worker-pair <host> 7411 pin`
+  does the same). On the new computer, run `osp_cli --runner --pair 482913`.
+  For Docker, pass `-e OSP_PAIR_CODE=482913`. For the Windows installer, use
+  `-Pin 482913`. The PIN stops working after one use, after 10 minutes, or
+  after 5 wrong tries.
+
+How runner tokens work:
+
+- **Storage on the runner.** The token is saved owner-only to
+  `--token-file` / `OSP_WORKER_TOKEN_FILE`. The defaults are
+  `~/.config/osp/worker-token`,
+  `%ProgramData%\OrganicSynthesisPlanner\runner\worker-token`, and in
+  Docker the `/home/osp/.config/osp` volume. Later starts reuse it.
+- **Scope.** Each token authenticates only that runner's own name and
+  cannot approve other runners or issue PINs.
+- **Storage on the coordinator.** It keeps only SHA-256 hashes, in
+  `<token file>.runners` (or `--credentials-file`).
+- **Revoking.** Use **Paired runners → Revoke**, or
+  `osp_cli --worker-pair <host> 7411 revoke <runner>`.
+- **The shared coordinator token still works** for scripts and for runners
+  set up earlier.
+
+There is no TLS, so pairing replies travel in clear text just like every
+message. Pair on a trusted LAN.
+
 ## Coordinator on Windows (Windows)
 
 On the coordinator computer, in an elevated PowerShell with the app
@@ -90,22 +129,24 @@ Build arguments: `CUDA_VERSION` (default 12.6.3, which still supports
 Maxwell `sm_52` GPUs; CUDA 13 does not), `UBUNTU_VERSION`, `WITH_GPU`,
 `MICROMAMBA_VERSION`.
 
-Run it with the token as a Docker secret (Compose):
+Run it and pair it, either with a PIN or by accepting its code in the
+Servers tab. The volume keeps its token:
 
 ```bash
-mkdir -p docker/runner/secrets
-# copy the coordinator's worker-token file here as docker/runner/secrets/worker-token
-docker compose -f docker/runner/compose.yaml up -d
+OSP_PAIR_CODE=482913 docker compose -f docker/runner/compose.yaml up -d
 docker compose -f docker/runner/compose.yaml logs -f
 ```
 
-Or run it with plain `docker run`:
+Or with plain `docker run`:
 
 ```bash
 docker run -d --name osp-runner --restart unless-stopped --gpus all --network host \
-  -v /path/to/worker-token:/run/secrets/osp_worker_token:ro \
+  -v osp-runner-state:/home/osp/.config/osp -e OSP_PAIR_CODE=482913 \
   -e OSP_RUNNER_ID=gpu-node osp-runner:cuda
 ```
+
+To use the coordinator token directly instead, mount it as
+`/run/secrets/osp_worker_token:ro`.
 
 Environment variables:
 
@@ -115,7 +156,8 @@ Environment variables:
 | `OSP_RUNNER_ID` | name shown on the coordinator (default: container hostname) |
 | `OSP_ANNOUNCE_TO` | extra unicast targets for announcements, e.g. the coordinator's IP |
 | `OSP_THREADS` | CPU threads for calculations (default: all) |
-| `OSP_WORKER_TOKEN_FILE` | token file (the secret is used automatically) |
+| `OSP_PAIR_CODE` | one-time PIN from *Add runner* (otherwise the runner waits for *Accept*) |
+| `OSP_WORKER_TOKEN_FILE` | token file (default: the secret if mounted, else the paired token in the volume) |
 
 **Networking.** LAN discovery needs the container to send and receive
 broadcasts, so use `--network host`. On Linux this works directly. On
@@ -137,10 +179,12 @@ CUDA, but without `gpu4pyscf`.
 ## Native runners (no Docker)
 
 - **Windows:**
-  `deploy\windows\install-runner.ps1 -TokenFile <token> [-Server host:7411] [-Xtb C:\path\xtb.exe]`
-  registers the startup task **OSP Compute Runner**.
-- **Linux:**
-  `OSP_WORKER_TOKEN_FILE=~/.config/osp/worker-token osp_cli --runner`.
+  `deploy\windows\install-runner.ps1 [-Pin 482913 | -TokenFile <token>] [-Server host:7411] [-Xtb C:\path\xtb.exe]`
+  registers the startup task **OSP Compute Runner**. With neither `-Pin`
+  nor `-TokenFile` it waits for *Accept*.
+- **Linux / macOS:** run `osp_cli --runner --pair <PIN>` once, or plain
+  `osp_cli --runner` and *Accept* it. The token is kept in
+  `~/.config/osp/worker-token`.
   Set `OSP_PYSCF_PYTHON` for PySCF, and `OSP_XTB` / `OSP_TBLITE` if they
   are not on PATH.
 

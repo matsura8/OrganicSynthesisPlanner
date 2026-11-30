@@ -17,6 +17,7 @@
 #include "core/osp/worker_net.hpp"
 
 #ifndef _WIN32
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -295,14 +296,49 @@ std::string read_worker_token(const std::string& file) {
     return trim(line);
 }
 
+std::string default_runner_token_path() {
+#ifdef _WIN32
+    std::string pd = env("ProgramData");
+    if (pd.empty()) pd = "C:\\ProgramData";
+    return (fs::path(pd) / "OrganicSynthesisPlanner" / "runner" / "worker-token").string();
+#else
+    std::string home = env("HOME");
+    if (home.empty()) home = ".";
+    return (fs::path(home) / ".config" / "osp" / "worker-token").string();
+#endif
+}
+
+namespace {
+
+// Save a paired runner's token where only its owner can read it.
+bool save_token(const std::string& path, const std::string& token, std::string& err) {
+    std::error_code ec;
+    const fs::path p(path);
+    if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
+#ifndef _WIN32
+    const mode_t old = umask(077);
+#endif
+    bool ok = false;
+    {
+        std::ofstream f(path, std::ios::trunc);
+        f << token << "\n";
+        ok = static_cast<bool>(f);
+    }
+#ifndef _WIN32
+    umask(old);
+    if (ok) ::chmod(path.c_str(), 0600);
+#endif
+    if (!ok) err = "cannot write " + path;
+    return ok;
+}
+
+}  // namespace
+
 // ---------- runner loop ----------
 
 int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& log) {
     if (cfg.id.empty()) cfg.id = hostname();
-    if (cfg.token.empty()) {
-        log << "no join token: set OSP_WORKER_TOKEN or OSP_WORKER_TOKEN_FILE (--token-file)\n";
-        return 2;
-    }
+    if (cfg.token_file.empty()) cfg.token_file = default_runner_token_path();
     const CapabilityMap caps = detect_runner_capabilities(cfg.probe);
     const std::string caps_text = encode_capabilities(caps);
     log << "runner " << cfg.id << ": " << caps.at("cpus") << " CPUs, " << describe_cuda(caps)
@@ -380,6 +416,71 @@ int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& lo
         tc.allow_remote = true;
         tc.io_timeout = std::chrono::seconds(5);
         WorkerTcpTransport transport(tc);
+        if (cfg.token.empty()) {
+            // OSP-COMPUTE-06: pair - one-time PIN, else ask and wait for Accept.
+            const std::string nonce = random_token(24);
+            const std::string code = pairing_code(nonce);
+            bool announced = false;
+            int failures = 0;
+            while (more() && cfg.token.empty()) {
+                ++cycles;
+                WorkerMessage pr;
+                pr.type = MessageType::Pair;
+                pr.client_id = cfg.id;
+                pr.fields["nonce"] = nonce;
+                pr.fields[std::string(kWorkerCapsField)] = caps_text;
+                if (!cfg.pair_pin.empty()) pr.fields["pin"] = cfg.pair_pin;
+                const WorkerMessage r = transport.send(pr);
+                auto f = [&](const char* k) {
+                    const auto it = r.fields.find(k);
+                    return it == r.fields.end() ? std::string() : it->second;
+                };
+                if (r.type == MessageType::Ack && f("state") == "approved" && !f("runner_token").empty()) {
+                    cfg.token = f("runner_token");
+                    std::string err;
+                    if (save_token(cfg.token_file, cfg.token, err))
+                        log << "paired with " << host << ":" << port << " as " << cfg.id << "; token saved to "
+                            << cfg.token_file << "\n" << std::flush;
+                    else
+                        log << "paired, but the token could not be saved (" << err
+                            << ") - it is kept for this session only\n" << std::flush;
+                    break;
+                }
+                if (r.type == MessageType::Ack && f("state") == "pending") {
+                    failures = 0;
+                    if (!announced) {
+                        announced = true;
+                        log << "join request sent to " << host << ":" << port
+                            << " - verification code " << code
+                            << ". Accept it in OSP: Servers > Computation server > Join requests (or: osp_cli "
+                               "--worker-pair "
+                            << host << " " << port << " approve " << code << ")\n" << std::flush;
+                    }
+                    nap(3000);
+                    continue;
+                }
+                const std::string why = f("detail");
+                if (r.type == MessageType::Rejected && why.find("PIN") != std::string::npos) {
+                    log << "pairing PIN refused (" << why << ") - asking to join instead\n" << std::flush;
+                    cfg.pair_pin.clear();
+                    continue;
+                }
+                if (r.type == MessageType::Rejected && why.find("rejected by the coordinator") != std::string::npos) {
+                    log << "the join request was rejected; asking again in 5 minutes\n" << std::flush;
+                    nap(300000);
+                    break;
+                }
+                log << "pairing with " << host << ":" << port << " failed: " << (why.empty() ? "no reply" : why)
+                    << "\n" << std::flush;
+                if (++failures >= 3) break;
+                nap(5000);
+            }
+            if (cfg.token.empty()) {
+                if (discovering) host.clear();
+                else nap(10000);
+                continue;
+            }
+        }
         WorkerMessage hello;
         hello.type = MessageType::Hello;
         hello.token = cfg.token;

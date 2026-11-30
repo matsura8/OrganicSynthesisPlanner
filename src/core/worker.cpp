@@ -5,9 +5,16 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cctype>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <random>
 #include <sstream>
 #include <utility>
+
+#include "core/osp/sha256.hpp"
 
 namespace osp {
 
@@ -340,6 +347,8 @@ std::optional<WorkerMessage> decode_message(std::string_view line) {
     else if (sec[0] == "ack")     msg.type = MessageType::Ack;
     else if (sec[0] == "rejected") msg.type = MessageType::Rejected;
     else if (sec[0] == "clients") msg.type = MessageType::Clients;
+    else if (sec[0] == "pair")    msg.type = MessageType::Pair;
+    else if (sec[0] == "pair-admin") msg.type = MessageType::PairAdmin;
     else return std::nullopt;  // not a protocol type at all -> malformed
 
     auto token = b64_decode(sec[1]);
@@ -642,15 +651,27 @@ std::size_t PayloadVault::size() const {
 
 WorkerService::WorkerService(Config cfg, PayloadVault& vault)
     : cfg_(std::move(cfg)), vault_(vault),
-      scheduler_(cfg_.workers == 0 ? 1u : cfg_.workers) {}
+      scheduler_(cfg_.workers == 0 ? 1u : cfg_.workers) {
+    (void)load_credentials();
+}
 
 void WorkerService::set_job_body_factory(JobBodyFactory factory) {
     std::lock_guard<std::mutex> lock(mutex_);
     body_factory_ = std::move(factory);
 }
 
-bool WorkerService::authorised(const WorkerMessage& msg) const {
+bool WorkerService::master_token(const WorkerMessage& msg) const {
     return constant_time_equal(msg.token, cfg_.auth_token);
+}
+
+bool WorkerService::authorised(const WorkerMessage& msg) const {
+    if (master_token(msg)) return true;
+    // OSP-COMPUTE-06: a paired runner's own token, bound to its client id.
+    if (msg.token.empty() || credentials_.empty()) return false;
+    const std::string digest = sha256_hex(msg.token);
+    for (const auto& c : credentials_)
+        if (c.runner_id == msg.client_id && constant_time_equal(digest, c.token_sha256)) return true;
+    return false;
 }
 
 WorkerMessage WorkerService::ack(std::string_view client_id) const {
@@ -709,6 +730,9 @@ void WorkerService::expire_leases_locked(std::chrono::steady_clock::time_point n
 WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
     std::lock_guard<std::mutex> lock(mutex_);
     expire_leases_locked(std::chrono::steady_clock::now());
+
+    // OSP-COMPUTE-06: a runner without a token may only ask to pair.
+    if (msg.type == MessageType::Pair) return handle_pair_locked(msg);
 
     if (!authorised(msg))
         return reject(msg.client_id, RejectReason::Unauthorised,
@@ -1101,6 +1125,21 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                     std::to_string(c.active_leases) + '\t' +
                     std::to_string(c.results_submitted) + '\t' + c.capabilities;
             }
+            {
+                const auto now = std::chrono::steady_clock::now();
+                std::size_t pn = 0;
+                for (const auto& [nonce, pr] : pair_requests_) {
+                    if (pr.state != PairRequest::State::Pending) continue;
+                    r.fields["pending." + std::to_string(pn++)] =
+                        pr.code + '\t' + pr.runner_id + '\t' + pr.address + '\t' + pr.caps + '\t' +
+                        std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now - pr.created).count());
+                }
+                r.fields["pending"] = std::to_string(pn);
+                r.fields["paired"] = std::to_string(credentials_.size());
+                for (std::size_t i = 0; i < credentials_.size(); ++i)
+                    r.fields["paired." + std::to_string(i)] =
+                        credentials_[i].runner_id + '\t' + std::to_string(credentials_[i].created_epoch);
+            }
             const std::vector<DiscoveredRunner> found = discovered_locked(window);
             r.fields["discovered"] = std::to_string(found.size());
             for (std::size_t i = 0; i < found.size(); ++i) {
@@ -1111,6 +1150,13 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
             }
             return r;
         }
+        case MessageType::Pair:
+            return handle_pair_locked(msg);
+        case MessageType::PairAdmin:
+            if (!master_token(msg))
+                return reject(msg.client_id, RejectReason::Unauthorised,
+                              "pairing administration needs the coordinator token");
+            return handle_pair_admin_locked(msg);
         case MessageType::Ack:
         case MessageType::Rejected:
             return reject(msg.client_id, RejectReason::UnknownMessageType,
@@ -1261,6 +1307,287 @@ std::vector<DiscoveredRunner> WorkerService::discovered_locked(std::chrono::seco
 std::vector<DiscoveredRunner> WorkerService::discovered_runners(std::chrono::seconds window) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return discovered_locked(window);
+}
+
+// ---------- runner pairing (OSP-COMPUTE-06) ----------
+
+namespace {
+constexpr std::string_view kCodeAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";  // no 0/O/1/I
+
+std::vector<std::string> split_tabs(const std::string& s) {
+    std::vector<std::string> parts(1);
+    for (char ch : s) {
+        if (ch == '\t') parts.emplace_back();
+        else parts.back().push_back(ch);
+    }
+    return parts;
+}
+}  // namespace
+
+std::string pairing_code(std::string_view nonce) {
+    const auto h = sha256(std::string("osp-pair-v1:") + std::string(nonce));
+    std::string code;
+    for (int i = 0; i < 6; ++i) {
+        if (i == 3) code.push_back('-');
+        code.push_back(kCodeAlphabet[h[static_cast<std::size_t>(i)] % kCodeAlphabet.size()]);
+    }
+    return code;
+}
+
+std::string random_token(std::size_t length) {
+    static constexpr std::string_view kAlnum =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    std::random_device rd;  // OS random source (rand_s / getrandom)
+    std::uniform_int_distribution<std::size_t> pick(0, kAlnum.size() - 1);
+    std::string out;
+    for (std::size_t i = 0; i < length; ++i) out.push_back(kAlnum[pick(rd)]);
+    return out;
+}
+
+bool WorkerService::load_credentials() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    credentials_.clear();
+    if (cfg_.credentials_path.empty()) return true;
+    std::error_code ec;
+    if (!std::filesystem::exists(cfg_.credentials_path, ec)) return true;
+    std::ifstream f(cfg_.credentials_path);
+    if (!f) return false;
+    std::string line;
+    while (std::getline(f, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        const auto p = split_tabs(line);
+        if (p.size() != 3 || p[0].empty() || p[1].size() != 64) continue;
+        Credential c;
+        c.runner_id = p[0];
+        c.token_sha256 = p[1];
+        try {
+            c.created_epoch = std::stoll(p[2]);
+        } catch (const std::exception&) {
+        }
+        credentials_.push_back(c);
+    }
+    return true;
+}
+
+void WorkerService::save_credentials_locked() const {
+    if (cfg_.credentials_path.empty()) return;
+    const std::string tmp = cfg_.credentials_path + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::trunc);
+        f << "# osp-runner-credentials-v1: runner id, SHA-256 of its token, issued (epoch s)\n";
+        for (const auto& c : credentials_)
+            f << c.runner_id << '\t' << c.token_sha256 << '\t' << c.created_epoch << '\n';
+    }
+    std::error_code ec;
+    std::filesystem::permissions(tmp, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                                 std::filesystem::perm_options::replace, ec);
+    std::filesystem::rename(tmp, cfg_.credentials_path, ec);
+    if (ec) {
+        std::filesystem::copy_file(tmp, cfg_.credentials_path,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        std::filesystem::remove(tmp, ec);
+    }
+}
+
+std::string WorkerService::issue_credential_locked(const std::string& runner_id) {
+    credentials_.erase(std::remove_if(credentials_.begin(), credentials_.end(),
+                                      [&](const Credential& c) { return c.runner_id == runner_id; }),
+                       credentials_.end());
+    const std::string token = random_token(40);
+    credentials_.push_back({runner_id, sha256_hex(token), static_cast<long long>(std::time(nullptr))});
+    save_credentials_locked();
+    return token;
+}
+
+WorkerMessage WorkerService::handle_pair_locked(const WorkerMessage& msg) {
+    const auto now = std::chrono::steady_clock::now();
+    for (auto it = pair_requests_.begin(); it != pair_requests_.end();)
+        it = now - it->second.created > cfg_.pair_request_ttl ? pair_requests_.erase(it) : std::next(it);
+    const auto it_n = msg.fields.find("nonce");
+    const bool nonce_ok = it_n != msg.fields.end() && it_n->second.size() >= 16 &&
+                          it_n->second.size() <= 64 &&
+                          std::all_of(it_n->second.begin(), it_n->second.end(), [](char c) {
+                              return std::isalnum(static_cast<unsigned char>(c)) != 0;
+                          });
+    if (!nonce_ok || msg.client_id.empty())
+        return reject(msg.client_id, RejectReason::MalformedMessage,
+                      "pair needs a runner id and a 16-64 character alphanumeric nonce");
+    const std::string& nonce = it_n->second;
+    if (auto it = pair_requests_.find(nonce); it != pair_requests_.end()) {
+        PairRequest& pr = it->second;
+        if (pr.runner_id != msg.client_id)
+            return reject(msg.client_id, RejectReason::Unauthorised, "this request belongs to another runner");
+        if (pr.state == PairRequest::State::Rejected) {
+            pair_requests_.erase(it);
+            return reject(msg.client_id, RejectReason::Unauthorised, "join request rejected by the coordinator");
+        }
+        WorkerMessage r = ack(msg.client_id);
+        r.fields["code"] = pr.code;
+        if (pr.state == PairRequest::State::Approved) {
+            r.fields["state"] = "approved";
+            r.fields["runner_token"] = pr.token;
+            pair_requests_.erase(it);
+        } else {
+            r.fields["state"] = "pending";
+        }
+        return r;
+    }
+    const auto it_pin = msg.fields.find("pin");
+    if (it_pin != msg.fields.end() && !it_pin->second.empty()) {
+        if (!pin_ || now > pin_->expires) {
+            pin_.reset();
+            return reject(msg.client_id, RejectReason::Unauthorised,
+                          "no valid pairing PIN (create one with Add runner in the Servers tab)");
+        }
+        if (!constant_time_equal(it_pin->second, pin_->code)) {
+            if (++pin_->attempts >= cfg_.pin_max_attempts) pin_.reset();
+            return reject(msg.client_id, RejectReason::Unauthorised, "wrong pairing PIN");
+        }
+        pin_.reset();  // one-time
+        WorkerMessage r = ack(msg.client_id);
+        r.fields["state"] = "approved";
+        r.fields["runner_token"] = issue_credential_locked(msg.client_id);
+        return r;
+    }
+    if (pair_requests_.size() >= 32)
+        return reject(msg.client_id, RejectReason::ResourceExhausted, "too many pending join requests");
+    PairRequest pr;
+    pr.runner_id = msg.client_id.substr(0, 64);
+    const auto it_peer = msg.fields.find(std::string(kWorkerPeerField));
+    pr.address = it_peer != msg.fields.end() && !it_peer->second.empty() ? it_peer->second : "local";
+    if (const auto it_caps = msg.fields.find(std::string(kWorkerCapsField)); it_caps != msg.fields.end())
+        for (char ch : it_caps->second)
+            if (pr.caps.size() < 768 && static_cast<unsigned char>(ch) >= 0x20) pr.caps.push_back(ch);
+    pr.code = pairing_code(nonce);
+    pr.created = now;
+    WorkerMessage r = ack(msg.client_id);
+    r.fields["state"] = "pending";
+    r.fields["code"] = pr.code;
+    pair_requests_[nonce] = std::move(pr);
+    return r;
+}
+
+WorkerMessage WorkerService::handle_pair_admin_locked(const WorkerMessage& msg) {
+    const auto it_a = msg.fields.find("action");
+    const std::string action = it_a == msg.fields.end() ? std::string() : it_a->second;
+    auto field = [&](const char* k) {
+        const auto it = msg.fields.find(k);
+        return it == msg.fields.end() ? std::string() : it->second;
+    };
+    if (action == "approve" || action == "reject") {
+        const std::string code = field("code");
+        for (auto& [nonce, pr] : pair_requests_) {
+            if (pr.code != code || pr.state != PairRequest::State::Pending) continue;
+            WorkerMessage r = ack(msg.client_id);
+            r.fields["runner_id"] = pr.runner_id;
+            if (action == "approve") {
+                pr.token = issue_credential_locked(pr.runner_id);
+                pr.state = PairRequest::State::Approved;
+                r.fields["state"] = "approved";
+            } else {
+                pr.state = PairRequest::State::Rejected;
+                r.fields["state"] = "rejected";
+            }
+            return r;
+        }
+        return reject(msg.client_id, RejectReason::UnknownJob, "no pending join request with code " + code);
+    }
+    if (action == "pin") {
+        std::random_device rd;
+        std::uniform_int_distribution<int> digit(0, 9);
+        Pin pin;
+        for (int i = 0; i < 6; ++i) pin.code.push_back(static_cast<char>('0' + digit(rd)));
+        pin.expires = std::chrono::steady_clock::now() + cfg_.pin_ttl;
+        pin_ = pin;
+        WorkerMessage r = ack(msg.client_id);
+        r.fields["pin"] = pin.code;
+        r.fields["expires_s"] = std::to_string(cfg_.pin_ttl.count());
+        return r;
+    }
+    if (action == "revoke") {
+        const std::string id = field("runner_id");
+        const auto before = credentials_.size();
+        credentials_.erase(std::remove_if(credentials_.begin(), credentials_.end(),
+                                          [&](const Credential& c) { return c.runner_id == id; }),
+                           credentials_.end());
+        if (credentials_.size() == before)
+            return reject(msg.client_id, RejectReason::UnknownJob, "no paired runner named " + id);
+        save_credentials_locked();
+        WorkerMessage r = ack(msg.client_id);
+        r.fields["revoked"] = id;
+        return r;
+    }
+    return reject(msg.client_id, RejectReason::MalformedMessage,
+                  "pair-admin action must be approve, reject, pin or revoke");
+}
+
+std::vector<PendingPairing> WorkerService::pending_pairings() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<PendingPairing> out;
+    const auto now = std::chrono::steady_clock::now();
+    for (const auto& [nonce, pr] : pair_requests_)
+        if (pr.state == PairRequest::State::Pending)
+            out.push_back({pr.code, pr.runner_id, pr.address, pr.caps,
+                           std::chrono::duration_cast<std::chrono::seconds>(now - pr.created).count()});
+    return out;
+}
+
+std::vector<PairedRunner> WorkerService::paired_runners() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<PairedRunner> out;
+    for (const auto& c : credentials_) out.push_back({c.runner_id, c.created_epoch});
+    return out;
+}
+
+std::vector<PendingPairing> decode_pending_reply(const WorkerMessage& reply) {
+    std::vector<PendingPairing> out;
+    const auto it = reply.fields.find("pending");
+    if (reply.type != MessageType::Ack || it == reply.fields.end()) return out;
+    long long n = 0;
+    try {
+        n = std::stoll(it->second);
+    } catch (const std::exception&) {
+        return out;
+    }
+    for (long long i = 0; i < n && i < 64; ++i) {
+        const auto e = reply.fields.find("pending." + std::to_string(i));
+        if (e == reply.fields.end()) break;
+        const auto p = split_tabs(e->second);
+        if (p.size() != 5) continue;
+        PendingPairing pp{p[0], p[1], p[2], p[3], 0};
+        try {
+            pp.seconds_waiting = std::stoll(p[4]);
+        } catch (const std::exception&) {
+        }
+        out.push_back(std::move(pp));
+    }
+    return out;
+}
+
+std::vector<PairedRunner> decode_paired_reply(const WorkerMessage& reply) {
+    std::vector<PairedRunner> out;
+    const auto it = reply.fields.find("paired");
+    if (reply.type != MessageType::Ack || it == reply.fields.end()) return out;
+    long long n = 0;
+    try {
+        n = std::stoll(it->second);
+    } catch (const std::exception&) {
+        return out;
+    }
+    for (long long i = 0; i < n && i < 1024; ++i) {
+        const auto e = reply.fields.find("paired." + std::to_string(i));
+        if (e == reply.fields.end()) break;
+        const auto p = split_tabs(e->second);
+        if (p.size() != 2) continue;
+        PairedRunner pr{p[0], 0};
+        try {
+            pr.created_epoch = std::stoll(p[1]);
+        } catch (const std::exception&) {
+        }
+        out.push_back(std::move(pr));
+    }
+    return out;
 }
 
 std::vector<DiscoveredRunner> decode_discovered_reply(const WorkerMessage& reply) {
@@ -1420,9 +1747,10 @@ std::string LoopbackTransport::send_line(std::string_view encoded) {
         // apart, and the explicit reason keeps the audit trail honest);
         // structurally broken lines stay malformed-message.
         const std::string head(encoded.substr(0, encoded.find('|')));
-        static const std::array<std::string_view, 10> kKnown = {
+        static const std::array<std::string_view, 12> kKnown = {
             "hello", "submit", "claim", "renew", "cancel",
-            "status", "result", "ack", "rejected", "clients"};
+            "status", "result", "ack", "rejected", "clients",
+            "pair", "pair-admin"};
         const bool known_type =
             std::find(kKnown.begin(), kKnown.end(), head) != kKnown.end();
         WorkerMessage bad;

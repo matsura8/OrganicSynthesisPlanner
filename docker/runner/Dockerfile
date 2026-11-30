@@ -7,8 +7,9 @@
 #
 # Contents: osp_cli (runner mode) built from this repository, xtb, tblite,
 # PySCF + geomeTRIC + pyscf-dispersion and, with WITH_GPU=1, GPU4PySCF +
-# CuPy on the NVIDIA CUDA runtime. No secrets are baked in: the join token is
-# supplied at run time (Docker secret / OSP_WORKER_TOKEN_FILE).
+# CuPy on the NVIDIA CUDA runtime. No secrets are baked in: the runner pairs
+# (OSP_PAIR_CODE or Accept in the Servers tab) and keeps its own token in the
+# /home/osp/.config/osp volume, or a token is supplied as a Docker secret.
 
 ARG CUDA_VERSION=12.6.3
 ARG UBUNTU_VERSION=24.04
@@ -60,7 +61,8 @@ RUN if [ "$WITH_GPU" = "1" ]; then \
 COPY --from=build /opt/osp /opt/osp
 COPY docker/runner/entrypoint.sh /usr/local/bin/osp-runner-entrypoint
 RUN chmod 0755 /usr/local/bin/osp-runner-entrypoint \
- && useradd --system --create-home --uid 10001 osp
+ && useradd --system --create-home --uid 10001 osp \
+ && install -d -m 0700 -o osp -g osp /home/osp/.config/osp
 ENV PATH=/opt/osp/bin:/opt/engines/bin:$PATH \
     OSP_XTB=/opt/engines/bin/xtb \
     OSP_TBLITE=/opt/engines/bin/tblite \
@@ -72,4 +74,6 @@ ENV PATH=/opt/osp/bin:/opt/engines/bin:$PATH \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility
 USER osp
 WORKDIR /home/osp
+# A paired runner keeps its own token here: mount a volume to keep it.
+VOLUME ["/home/osp/.config/osp"]
 ENTRYPOINT ["/usr/local/bin/osp-runner-entrypoint"]

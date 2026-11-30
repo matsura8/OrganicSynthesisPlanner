@@ -115,11 +115,13 @@ void print_usage() {
         "                 needs OSP_WORKER_TOKEN; 0.0.0.0 accepts remote peers)\n"
         "                 add --payload-transfer to ship jobs to remote workers,\n"
         "                 --announce for LAN discovery, --token-file F, --name N\n"
-        "       osp_cli --runner [--server host:port] [--id NAME] [--token-file F]\n"
+        "       osp_cli --runner [--server host:port] [--id NAME] [--token-file F] [--pair PIN]\n"
         "                 [--announce-to ip,...] [--no-announce] [--threads N]\n"
         "                 (compute runner: finds the coordinator by discovery when no\n"
         "                 --server is given; reports CPUs, CUDA GPUs and engines)\n"
         "       osp_cli --discover [seconds]  (list coordinators and runners on the LAN)\n"
+        "       osp_cli --worker-pair <host> <port> list|approve CODE|reject CODE|pin|revoke ID\n"
+        "                 [--token-file F]  (runner pairing: join requests, one-time PINs)\n"
         "       osp_cli --worker-clients <host> <port> [--token-file F]  (roster + discovered\n"
         "                 runners with CUDA status)\n"
         "       osp_cli --worker-join <host> <port> <client-id> [--run synthetic|xtb]\n"
@@ -1115,6 +1117,7 @@ void print_compute_dispatch() {
 // OSP_WORKER_TOKEN, else the file named by OSP_WORKER_TOKEN_FILE / --token-file
 // (OSP-COMPUTE-05: keeps the token out of command lines and the repo).
 std::string g_token_file;
+std::string g_credentials_file;
 std::string worker_token_from_env() { return osp::read_worker_token(g_token_file); }
 
 void print_roster(const std::vector<osp::ConnectedClient>& roster) {
@@ -1155,6 +1158,10 @@ int run_worker_serve(const std::string& bind, const std::string& port_text,
     cfg.auth_token = token;
     cfg.service_name = "osp-coordinator";
     cfg.payload_transfer = payload_transfer;
+    // OSP-COMPUTE-06: paired runners' token hashes live next to the token file.
+    cfg.credentials_path = g_credentials_file.empty() && !g_token_file.empty()
+                               ? g_token_file + ".runners"
+                               : g_credentials_file;
     osp::WorkerService service(cfg, vault);
     osp::WorkerTcpServer::Config sc;
     sc.bind_address = bind;
@@ -1179,6 +1186,9 @@ int run_worker_serve(const std::string& bind, const std::string& port_text,
               << "\npayload transfer: "
               << (payload_transfer ? "on (claims ship allowlisted requests)"
                                    : "off (payloads stay here)")
+              << "\nrunner pairing: "
+              << (cfg.credentials_path.empty() ? std::string("on (paired runners kept in memory only)")
+                                               : "on (paired runners: " + cfg.credentials_path + ")")
               << "\nPress Ctrl+C to stop.\n"
               << std::flush;
     // OSP-COMPUTE-05: beacon for runners + listener for their announcements.
@@ -1221,6 +1231,8 @@ int run_worker_serve(const std::string& bind, const std::string& port_text,
             os << c.client_id << c.peer << c.role << c.active_leases << ';';
         const auto found = service.discovered_runners();
         for (const auto& d : found) os << "d:" << d.runner_id << d.address << d.joined << ';';
+        const auto pending = service.pending_pairings();
+        for (const auto& p : pending) os << "p:" << p.code << ';';
         if (os.str() != last) {
             last = os.str();
             print_roster(roster);
@@ -1228,6 +1240,10 @@ int run_worker_serve(const std::string& bind, const std::string& port_text,
                 std::cout << "  discovered " << d.runner_id << " at " << d.address << "  "
                           << osp::describe_cuda(osp::parse_capabilities(d.capabilities))
                           << (d.joined.empty() ? "  (not joined)" : "  joined " + d.joined) << "\n";
+            for (const auto& p : pending)
+                std::cout << "  join request from " << p.runner_id << " at " << p.address << "  code "
+                          << p.code << "  (accept in the Servers tab, or: osp_cli --worker-pair <host> "
+                          << bound_port << " approve " << p.code << ")\n";
             std::cout << std::flush;
         }
     }
@@ -1273,7 +1289,7 @@ osp::XtbRunnerOptions xtb_options(const std::string& xtb_path, const std::string
 // OSP-COMPUTE-05: long-running runner (see engines/osp/runner.hpp).
 int run_runner_cli(int argc, char** argv, int& i, const char* exe0) {
     osp::RunnerConfig cfg;
-    std::string threads = "0", cycles = "0", announce_to, server, dport;
+    std::string threads = "0", cycles = "0", announce_to, server, dport, pin;
     bool no_announce = false;
     while (i + 1 < argc) {
         const std::string_view o = argv[i + 1];
@@ -1284,6 +1300,7 @@ int run_runner_cli(int argc, char** argv, int& i, const char* exe0) {
                             : o == "--threads"        ? &threads
                             : o == "--cycles"         ? &cycles
                             : o == "--discovery-port" ? &dport
+                            : o == "--pair"           ? &pin
                                                       : nullptr;
         if (o == "--no-announce") {
             no_announce = true;
@@ -1312,6 +1329,23 @@ int run_runner_cli(int argc, char** argv, int& i, const char* exe0) {
     cfg.announce = !no_announce;
     cfg.max_cycles = std::atoi(cycles.c_str());
     cfg.token = worker_token_from_env();
+    // OSP-COMPUTE-06: pairing - PIN from --pair or OSP_PAIR_CODE; the issued
+    // token is saved to --token-file / OSP_WORKER_TOKEN_FILE / the default.
+#ifdef _MSC_VER
+#pragma warning(suppress : 4996)
+#endif
+    const char* env_pin = std::getenv("OSP_PAIR_CODE");
+    cfg.pair_pin = !pin.empty() ? pin : (env_pin ? std::string(env_pin) : std::string());
+    if (!g_token_file.empty()) {
+        cfg.token_file = g_token_file;
+    } else {
+#ifdef _MSC_VER
+#pragma warning(suppress : 4996)
+#endif
+        const char* env_file = std::getenv("OSP_WORKER_TOKEN_FILE");
+        cfg.token_file = env_file ? std::string(env_file) : osp::default_runner_token_path();
+    }
+    if (cfg.token.empty()) cfg.token = osp::read_worker_token(cfg.token_file);
     int nthreads = std::atoi(threads.c_str());
     if (nthreads <= 0) nthreads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
     cfg.xtb = xtb_options("", "", nthreads);
@@ -1391,6 +1425,53 @@ int run_worker_submit(const std::string& host, int port, const std::string& job_
     }
     std::cout << "submit rejected: " << reply_detail(r) << "\n";
     return 1;
+}
+
+// OSP-COMPUTE-06: pairing administration with the coordinator token.
+int run_worker_pair(const std::string& host, int port, const std::string& action, const std::string& arg) {
+    osp::WorkerTcpTransport transport(remote_cfg(host, port));
+    osp::WorkerMessage q;
+    q.token = worker_token_from_env();
+    q.client_id = "cli-admin";
+    if (action == "list") {
+        q.type = osp::MessageType::Clients;
+        const auto r = transport.send(q);
+        if (r.type != osp::MessageType::Ack) {
+            std::cout << "rejected: " << reply_detail(r) << "\n";
+            return 1;
+        }
+        const auto pending = osp::decode_pending_reply(r);
+        std::cout << "join requests: " << pending.size() << "\n";
+        for (const auto& p : pending)
+            std::cout << "  " << p.code << "  " << p.runner_id << " at " << p.address << "  "
+                      << osp::describe_cuda(osp::parse_capabilities(p.capabilities)) << "  waiting "
+                      << p.seconds_waiting << " s\n";
+        const auto paired = osp::decode_paired_reply(r);
+        std::cout << "paired runners: " << paired.size() << "\n";
+        for (const auto& p : paired) std::cout << "  " << p.runner_id << "\n";
+        return 0;
+    }
+    q.type = osp::MessageType::PairAdmin;
+    q.fields["action"] = action;
+    if (action == "approve" || action == "reject") q.fields["code"] = arg;
+    else if (action == "revoke") q.fields["runner_id"] = arg;
+    else if (action != "pin") {
+        std::cerr << "action must be list, approve <code>, reject <code>, pin or revoke <runner>\n";
+        return 2;
+    }
+    const auto r = transport.send(q);
+    if (r.type != osp::MessageType::Ack) {
+        std::cout << "rejected: " << reply_detail(r) << "\n";
+        return 1;
+    }
+    if (action == "pin") {
+        std::cout << "pairing PIN " << r.fields.at("pin") << " (valid " << r.fields.at("expires_s")
+                  << " s, one runner): osp_cli --runner --pair " << r.fields.at("pin") << "\n";
+    } else {
+        for (const auto& [k, v] : r.fields)
+            if (k != "_peer") std::cout << k << ": " << v << "\n";
+    }
+    return 0;
 }
 
 // OSP-COMPUTE-05: connected clients and discovered runners (with CUDA).
@@ -1940,8 +2021,10 @@ int main(int argc, char** argv) {
                 } else if (o == "--announce") {
                     announce = true;
                     ++i;
-                } else if ((o == "--token-file" || o == "--name") && i + 2 < argc) {
-                    (o == "--name" ? name : g_token_file) = argv[i + 2];
+                } else if ((o == "--token-file" || o == "--name" || o == "--credentials-file") &&
+                           i + 2 < argc) {
+                    (o == "--name" ? name : o == "--token-file" ? g_token_file : g_credentials_file) =
+                        argv[i + 2];
                     i += 2;
                 } else {
                     break;
@@ -2324,6 +2407,16 @@ int main(int argc, char** argv) {
                 std::cout << en.species_id << ": " << *en.energy_kj_per_mol.value
                           << " kJ/mol  [" << en.energy_kj_per_mol.source << "]\n";
             return res.status == osp::CalcStatus::Completed ? 0 : 1;
+        }
+        if (a == "--worker-pair") {
+            std::string host, port, action, arg;
+            if (!next(host) || !next(port) || !next(action)) return 2;
+            if ((action == "approve" || action == "reject" || action == "revoke") && !next(arg)) return 2;
+            while (i + 2 < argc && std::string_view(argv[i + 1]) == "--token-file") {
+                g_token_file = argv[i + 2];
+                i += 2;
+            }
+            return run_worker_pair(host, std::atoi(port.c_str()), action, arg);
         }
         if (a == "--worker-clients") {
             std::string host, port;

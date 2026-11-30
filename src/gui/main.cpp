@@ -42,6 +42,7 @@
 #include <QComboBox>
 #include <QFont>
 #include <QFormLayout>
+#include <QFrame>
 #include <QGroupBox>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -51,6 +52,7 @@
 #include <QLocale>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QMainWindow>
 #include <QPushButton>
 #include <QScreen>
@@ -1291,8 +1293,45 @@ int main(int argc, char** argv) {
         "Filled by a coordinator started with --announce. Runners (osp_cli --runner, or the "
         "Docker image in docker/runner) announce themselves on UDP 47811 and join automatically "
         "when they have the token."));
-    discLayout->addWidget(discNote);
+    discNote->setVisible(false);  // shown as the box tooltip instead (saves vertical space)
+    discBox->setToolTip(discNote->text());
     compLayout->addWidget(discBox, 1);
+    // OSP-COMPUTE-06: pairing - join requests (Accept/Reject), one-time PIN,
+    // paired runners (Revoke).
+    auto* pairBox = new QGroupBox(QStringLiteral("Join requests and paired runners"));
+    auto* pairLayout = new QHBoxLayout(pairBox);
+    auto* pendingCol = new QVBoxLayout();
+    auto* pendingTable = make_table({QStringLiteral("Code"), QStringLiteral("Runner"),
+                                     QStringLiteral("Address"), QStringLiteral("CUDA"),
+                                     QStringLiteral("Waiting")});
+    pendingTable->setMinimumHeight(80);
+    pendingCol->addWidget(pendingTable, 1);
+    auto* pendingBtns = new QHBoxLayout();
+    auto* acceptBtn = new QPushButton(QStringLiteral("Accept"));
+    acceptBtn->setToolTip(QStringLiteral("Check that the code matches the one the runner prints, then "
+                                         "accept: the runner gets its own token"));
+    auto* rejectBtn = new QPushButton(QStringLiteral("Reject"));
+    auto* addRunnerBtn = new QPushButton(QStringLiteral("Add runner (PIN)..."));
+    addRunnerBtn->setToolTip(QStringLiteral("One-time 6-digit PIN for a new runner: osp_cli --runner --pair <PIN> "
+                                            "or Docker -e OSP_PAIR_CODE=<PIN>"));
+    pendingBtns->addWidget(acceptBtn);
+    pendingBtns->addWidget(rejectBtn);
+    pendingBtns->addStretch();
+    pendingBtns->addWidget(addRunnerBtn);
+    pendingCol->addLayout(pendingBtns);
+    pairLayout->addLayout(pendingCol, 3);
+    auto* pairedCol = new QVBoxLayout();
+    auto* pairedTable = make_table({QStringLiteral("Paired runner"), QStringLiteral("Since")});
+    pairedTable->setMinimumHeight(80);
+    pairedCol->addWidget(pairedTable, 1);
+    auto* revokeBtn = new QPushButton(QStringLiteral("Revoke"));
+    revokeBtn->setToolTip(QStringLiteral("Withdraw the selected runner's own token (it must pair again)"));
+    auto* revokeRow = new QHBoxLayout();
+    revokeRow->addStretch();
+    revokeRow->addWidget(revokeBtn);
+    pairedCol->addLayout(revokeRow);
+    pairLayout->addLayout(pairedCol, 2);
+    compLayout->addWidget(pairBox, 1);
     auto* findServersBtn = new QPushButton(QStringLiteral("Find servers"));
     findServersBtn->setToolTip(QStringLiteral(
         "Listen for coordinator beacons on the local network for a few seconds and fill in "
@@ -1337,9 +1376,15 @@ int main(int argc, char** argv) {
         "--payload-transfer --announce --token-file <file>). Runners: osp_cli --runner --token-file <file>, "
         "the Docker image in docker/runner, or deploy\\windows\\install-runner.ps1 - they find the coordinator "
         "on the local network. No TLS - use a trusted network or a tunnel. See docs/RUNNER-DOCKER.md.")));
-    serverModes->addTab(compBox, QStringLiteral("Computation server"));
-    clientsTable->setMinimumHeight(110);
-    discTable->setMinimumHeight(110);
+    // The page scrolls rather than squeezing its tables on small screens.
+    clientsTable->setMinimumHeight(120);
+    discTable->setMinimumHeight(120);
+    auto* compScroll = new QScrollArea();
+    compScroll->setWidgetResizable(true);
+    compScroll->setFrameShape(QFrame::NoFrame);
+    compScroll->setWidget(compBox);
+    compBox->setMinimumHeight(780);
+    serverModes->addTab(compScroll, QStringLiteral("Computation server"));
     tabs->addTab(serversTab, QStringLiteral("Servers"));
 
     // =====================================================================
@@ -2863,6 +2908,43 @@ int main(int argc, char** argv) {
         }
         fit_columns(clientsTable);
         fill_disc(osp::decode_discovered_reply(reply), true);
+        {
+            const auto pending = osp::decode_pending_reply(reply);
+            const QString keep_code = pendingTable->currentRow() >= 0 && pendingTable->item(pendingTable->currentRow(), 0)
+                                          ? pendingTable->item(pendingTable->currentRow(), 0)->text()
+                                          : QString();
+            pendingTable->setRowCount(static_cast<int>(pending.size()));
+            int pr = 0;
+            for (const auto& p : pending) {
+                auto* code = new QTableWidgetItem(QString::fromStdString(p.code));
+                QFont f = code->font();
+                f.setBold(true);
+                code->setFont(f);
+                pendingTable->setItem(pr, 0, code);
+                pendingTable->setItem(pr, 1, new QTableWidgetItem(QString::fromStdString(p.runner_id)));
+                pendingTable->setItem(pr, 2, new QTableWidgetItem(QString::fromStdString(p.address)));
+                pendingTable->setItem(pr, 3, new QTableWidgetItem(QString::fromStdString(
+                                                 osp::describe_cuda(osp::parse_capabilities(p.capabilities)))));
+                pendingTable->setItem(pr, 4, new QTableWidgetItem(QStringLiteral("%1 s").arg(p.seconds_waiting)));
+                if (QString::fromStdString(p.code) == keep_code) pendingTable->selectRow(pr);
+                ++pr;
+            }
+            fit_columns(pendingTable);
+            const auto paired = osp::decode_paired_reply(reply);
+            pairedTable->setRowCount(static_cast<int>(paired.size()));
+            int qr = 0;
+            for (const auto& p : paired) {
+                pairedTable->setItem(qr, 0, new QTableWidgetItem(QString::fromStdString(p.runner_id)));
+                pairedTable->setItem(qr, 1, new QTableWidgetItem(
+                                                QDateTime::fromSecsSinceEpoch(p.created_epoch).toString(
+                                                    QStringLiteral("yyyy-MM-dd HH:mm"))));
+                ++qr;
+            }
+            fit_columns(pairedTable);
+            pairBox->setTitle(QStringLiteral("Join requests (%1) and paired runners (%2)")
+                                  .arg(pending.size())
+                                  .arg(paired.size()));
+        }
         const auto jobs = osp::decode_jobs_reply(reply);
         jobsTable->setRowCount(static_cast<int>(jobs.size()));
         int jr = 0;
@@ -3072,9 +3154,87 @@ int main(int argc, char** argv) {
         const QString f = QFileDialog::getOpenFileName(&window, QStringLiteral("Join token file"));
         if (!f.isEmpty()) load_token_file(f, false);
     });
+    // OSP-COMPUTE-06: pairing actions (need the coordinator token).
+    auto pair_admin = [&](const std::map<std::string, std::string>& fields) {
+        osp::WorkerTcpTransport::Config tc;
+        tc.host = compHost->text().trimmed().toStdString();
+        tc.port = compPort->value();
+        tc.allow_remote = true;
+        tc.io_timeout = std::chrono::seconds(3);
+        osp::WorkerTcpTransport transport(tc);
+        osp::WorkerMessage q;
+        q.type = osp::MessageType::PairAdmin;
+        q.token = compToken->text().toStdString();
+        q.client_id = compId->text().trimmed().toStdString();
+        for (const auto& [k, v] : fields) q.fields[k] = v;
+        return transport.send(q);
+    };
+    auto reply_text = [](const osp::WorkerMessage& r) {
+        auto it = r.fields.find("detail");
+        return it != r.fields.end() ? QString::fromStdString(it->second) : QStringLiteral("no reply");
+    };
+    auto pending_action = [&](const char* action) {
+        const int row = pendingTable->currentRow();
+        if (row < 0 || !pendingTable->item(row, 0)) {
+            report(compState, QStringLiteral("Select a join request first."));
+            return;
+        }
+        const QString code = pendingTable->item(row, 0)->text();
+        const QString who = pendingTable->item(row, 1) ? pendingTable->item(row, 1)->text() : QString();
+        const auto r = pair_admin({{"action", action}, {"code", code.toStdString()}});
+        if (r.type == osp::MessageType::Ack)
+            report(compState, std::string(action) == "approve"
+                                  ? QStringLiteral("Accepted %1 (%2) - it receives its own token and joins.").arg(who, code)
+                                  : QStringLiteral("Rejected %1 (%2).").arg(who, code));
+        else
+            report(compState, QStringLiteral("Could not %1 %2: %3").arg(QString::fromLatin1(action), code, reply_text(r)));
+        refresh_compute();
+    };
+    QObject::connect(acceptBtn, &QPushButton::clicked, [&] { pending_action("approve"); });
+    QObject::connect(rejectBtn, &QPushButton::clicked, [&] { pending_action("reject"); });
+    QObject::connect(addRunnerBtn, &QPushButton::clicked, [&] {
+        const auto r = pair_admin({{"action", "pin"}});
+        if (r.type != osp::MessageType::Ack) {
+            report(compState, QStringLiteral("Could not create a PIN: %1").arg(reply_text(r)));
+            return;
+        }
+        const QString pin = QString::fromStdString(r.fields.at("pin"));
+        const int minutes = std::atoi(r.fields.at("expires_s").c_str()) / 60;
+        QMessageBox box(&window);
+        box.setWindowTitle(QStringLiteral("Add runner"));
+        box.setTextFormat(Qt::RichText);
+        box.setText(QStringLiteral("<p>Pairing PIN (one runner, valid %1 minutes):</p>"
+                                   "<p style='font-size:20pt; font-weight:bold; letter-spacing:4px'>%2</p>"
+                                   "<p>On the new computer:<br><code>osp_cli --runner --pair %2</code><br>"
+                                   "or Docker: <code>-e OSP_PAIR_CODE=%2</code></p>"
+                                   "<p>The runner finds this server on the network, pairs and keeps its own "
+                                   "token.</p>")
+                        .arg(minutes)
+                        .arg(pin));
+        box.exec();
+    });
+    QObject::connect(revokeBtn, &QPushButton::clicked, [&] {
+        const int row = pairedTable->currentRow();
+        if (row < 0 || !pairedTable->item(row, 0)) {
+            report(compState, QStringLiteral("Select a paired runner first."));
+            return;
+        }
+        const QString id = pairedTable->item(row, 0)->text();
+        if (QMessageBox::question(&window, QStringLiteral("Revoke runner"),
+                                  QStringLiteral("Withdraw %1's token? It will have to pair again.").arg(id)) !=
+            QMessageBox::Yes)
+            return;
+        const auto r = pair_admin({{"action", "revoke"}, {"runner_id", id.toStdString()}});
+        report(compState, r.type == osp::MessageType::Ack
+                              ? QStringLiteral("Revoked %1.").arg(id)
+                              : QStringLiteral("Could not revoke %1: %2").arg(id, reply_text(r)));
+        refresh_compute();
+    });
     QObject::connect(compDisconnectBtn, &QPushButton::clicked, [&] {
         set_comp_connected(false);
         discTable->setRowCount(0);
+        pendingTable->setRowCount(0);
+        pairedTable->setRowCount(0);
         *auto_connect_tried = true;  // no automatic reconnect after an explicit Disconnect
         clientsTable->setRowCount(0);
         jobsTable->setRowCount(0);

@@ -227,3 +227,34 @@ distinct minima, lowest the intramolecularly hydrogen-bonded gauche form;
 each search took 0.3-2.2 s. This is a systematic rotor scan, not a full
 metadynamics search such as CREST (not packaged for Windows); ring
 conformations are not enumerated.
+
+## Ring conformers (OSP-ENGINE-04)
+
+The conformer search also varies ring shapes. `find_rings` finds the
+smallest ring through every bond; rings of 5-8 atoms without aromatic
+bonds are flexible (`find_flexible_rings`) and get pucker patterns:
+
+- six-membered: chair, flipped chair and the three boats (both faces);
+- five-membered: an envelope with each atom up or down;
+- seven/eight-membered: crown, flipped crown and single-corner flips.
+
+A pattern sets each ring atom's offset from the ring's mean plane; every
+exocyclic atom moves with the ring atom it hangs from, so substituents stay
+on their face and a chair flip turns axial into equatorial without changing
+configuration. Ring patterns combine with the rotor steps (all combinations
+up to `max_starts`, default 36; otherwise every single change first and a
+deterministic sample of mixtures).
+
+Distorted starts can make xtb rearrange the molecule. Every result is
+checked (`connectivity_problem`): heavy-atom bonds must stay within -25% /
++30% of their reference length with no new heavy-atom contacts, each
+hydrogen must sit on a heavy atom with the drawn H count per atom, and no
+H...H contact may form. Hydrogens that merely swapped places between atoms
+are the same molecule and are relabelled; anything else is discarded and
+reported ("N rearranged (discarded)" plus the first reasons).
+
+Checks on Windows (xtb 6.8.0, GFN2): cyclohexane chair lowest, twist-boat
++22.5 kJ/mol (literature about 23); cyclohexanol 5 minima with the two
+ring-opened results discarded; THF pseudorotation minima within 0.2 kJ/mol.
+Ring sizes above the core XYZ limit (20 atoms including H, e.g. cycloheptane
+C7H14 or methylcyclohexane) are refused before xtb runs.

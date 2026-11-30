@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <map>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -299,7 +300,26 @@ std::string infer_hybridization(const Molecule& m, int atom_index) {
     return "sp3";
 }
 
-GeometryResult optimize_geometry(const Molecule& mol) {
+namespace {
+GeometryResult optimize_impl(const Molecule& mol,
+                             const std::vector<std::array<double, 3>>* given);
+}  // namespace
+
+GeometryResult optimize_geometry(const Molecule& mol) { return optimize_impl(mol, nullptr); }
+
+GeometryResult relax_geometry(const Molecule& mol,
+                              const std::vector<std::array<double, 3>>& start) {
+    if (start.size() != mol.atoms.size()) {
+        GeometryResult out;
+        out.detail = "start coordinate count does not match the molecule";
+        return out;
+    }
+    return optimize_impl(mol, &start);
+}
+
+namespace {
+GeometryResult optimize_impl(const Molecule& mol,
+                             const std::vector<std::array<double, 3>>* given) {
     GeometryResult out;
     const std::size_t n = mol.atoms.size();
     if (n == 0) {
@@ -398,6 +418,11 @@ GeometryResult optimize_geometry(const Molecule& mol) {
         const double sy = have_layout ? start[i].y * scale : 0.0;
         p[i] = {sx, sy, seed_z(i)};
     }
+    // OSP-ENGINE-04: relax from supplied coordinates instead (conformer
+    // starts). The force field has no torsion terms, so the supplied ring
+    // pucker / rotamer is kept while bonds, angles and H positions heal.
+    if (given)
+        for (std::size_t i = 0; i < n; ++i) p[i] = {(*given)[i][0], (*given)[i][1], (*given)[i][2]};
 
     // FIRE minimiser (Bitzek et al., PRL 97, 170201, 2006): velocity-Verlet
     // with inertia that is reset whenever the motion goes uphill. Handles
@@ -527,6 +552,7 @@ GeometryResult optimize_geometry(const Molecule& mol) {
     out.detail = os.str();
     return out;
 }
+}  // namespace
 
 GeometryResult measure_geometry(const Molecule& mol,
                                 const std::vector<std::array<double, 3>>& xyz) {
@@ -685,15 +711,174 @@ std::vector<Rotor> find_rotors(const Molecule& m) {
     return out;
 }
 
+std::vector<std::vector<std::size_t>> find_rings(const Molecule& m, std::size_t max_size) {
+    std::map<int, std::size_t> slot;
+    for (std::size_t i = 0; i < m.atoms.size(); ++i) slot[m.atoms[i].index] = i;
+    const std::size_t n = m.atoms.size();
+    std::vector<std::vector<std::pair<std::size_t, std::size_t>>> adj(n);
+    for (std::size_t bi = 0; bi < m.bonds.size(); ++bi) {
+        const auto ia = slot.find(m.bonds[bi].begin), ib = slot.find(m.bonds[bi].end);
+        if (ia == slot.end() || ib == slot.end() || ia->second == ib->second) continue;
+        adj[ia->second].push_back({ib->second, bi});
+        adj[ib->second].push_back({ia->second, bi});
+    }
+    std::vector<std::vector<std::size_t>> rings;
+    std::set<std::vector<std::size_t>> seen;
+    for (std::size_t bi = 0; bi < m.bonds.size(); ++bi) {
+        const auto ia = slot.find(m.bonds[bi].begin), ib = slot.find(m.bonds[bi].end);
+        if (ia == slot.end() || ib == slot.end()) continue;
+        const std::size_t u = ia->second, v = ib->second;
+        // Shortest path u -> v avoiding this bond closes the smallest ring.
+        std::vector<long> prev(n, -1);
+        std::vector<std::size_t> q = {u};
+        prev[u] = static_cast<long>(u);
+        for (std::size_t k = 0; k < q.size() && prev[v] < 0; ++k)
+            for (const auto& [w, wb] : adj[q[k]])
+                if (wb != bi && prev[w] < 0) {
+                    prev[w] = static_cast<long>(q[k]);
+                    q.push_back(w);
+                }
+        if (prev[v] < 0) continue;
+        std::vector<std::size_t> ring;
+        for (std::size_t x = v; x != u; x = static_cast<std::size_t>(prev[x])) ring.push_back(x);
+        ring.push_back(u);
+        if (ring.size() > max_size) continue;
+        std::vector<std::size_t> key = ring;
+        std::sort(key.begin(), key.end());
+        if (seen.insert(key).second) rings.push_back(ring);
+    }
+    return rings;
+}
+
+std::vector<RingPucker> find_flexible_rings(const Molecule& m) {
+    std::vector<RingPucker> out;
+    std::map<int, std::size_t> slot;
+    for (std::size_t i = 0; i < m.atoms.size(); ++i) slot[m.atoms[i].index] = i;
+    const std::size_t n = m.atoms.size();
+    std::vector<std::vector<std::size_t>> adj(n);
+    std::map<std::pair<std::size_t, std::size_t>, BondOrder> order;
+    for (const auto& b : m.bonds) {
+        const auto ia = slot.find(b.begin), ib = slot.find(b.end);
+        if (ia == slot.end() || ib == slot.end()) continue;
+        adj[ia->second].push_back(ib->second);
+        adj[ib->second].push_back(ia->second);
+        order[std::minmax(ia->second, ib->second)] = b.order;
+    }
+    for (const auto& ring : find_rings(m)) {
+        const std::size_t k = ring.size();
+        if (k < 5) continue;
+        bool aromatic = false;
+        for (std::size_t i = 0; i < k; ++i) {
+            const auto it = order.find(std::minmax(ring[i], ring[(i + 1) % k]));
+            if (it != order.end() && it->second == BondOrder::Aromatic) aromatic = true;
+            if (m.atoms[ring[i]].is_aromatic) aromatic = true;
+        }
+        if (aromatic) continue;
+        RingPucker rp;
+        rp.ring = ring;
+        // Carry every non-ring atom with the nearest ring atom (BFS from all
+        // ring atoms at once, never crossing this ring).
+        std::vector<long> owner(n, -1);
+        std::vector<std::size_t> q;
+        for (std::size_t i = 0; i < k; ++i) {
+            owner[ring[i]] = static_cast<long>(i);
+            q.push_back(ring[i]);
+        }
+        for (std::size_t h = 0; h < q.size(); ++h)
+            for (std::size_t w : adj[q[h]])
+                if (owner[w] < 0) {
+                    owner[w] = owner[q[h]];
+                    q.push_back(w);
+                }
+        rp.carried.assign(k, {});
+        for (std::size_t a = 0; a < n; ++a)
+            if (owner[a] >= 0) rp.carried[static_cast<std::size_t>(owner[a])].push_back(a);
+        rp.patterns.push_back({});
+        rp.names.push_back("as built");
+        auto add = [&](std::vector<double> p, std::string name) {
+            rp.patterns.push_back(std::move(p));
+            rp.names.push_back(std::move(name));
+        };
+        auto alternating = [&](double h, double sign) {
+            std::vector<double> p(k);
+            for (std::size_t i = 0; i < k; ++i) p[i] = (i % 2 == 0 ? h : -h) * sign;
+            if (k % 2 == 1) p[k - 1] = 0.0;  // odd rings: one atom stays in plane
+            return p;
+        };
+        if (k == 6) {
+            add(alternating(0.25, 1.0), "chair");
+            add(alternating(0.25, -1.0), "flipped chair");
+            for (std::size_t s = 0; s < 3; ++s)
+                for (double sign : {1.0, -1.0}) {
+                    std::vector<double> p(k, 0.0);
+                    p[s] = p[s + 3] = 0.5 * sign;
+                    add(p, "boat " + std::to_string(s + 1) + "/" + std::to_string(s + 4));
+                }
+        } else if (k == 5) {
+            for (std::size_t s = 0; s < k; ++s)
+                for (double sign : {1.0, -1.0}) {
+                    std::vector<double> p(k, 0.0);
+                    p[s] = 0.45 * sign;
+                    add(p, "envelope " + std::to_string(s + 1) + (sign > 0 ? " up" : " down"));
+                }
+        } else {
+            add(alternating(0.3, 1.0), "crown");
+            add(alternating(0.3, -1.0), "flipped crown");
+            for (std::size_t s = 0; s < k; ++s)
+                for (double sign : {1.0, -1.0}) {
+                    std::vector<double> p(k, 0.0);
+                    p[s] = 0.5 * sign;
+                    add(p, "corner " + std::to_string(s + 1) + (sign > 0 ? " up" : " down"));
+                }
+        }
+        out.push_back(std::move(rp));
+    }
+    return out;
+}
+
+namespace {
+
+// Move ring atoms (with what they carry) to a pucker pattern's offsets.
+void apply_pucker(std::vector<std::array<double, 3>>& p, const RingPucker& rp, std::size_t pat) {
+    if (pat == 0 || pat >= rp.patterns.size()) return;
+    const std::size_t k = rp.ring.size();
+    std::array<double, 3> c{0, 0, 0};
+    for (std::size_t i : rp.ring)
+        for (int d = 0; d < 3; ++d) c[d] += p[i][d] / static_cast<double>(k);
+    // Newell normal of the ring polygon.
+    std::array<double, 3> nrm{0, 0, 0};
+    for (std::size_t i = 0; i < k; ++i) {
+        const auto& a = p[rp.ring[i]];
+        const auto& b = p[rp.ring[(i + 1) % k]];
+        nrm[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        nrm[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        nrm[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    const double len = std::sqrt(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
+    if (len < 1e-9) return;
+    for (double& x : nrm) x /= len;
+    for (std::size_t i = 0; i < k; ++i) {
+        const auto& a = p[rp.ring[i]];
+        const double now = (a[0] - c[0]) * nrm[0] + (a[1] - c[1]) * nrm[1] + (a[2] - c[2]) * nrm[2];
+        const double shift = rp.patterns[pat][i] - now;
+        for (std::size_t s : rp.carried[i])
+            for (int d = 0; d < 3; ++d) p[s][d] += shift * nrm[d];
+    }
+}
+
+}  // namespace
+
 std::vector<std::vector<std::array<double, 3>>> conformer_starts(
     const Molecule& m, const std::vector<std::array<double, 3>>& base, int max_starts,
-    std::vector<Rotor>* rotors_out) {
+    std::vector<Rotor>* rotors_out, std::vector<RingPucker>* rings_out) {
     std::vector<std::vector<std::array<double, 3>>> out;
     if (base.size() != m.atoms.size() || base.empty()) return out;
     out.push_back(base);
     const std::vector<Rotor> rotors = find_rotors(m);
+    const std::vector<RingPucker> rings = find_flexible_rings(m);
     if (rotors_out) *rotors_out = rotors;
-    if (rotors.empty() || max_starts <= 1) return out;
+    if (rings_out) *rings_out = rings;
+    if ((rotors.empty() && rings.empty()) || max_starts <= 1) return out;
     std::map<int, std::size_t> slot;
     for (std::size_t i = 0; i < m.atoms.size(); ++i) slot[m.atoms[i].index] = i;
 
@@ -749,31 +934,58 @@ std::vector<std::vector<std::array<double, 3>>> conformer_starts(
             p[k][2] = origin[2] + vz * cs + cz * sn + az * d * (1 - cs);
         }
     };
-    // Total combinations (bounded to avoid overflow).
-    double total = 1.0;
-    for (const auto& r : rotors) total *= r.steps;
-    const bool exhaustive = total <= static_cast<double>(max_starts);
-    const long long combos = exhaustive ? static_cast<long long>(total) : max_starts * 4LL;
-    std::uint64_t lcg = 0x9E3779B97F4A7C15ull;
-    for (long long c = 1; c < combos && static_cast<int>(out.size()) < max_starts; ++c) {
-        std::vector<int> pick(rotors.size(), 0);
-        if (exhaustive) {
-            long long rest = c;
-            for (std::size_t r = 0; r < rotors.size(); ++r) {
-                pick[r] = static_cast<int>(rest % rotors[r].steps);
-                rest /= rotors[r].steps;
-            }
-        } else {
-            for (std::size_t r = 0; r < rotors.size(); ++r) {
-                lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
-                pick[r] = static_cast<int>((lcg >> 33) % static_cast<std::uint64_t>(rotors[r].steps));
-            }
-        }
+    // Dimensions: one per ring (pattern count) then one per rotor (steps).
+    std::vector<int> sizes;
+    for (const auto& r : rings) sizes.push_back(static_cast<int>(r.patterns.size()));
+    for (const auto& r : rotors) sizes.push_back(r.steps);
+    auto build = [&](const std::vector<int>& pick) {
         std::vector<std::array<double, 3>> p = base;
-        for (std::size_t r = 0; r < rotors.size(); ++r)
-            if (pick[r] != 0)
-                rotate(p, rotors[r], 2.0 * kPi * pick[r] / rotors[r].steps);
+        for (std::size_t r = 0; r < rings.size(); ++r)
+            apply_pucker(p, rings[r], static_cast<std::size_t>(pick[r]));
+        for (std::size_t r = 0; r < rotors.size(); ++r) {
+            const int step = pick[rings.size() + r];
+            if (step != 0) rotate(p, rotors[r], 2.0 * kPi * step / rotors[r].steps);
+        }
+        return p;
+    };
+    std::set<std::vector<int>> used;
+    used.insert(std::vector<int>(sizes.size(), 0));
+    auto try_pick = [&](const std::vector<int>& pick) {
+        if (static_cast<int>(out.size()) >= max_starts || !used.insert(pick).second) return;
+        auto p = build(pick);
         if (!clashes(p)) out.push_back(std::move(p));
+    };
+    double total = 1.0;
+    for (int sz : sizes) total *= sz;
+    if (total <= static_cast<double>(max_starts)) {
+        for (long long c = 1; c < static_cast<long long>(total); ++c) {
+            std::vector<int> pick(sizes.size(), 0);
+            long long rest = c;
+            for (std::size_t d = 0; d < sizes.size(); ++d) {
+                pick[d] = static_cast<int>(rest % sizes[d]);
+                rest /= sizes[d];
+            }
+            try_pick(pick);
+        }
+        return out;
+    }
+    // Too many to enumerate: every single change first (each ring pattern,
+    // each rotor step), then a deterministic sample of mixtures.
+    for (std::size_t d = 0; d < sizes.size(); ++d)
+        for (int v = 1; v < sizes[d]; ++v) {
+            std::vector<int> pick(sizes.size(), 0);
+            pick[d] = v;
+            try_pick(pick);
+        }
+    std::uint64_t lcg = 0x9E3779B97F4A7C15ull;
+    for (int attempt = 0; attempt < max_starts * 8 && static_cast<int>(out.size()) < max_starts;
+         ++attempt) {
+        std::vector<int> pick(sizes.size(), 0);
+        for (std::size_t d = 0; d < sizes.size(); ++d) {
+            lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
+            pick[d] = static_cast<int>((lcg >> 33) % static_cast<std::uint64_t>(sizes[d]));
+        }
+        try_pick(pick);
     }
     return out;
 }

@@ -1814,7 +1814,7 @@ int main(int argc, char** argv) {
         if (a == "--xtb-conformers") {
             // OSP-ENGINE-03: rotor-based conformer search with xtb.
             std::string what, method = "gfn2";
-            int max_starts = 24;
+            int max_starts = 36;
             if (!next(what)) return 2;
             while (i + 1 < argc) {
                 const std::string_view o = argv[i + 1];
@@ -1849,6 +1849,7 @@ int main(int argc, char** argv) {
                 mol, xtb_options("", "", static_cast<int>(std::max(1u, hw / 2))), method,
                 max_starts);
             std::cout << res.detail << "\n";
+            for (const auto& note : res.notes) std::cout << "  note: " << note << "\n";
             if (!res.ok) return 1;
             std::cout << " rank   energy (Eh)      rel kJ/mol   population   same-minimum starts\n";
             for (std::size_t k = 0; k < res.conformers.size(); ++k) {

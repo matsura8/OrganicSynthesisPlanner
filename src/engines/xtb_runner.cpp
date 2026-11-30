@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <system_error>
 #include <thread>
@@ -667,6 +668,107 @@ int atomic_number(const std::string& e) {
 
 }  // namespace
 
+std::string connectivity_problem(const Molecule& m, std::vector<std::array<double, 3>>& xyz) {
+    const std::size_t n = m.atoms.size();
+    if (xyz.size() != n) return "coordinate count does not match the molecule";
+    auto elem = [&](std::size_t i) {
+        std::string e = m.atoms[i].element;
+        if (!e.empty() && e[0] >= 'a' && e[0] <= 'z') e[0] = static_cast<char>(e[0] - 32);
+        return e;
+    };
+    auto d = [&](std::size_t i, std::size_t j) {
+        const double dx = xyz[i][0] - xyz[j][0], dy = xyz[i][1] - xyz[j][1],
+                     dz = xyz[i][2] - xyz[j][2];
+        return std::sqrt(dx * dx + dy * dy + dz * dz);
+    };
+    std::map<int, std::size_t> slot;
+    for (std::size_t i = 0; i < n; ++i) slot[m.atoms[i].index] = i;
+    std::vector<bool> is_h(n);
+    for (std::size_t i = 0; i < n; ++i) is_h[i] = elem(i) == "H";
+    std::set<std::pair<std::size_t, std::size_t>> heavy_bonds;
+    std::map<std::size_t, std::vector<std::size_t>> expected_h;  // heavy slot -> H slots
+    std::vector<std::size_t> lone_h;                              // H bonded to H (H2)
+    for (const auto& b : m.bonds) {
+        const auto ia = slot.find(b.begin), ib = slot.find(b.end);
+        if (ia == slot.end() || ib == slot.end()) continue;
+        const std::size_t x = ia->second, y = ib->second;
+        if (is_h[x] && is_h[y]) return {};  // H2-type molecules: nothing to remap
+        if (is_h[x]) expected_h[y].push_back(x);
+        else if (is_h[y]) expected_h[x].push_back(y);
+        else heavy_bonds.insert(std::minmax(x, y));
+    }
+    auto fmt = [](double v) {
+        std::ostringstream os;
+        os << std::fixed << std::setprecision(2) << v;
+        return os.str();
+    };
+    // Heavy-atom skeleton: every drawn bond kept, no new heavy-heavy bonds.
+    for (const auto& [x, y] : heavy_bonds) {
+        const auto& bx = m.atoms[x];
+        const auto& by = m.atoms[y];
+        BondOrder order = BondOrder::Single;
+        for (const auto& b : m.bonds)
+            if (std::minmax(b.begin, b.end) == std::minmax(bx.index, by.index)) order = b.order;
+        const double ideal = reference_bond_length(elem(x), elem(y), order);
+        const double r = d(x, y) / ideal;
+        if (r > 1.3 || r < 0.75)
+            return "bond a" + std::to_string(bx.index) + "-a" + std::to_string(by.index) +
+                   " is " + fmt(d(x, y)) + " A, expected about " + fmt(ideal);
+    }
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = i + 1; j < n; ++j)
+            if (!is_h[i] && !is_h[j] && !heavy_bonds.count({i, j}) && d(i, j) < 1.4)
+                return "a" + std::to_string(m.atoms[i].index) + " and a" +
+                       std::to_string(m.atoms[j].index) + " came within " + fmt(d(i, j)) +
+                       " A without a bond";
+    // Hydrogens: each sits on its nearest heavy atom; counts must match the
+    // drawing. Hydrogens that swapped places between atoms are the same
+    // molecule and are relabelled.
+    std::map<std::size_t, std::vector<std::size_t>> actual_h;
+    for (std::size_t h = 0; h < n; ++h) {
+        if (!is_h[h]) continue;
+        std::size_t best = n;
+        double bd = 1e9;
+        for (std::size_t x = 0; x < n; ++x)
+            if (!is_h[x] && d(h, x) < bd) {
+                bd = d(h, x);
+                best = x;
+            }
+        if (best == n) return {};
+        const double ideal = reference_bond_length(elem(best), "H", BondOrder::Single);
+        if (bd > 1.3 * ideal)
+            return "hydrogen a" + std::to_string(m.atoms[h].index) + " is " + fmt(bd) +
+                   " A from the nearest heavy atom (no bond)";
+        actual_h[best].push_back(h);
+    }
+    for (const auto& [x, hs] : expected_h) {
+        const auto it = actual_h.find(x);
+        const std::size_t have = it == actual_h.end() ? 0 : it->second.size();
+        if (have != hs.size())
+            return "a" + std::to_string(m.atoms[x].index) + " (" + elem(x) + ") ended with " +
+                   std::to_string(have) + " hydrogen(s) instead of " + std::to_string(hs.size());
+    }
+    for (const auto& [x, hs] : actual_h)
+        if (!expected_h.count(x))
+            return "a" + std::to_string(m.atoms[x].index) + " (" + elem(x) +
+                   ") gained a hydrogen";
+    // Relabel: the expected H slots of each heavy atom take the coordinates
+    // of the hydrogens actually found on it (in slot order).
+    std::vector<std::array<double, 3>> relabelled = xyz;
+    for (const auto& [x, hs] : expected_h) {
+        std::vector<std::size_t> found = actual_h[x];
+        std::sort(found.begin(), found.end());
+        for (std::size_t k = 0; k < hs.size(); ++k) relabelled[hs[k]] = xyz[found[k]];
+    }
+    xyz.swap(relabelled);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = i + 1; j < n; ++j)
+            if (is_h[i] && is_h[j] && d(i, j) < 1.1)
+                return "hydrogens a" + std::to_string(m.atoms[i].index) + " and a" +
+                       std::to_string(m.atoms[j].index) + " came within " + fmt(d(i, j)) + " A";
+    return {};
+}
+
 XtbPrepared prepare_xtb_input(const Molecule& drawn, std::string method) {
     XtbPrepared out;
     out.method = method == "gfn1" ? "gfn1" : "gfn2";
@@ -796,8 +898,22 @@ XtbOptResult run_xtb_optimisation(const XtbPrepared& prep, const std::string& st
     out.xyz = read_file((dir / "xtbopt.xyz").string());
     const auto coords = parse_xyz_coordinates(out.xyz, elements);
     if (!coords) return finish("xtbopt.xyz missing or does not match the input atoms");
-    out.geometry = measure_geometry(out.molecule, *coords);
+    // OSP-ENGINE-04: a distorted start can let xtb rearrange the molecule
+    // (bond broken, new bond formed): a different molecule, never a
+    // conformer. Hydrogens that merely swapped places are relabelled.
+    std::vector<std::array<double, 3>> pos = *coords;
+    if (const std::string why = connectivity_problem(out.molecule, pos); !why.empty()) {
+        out.rearranged = true;
+        return finish("xtb changed the bonding (" + why + ") - result discarded");
+    }
+    out.geometry = measure_geometry(out.molecule, pos);
     if (!out.geometry.ok) return finish("could not measure the xtb geometry");
+    {
+        std::ostringstream c;
+        c << "energy: " << std::setprecision(12) << *log.energy_eh << " xtb " << log.engine_version
+          << " " << out.method << " (OrganicSynthesisPlanner, atoms in drawing order)";
+        out.xyz = geometry_to_xyz(out.geometry, c.str());
+    }
     out.energy_eh = *log.energy_eh;
     out.geometry.energy = out.energy_eh;
     out.geometry.iterations = log.iterations;
@@ -841,9 +957,11 @@ XtbConformerSearch search_conformers_xtb(const Molecule& drawn, const XtbRunnerO
     std::vector<std::array<double, 3>> base;
     for (const auto& a : prep.start.atoms) base.push_back({a.x, a.y, a.z});
     std::vector<Rotor> rotors;
+    std::vector<RingPucker> rings;
     const auto starts =
-        conformer_starts(prep.molecule, base, std::max(1, max_starts), &rotors);
+        conformer_starts(prep.molecule, base, std::max(1, max_starts), &rotors, &rings);
     out.rotors = static_cast<int>(rotors.size());
+    out.rings = static_cast<int>(rings.size());
     out.starts = static_cast<int>(starts.size());
 
     // Optimise every start; small molecules run fastest single-threaded, so
@@ -882,6 +1000,11 @@ XtbConformerSearch search_conformers_xtb(const Molecule& drawn, const XtbRunnerO
     for (std::size_t i = 0; i < results.size(); ++i) {
         if (results[i].ok)
             order.push_back(i);
+        else if (results[i].rearranged) {
+            ++out.rearranged;
+            if (out.notes.size() < 5)
+                out.notes.push_back("start " + std::to_string(i) + ": " + results[i].detail);
+        }
         else if (first_failure.empty())
             first_failure = results[i].detail;
     }
@@ -921,8 +1044,10 @@ XtbConformerSearch search_conformers_xtb(const Molecule& drawn, const XtbRunnerO
     out.ok = true;
     std::ostringstream os;
     os << "conformer search: " << out.starts << " start(s) from " << out.rotors
-       << " rotatable bond(s), " << out.converged << " converged, " << out.conformers.size()
-       << " distinct; lowest E = " << std::fixed << std::setprecision(6) << e0 << " Eh ("
+       << " rotatable bond(s) and " << out.rings << " flexible ring(s), " << out.converged
+       << " converged, " << out.conformers.size() << " distinct";
+    if (out.rearranged > 0) os << ", " << out.rearranged << " rearranged (discarded)";
+    os << "; lowest E = " << std::fixed << std::setprecision(6) << e0 << " Eh ("
        << std::setprecision(1) << e0 * kHartreeToKj << " kJ/mol) in " << std::setprecision(1)
        << out.wall_seconds << " s";
     out.detail = os.str();

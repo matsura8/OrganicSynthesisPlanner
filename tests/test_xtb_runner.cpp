@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "test_framework.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -392,6 +393,30 @@ TEST_CASE(conformer_rotors_skip_methyl_tops_and_rings) {
     CHECK(find_rotors(full(heavy_chain({"C", "C", "C", "C", "C", "C"}, ring))).empty());
 }
 
+namespace {
+
+double dist(const std::array<double, 3>& x, const std::array<double, 3>& y) {
+    return std::sqrt((x[0] - y[0]) * (x[0] - y[0]) + (x[1] - y[1]) * (x[1] - y[1]) +
+                     (x[2] - y[2]) * (x[2] - y[2]));
+}
+
+double dihedral(const std::array<double, 3>& a, const std::array<double, 3>& b,
+                const std::array<double, 3>& c, const std::array<double, 3>& d) {
+    auto sub = [](auto x, auto y) { return std::array<double, 3>{x[0] - y[0], x[1] - y[1], x[2] - y[2]}; };
+    auto cross = [](auto x, auto y) {
+        return std::array<double, 3>{x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2],
+                                     x[0] * y[1] - x[1] * y[0]};
+    };
+    auto dot = [](auto x, auto y) { return x[0] * y[0] + x[1] * y[1] + x[2] * y[2]; };
+    const auto b1 = sub(b, a), b2 = sub(c, b), b3 = sub(d, c);
+    const auto n1 = cross(b1, b2), n2 = cross(b2, b3);
+    const double len = std::sqrt(dot(b2, b2));
+    const auto m1 = cross(n1, std::array<double, 3>{b2[0] / len, b2[1] / len, b2[2] / len});
+    return std::atan2(dot(m1, n2), dot(n1, n2)) * 180.0 / 3.14159265358979;
+}
+
+}  // namespace
+
 TEST_CASE(conformer_starts_rotate_only_the_moving_side) {
     const Molecule m = full(acetic_acid_heavy());
     const auto g = optimize_geometry(m);
@@ -400,18 +425,19 @@ TEST_CASE(conformer_starts_rotate_only_the_moving_side) {
     std::vector<Rotor> rotors;
     const auto starts = conformer_starts(m, base, 24, &rotors);
     CHECK_EQ(rotors.size(), 1u);
-    CHECK(starts.size() >= 4u && starts.size() <= 6u);  // clash filter may drop one
+    CHECK(starts.size() >= 4u && starts.size() <= 6u);
     CHECK(starts.front() == base);
-    // Heavy atoms (slots 0-3) never move; only the hydroxyl H does.
+    // Starts differ in the O=C-O-H dihedral (atoms 2-1-3-7), i.e. the
+    // hydroxyl rotamer; rotation keeps every bond length.
+    std::vector<double> dihedrals;
     for (const auto& st : starts) {
-        for (std::size_t k = 0; k < 4; ++k)
-            for (int d = 0; d < 3; ++d) CHECK(std::fabs(st[k][d] - base[k][d]) < 1e-9);
-        // Bond lengths are preserved by the rotation.
         const auto meas = measure_geometry(m, st);
         for (std::size_t b = 0; b < meas.bonds.size(); ++b)
             CHECK(std::fabs(meas.bonds[b].length - g.bonds[b].length) < 1e-6);
+        dihedrals.push_back(dihedral(st[2], st[1], st[3], st[7]));
     }
-    // max_starts caps the list.
+    std::sort(dihedrals.begin(), dihedrals.end());
+    CHECK(dihedrals.back() - dihedrals.front() > 90.0);
     CHECK_EQ(conformer_starts(m, base, 2).size(), 2u);
 }
 
@@ -437,4 +463,131 @@ TEST_CASE(conformer_search_live_finds_cis_acetic_acid) {
     CHECK(std::fabs(r.conformers.front().result.energy_eh - (-14.4599)) < 0.002);
     CHECK(r.conformers[1].relative_kj > 10.0);
     CHECK(r.conformers.front().population > 0.99);
+}
+
+// ---------- OSP-ENGINE-04: ring conformers ----------
+
+TEST_CASE(ring_detection_and_pucker_patterns) {
+    std::vector<std::tuple<int, int, BondOrder>> six, five, benz;
+    for (int i = 0; i < 6; ++i) six.push_back({i, (i + 1) % 6, BondOrder::Single});
+    for (int i = 0; i < 6; ++i) benz.push_back({i, (i + 1) % 6, BondOrder::Aromatic});
+    for (int i = 0; i < 5; ++i) five.push_back({i, (i + 1) % 5, BondOrder::Single});
+    const Molecule chx = full(heavy_chain({"C", "C", "C", "C", "C", "C"}, six));
+    const auto rings = find_rings(chx);
+    CHECK_EQ(rings.size(), 1u);
+    CHECK_EQ(rings.front().size(), 6u);
+    const auto flex = find_flexible_rings(chx);
+    CHECK_EQ(flex.size(), 1u);
+    CHECK_EQ(flex.front().patterns.size(), 9u);  // as built, 2 chairs, 6 boats
+    CHECK_EQ(flex.front().names[1], std::string("chair"));
+    // Every atom (ring + 12 H) is carried by exactly one ring atom.
+    std::size_t carried = 0;
+    for (const auto& c : flex.front().carried) carried += c.size();
+    CHECK_EQ(carried, chx.atoms.size());
+    // Aromatic rings are rigid; five-membered rings get envelopes.
+    CHECK(find_flexible_rings(full(heavy_chain({"C", "C", "C", "C", "C", "C"}, benz))).empty());
+    const auto thf = find_flexible_rings(
+        full(heavy_chain({"C", "C", "C", "C", "O"}, five)));
+    CHECK_EQ(thf.size(), 1u);
+    CHECK_EQ(thf.front().patterns.size(), 11u);  // as built + 10 envelopes
+}
+
+TEST_CASE(ring_pucker_starts_change_ring_shape_not_topology) {
+    std::vector<std::tuple<int, int, BondOrder>> six;
+    for (int i = 0; i < 6; ++i) six.push_back({i, (i + 1) % 6, BondOrder::Single});
+    const Molecule chx = full(heavy_chain({"C", "C", "C", "C", "C", "C"}, six));
+    const auto g = optimize_geometry(chx);
+    std::vector<std::array<double, 3>> base;
+    for (const auto& a : g.atoms) base.push_back({a.x, a.y, a.z});
+    std::vector<RingPucker> rings;
+    std::vector<Rotor> rotors;
+    const auto starts = conformer_starts(chx, base, 36, &rotors, &rings);
+    CHECK(rotors.empty());
+    CHECK_EQ(rings.size(), 1u);
+    CHECK(starts.size() >= 5u);
+    // Starts move the ring atoms away from the base positions.
+    bool reshaped = false;
+    for (std::size_t s = 1; s < starts.size(); ++s) {
+        for (std::size_t k = 0; k < 6; ++k)
+            if (dist(starts[s][k], base[k]) > 0.05) reshaped = true;
+    }
+    CHECK(reshaped);
+}
+
+TEST_CASE(ring_conformer_search_live_cyclohexane_and_cyclohexanol) {
+    XtbRunnerOptions opt;
+    opt.xtb_path = locate_xtb().value_or("");
+    if (opt.xtb_path.empty()) return;  // no xtb on this host
+    opt.scratch_root = default_xtb_scratch_root() + "-test";
+    opt.threads = 4;
+    opt.timeout_ms = 300000;
+    std::vector<std::tuple<int, int, BondOrder>> six;
+    for (int i = 0; i < 6; ++i) six.push_back({i, (i + 1) % 6, BondOrder::Single});
+    // Cyclohexane: chair lowest; a twist-boat lies ~20-30 kJ/mol higher.
+    const auto chx = search_conformers_xtb(heavy_chain({"C", "C", "C", "C", "C", "C"}, six), opt);
+    CHECK(chx.ok);
+    CHECK_EQ(chx.rings, 1);
+    CHECK(chx.conformers.size() >= 2u);
+    bool twist_boat = false;
+    for (const auto& c : chx.conformers)
+        if (c.relative_kj > 15.0 && c.relative_kj < 35.0) twist_boat = true;
+    CHECK(twist_boat);
+    for (const auto& a : chx.conformers.front().result.geometry.angles)
+        if (a.centre < 6 && a.a < 6 && a.c < 6) CHECK(a.degrees > 108.0 && a.degrees < 114.0);
+    // Cyclohexanol: equatorial OH below axial (a few kJ/mol).
+    auto ol = heavy_chain({"C", "C", "C", "C", "C", "C", "O"}, six);
+    ol.bonds.push_back({0, 6, BondOrder::Single, BondStereo::None});
+    const auto r = search_conformers_xtb(ol, opt);
+    CHECK(r.ok);
+    CHECK(r.conformers.size() >= 2u);
+    CHECK(r.conformers[1].relative_kj < 15.0);  // axial / OH-rotamer minima close by
+}
+
+TEST_CASE(connectivity_check_rejects_rearranged_geometries) {
+    // Methanol-like heavy skeleton C-O with explicit H.
+    Molecule m;
+    m.atoms = {{"C", 0, false, {}, 0, false}, {"O", 1, false, {}, 0, false},
+               {"H", 2, false, {}, 0, false}, {"H", 3, false, {}, 0, false},
+               {"H", 4, false, {}, 0, false}, {"H", 5, false, {}, 0, false}};
+    m.bonds = {{0, 1, BondOrder::Single, BondStereo::None}, {0, 2, BondOrder::Single, BondStereo::None},
+               {0, 3, BondOrder::Single, BondStereo::None}, {0, 4, BondOrder::Single, BondStereo::None},
+               {1, 5, BondOrder::Single, BondStereo::None}};
+    const std::vector<std::array<double, 3>> ok = {
+        {-0.0467, 0.6626, 0.0}, {-0.0467, -0.7570, 0.0}, {-1.0868, 0.9726, 0.0},
+        {0.4377, 1.0780, 0.8862}, {0.4377, 1.0780, -0.8862}, {0.8571, -1.0634, 0.0}};
+    auto p = ok;
+    CHECK(connectivity_problem(m, p).empty());
+    // The hydroxyl H migrates onto the carbon (CH4 + O): different molecule.
+    p = ok;
+    p[5] = {-0.40, 0.95, -0.95};
+    p[1] = {-0.0467, -0.7570, 0.0};
+    CHECK(connectivity_problem(m, p).find("hydrogen(s) instead of") != std::string::npos);
+    // Any two hydrogens swapping places (here methyl H with the hydroxyl H)
+    // is the same molecule: accepted, and the labels are restored.
+    p = ok;
+    std::swap(p[5], p[2]);
+    CHECK(connectivity_problem(m, p).empty());
+    // The hydroxyl slot gets the H found on oxygen again; the three methyl
+    // hydrogens are interchangeable and may come back in any order.
+    for (int d = 0; d < 3; ++d) CHECK(std::fabs(p[5][d] - ok[5][d]) < 1e-12);
+    // C-O stretched to 2.0 A: broken skeleton bond.
+    p = ok;
+    p[1] = {-0.0467, -1.35, 0.0};
+    p[5] = {0.8571, -1.65, 0.0};
+    CHECK(connectivity_problem(m, p).find("bond a0-a1") != std::string::npos);
+    // A hydrogen drifting away from every heavy atom.
+    p = ok;
+    p[4] = {3.0, 3.0, 3.0};
+    CHECK(connectivity_problem(m, p).find("from the nearest heavy atom") != std::string::npos);
+}
+
+TEST_CASE(relax_geometry_heals_a_perturbed_start) {
+    const Molecule m = full(acetic_acid_heavy());
+    const auto g = optimize_geometry(m);
+    std::vector<std::array<double, 3>> p;
+    for (const auto& a : g.atoms) p.push_back({a.x * 1.15, a.y * 0.9, a.z + 0.1});
+    const auto r = relax_geometry(m, p);
+    CHECK(r.ok);
+    for (const auto& b : r.bonds) CHECK(std::fabs(b.length - b.ideal) < 0.02);
+    CHECK(!relax_geometry(m, {{0, 0, 0}}).ok);
 }

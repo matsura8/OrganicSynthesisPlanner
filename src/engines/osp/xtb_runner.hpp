@@ -137,7 +137,17 @@ struct XtbOptResult {
     int charge{0};
     int multiplicity{1};
     double wall_seconds{0.0};
+    bool rearranged{false};         // xtb changed the bonding: not this molecule
 };
+
+// Empty when the optimised coordinates keep the drawn constitution:
+// heavy-atom bonds within -25%/+30% of their reference length, no new
+// heavy-atom contacts (< 1.4 A), every hydrogen on its nearest heavy atom
+// with the drawn H count per atom, no H...H contact < 1.1 A. Hydrogens that
+// swapped places between atoms (same molecule) are relabelled in `xyz`.
+// Otherwise a description of the change.
+[[nodiscard]] std::string connectivity_problem(const Molecule& m,
+                                               std::vector<std::array<double, 3>>& xyz);
 
 // Optimise a drawn molecule with xtb: structure check (errors refuse),
 // implicit H made explicit, a deterministic force-field start geometry,
@@ -183,21 +193,25 @@ struct XtbConformerSearch {
     bool ok{false};
     std::string detail;
     int rotors{0};
+    int rings{0};           // flexible rings (5-8 atoms, not aromatic)
     int starts{0};
     int converged{0};
+    int rearranged{0};      // starts that ended as a different molecule
+    std::vector<std::string> notes;  // first few discard/failure reasons
     double wall_seconds{0.0};
     std::vector<XtbConformer> conformers;  // distinct minima, lowest first
 };
 
-// Rotor-based conformer search: rotations of every rotatable single bond
-// (120 deg steps, 60 deg for O-H/N-H/S-H) give up to `max_starts` start
-// geometries; each is optimised with xtb (parallel processes, one per
+// Conformer search: rotations of every rotatable single bond (120 deg
+// steps, 60 deg for O-H/N-H/S-H) combined with ring puckers of every
+// flexible ring (chairs/boats, envelopes, crowns/corner flips) give up to
+// `max_starts` start geometries; each is optimised with xtb (parallel processes, one per
 // opt.threads); converged minima are de-duplicated by energy (2e-5 Eh) and
 // ranked, with relative energies and Boltzmann populations.
 [[nodiscard]] XtbConformerSearch search_conformers_xtb(const Molecule& drawn,
                                                        const XtbRunnerOptions& opt,
                                                        std::string method = "gfn2",
-                                                       int max_starts = 24);
+                                                       int max_starts = 36);
 
 // "xtb 6.8.0 at <path>" or an explanation why xtb is unavailable.
 [[nodiscard]] std::string probe_xtb(const XtbRunnerOptions& opt);

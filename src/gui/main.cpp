@@ -333,10 +333,17 @@ class MoleculeCanvas : public QWidget {
                 p.drawText(mid - n * 14.0, qstr(osp::to_string(b.stereo)));
             }
         }
-        // Atoms on top.
-        for (std::size_t i = 0; i < mol_.atoms.size(); ++i) {
+        // Atoms on top: hydrogens first and smaller, so heavy atoms stay
+        // visible where a 3D shape projects an H onto its carbon.
+        std::vector<std::size_t> draw_order(mol_.atoms.size());
+        for (std::size_t i = 0; i < draw_order.size(); ++i) draw_order[i] = i;
+        std::stable_partition(draw_order.begin(), draw_order.end(),
+                              [&](std::size_t i) { return mol_.atoms[i].element == "H"; });
+        for (std::size_t i : draw_order) {
             const auto& atom = mol_.atoms[i];
             const QPointF pt = to_pt(i);
+            const bool hydrogen = atom.element == "H";
+            const double rad = hydrogen ? 9.0 : 14.0;
             const bool bad = bad_atoms_.count(atom.index) > 0;
             if (bad) {
                 p.setBrush(Qt::NoBrush);
@@ -347,15 +354,17 @@ class MoleculeCanvas : public QWidget {
             }
             p.setBrush(bad ? QColor(255, 205, 205)
                            : atom.is_stereocentre ? QColor(255, 236, 140)
+                           : hydrogen             ? QColor(245, 245, 245)
                                                   : QColor(225, 225, 225));
+            p.setPen(hydrogen ? QColor(150, 150, 150) : QColor(Qt::black));
+            p.drawEllipse(pt, rad, rad);
             p.setPen(Qt::black);
-            p.drawEllipse(pt, 14, 14);
             QString label = QString::fromStdString(atom.element);
             if (atom.formal_charge > 0)
                 label += QStringLiteral("+%1").arg(atom.formal_charge);
             else if (atom.formal_charge < 0)
                 label += QString::number(atom.formal_charge);
-            p.drawText(QRectF(pt.x() - 14, pt.y() - 8, 28, 16),
+            p.drawText(QRectF(pt.x() - rad, pt.y() - 8, 2 * rad, 16),
                        Qt::AlignCenter, label);
             if (!atom.configuration.empty()) {
                 p.setPen(Qt::darkGreen);

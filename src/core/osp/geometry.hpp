@@ -112,16 +112,41 @@ struct Rotor {
 };
 [[nodiscard]] std::vector<Rotor> find_rotors(const Molecule& m);
 
+// OSP-ENGINE-04: a flexible ring and its pucker patterns. A ring is
+// flexible when it has 5-8 atoms and no aromatic bond. Each pattern gives
+// a target out-of-plane offset (Angstrom, along the ring's mean-plane
+// normal) per ring atom; pattern 0 is "keep the current shape". Exocyclic
+// atoms are carried with the ring atom they hang from, so substituents
+// stay on their face: flipping a chair swaps axial and equatorial without
+// changing configuration.
+struct RingPucker {
+    std::vector<std::size_t> ring;                 // atom slots, cyclic order
+    std::vector<std::vector<std::size_t>> carried;  // per ring atom: moved with it
+    std::vector<std::vector<double>> patterns;      // [0] empty = keep
+    std::vector<std::string> names;                 // e.g. "chair", "boat 1/4"
+};
+// Smallest ring through every bond (deduplicated), atom slots in order.
+[[nodiscard]] std::vector<std::vector<std::size_t>> find_rings(const Molecule& m,
+                                                               std::size_t max_size = 8);
+[[nodiscard]] std::vector<RingPucker> find_flexible_rings(const Molecule& m);
+
 // Starting geometries for a conformer search: the base geometry first,
-// then rotations of the rotors (all combinations when they fit within
-// `max_starts`, otherwise a deterministic sample). Starts with a severe
-// clash (non-bonded atoms closer than 0.7 A) are dropped.
+// then ring puckers combined with rotor rotations (all combinations when
+// they fit within `max_starts`, otherwise every single change first and a
+// deterministic sample of mixtures). Starts with a severe clash
+// (non-bonded atoms closer than 0.7 A) are dropped.
 [[nodiscard]] std::vector<std::vector<std::array<double, 3>>> conformer_starts(
     const Molecule& m, const std::vector<std::array<double, 3>>& base, int max_starts,
-    std::vector<Rotor>* rotors_out = nullptr);
+    std::vector<Rotor>* rotors_out = nullptr, std::vector<RingPucker>* rings_out = nullptr);
 
 // XYZ document (Angstrom) for a geometry result, in atom order.
 [[nodiscard]] std::string geometry_to_xyz(const GeometryResult& g, std::string_view comment);
+
+// OSP-ENGINE-04: run the same force field from supplied coordinates (one
+// point per atom). No torsion terms, so conformational features of the
+// start (ring pucker, rotamers) survive while bonds and angles relax.
+[[nodiscard]] GeometryResult relax_geometry(const Molecule& m,
+                                            const std::vector<std::array<double, 3>>& start);
 
 // Multi-line, human-readable summary (bond lengths and angles).
 [[nodiscard]] std::string format_geometry(const GeometryResult& g);

@@ -98,6 +98,28 @@ struct GeometryResult {
 [[nodiscard]] GeometryResult measure_geometry(const Molecule& m,
                                               const std::vector<std::array<double, 3>>& xyz);
 
+// ---------- conformer starts (OSP-ENGINE-03) ----------
+
+// A rotatable bond: single, not in a ring, both ends bonded to something
+// else, and the moving side is not a symmetric X-H3 top (rotating a methyl
+// gives the same shape). `moving` lists the atom slots on the `end` side.
+struct Rotor {
+    int bond{-1};           // position in Molecule::bonds
+    int begin{-1};          // Atom::index, fixed side
+    int end{-1};            // Atom::index, moving side
+    std::vector<std::size_t> moving;  // atom slots rotated with `end`
+    int steps{3};           // 3 (120 deg) or 6 (60 deg) for single-H rotors
+};
+[[nodiscard]] std::vector<Rotor> find_rotors(const Molecule& m);
+
+// Starting geometries for a conformer search: the base geometry first,
+// then rotations of the rotors (all combinations when they fit within
+// `max_starts`, otherwise a deterministic sample). Starts with a severe
+// clash (non-bonded atoms closer than 0.7 A) are dropped.
+[[nodiscard]] std::vector<std::vector<std::array<double, 3>>> conformer_starts(
+    const Molecule& m, const std::vector<std::array<double, 3>>& base, int max_starts,
+    std::vector<Rotor>* rotors_out = nullptr);
+
 // XYZ document (Angstrom) for a geometry result, in atom order.
 [[nodiscard]] std::string geometry_to_xyz(const GeometryResult& g, std::string_view comment);
 

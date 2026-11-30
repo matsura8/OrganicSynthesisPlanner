@@ -728,7 +728,17 @@ int main(int argc, char** argv) {
     auto* xtbCopyBtn = new QPushButton(QStringLiteral("Copy XYZ"));
     xtbCopyBtn->setEnabled(false);
     xtbCopyBtn->setToolTip(QStringLiteral("Copy the xtb-optimised coordinates (with H) as XYZ"));
+    auto* confCheck = new QCheckBox(QStringLiteral("Search conformers"));
+    confCheck->setChecked(settings.value(QStringLiteral("xtb/conformers"), true).toBool());
+    confCheck->setToolTip(QStringLiteral(
+        "Rotate every rotatable single bond, optimise each start with xtb and keep the "
+        "lowest-energy shape (other minima stay selectable)."));
+    auto* confBox = new QComboBox();
+    confBox->setToolTip(QStringLiteral("Conformers found, lowest energy first"));
+    confBox->setVisible(false);
     drawTop->addWidget(xtbOptBtn);
+    drawTop->addWidget(confCheck);
+    drawTop->addWidget(confBox);
     drawTop->addWidget(xtbCopyBtn);
     auto* drawNote = make_note();
     drawTop->addWidget(drawNote, 1);
@@ -1410,7 +1420,10 @@ int main(int argc, char** argv) {
     gui_xtb.timeout_ms = 300000;
     struct XtbEntry {
         std::string signature;
-        osp::XtbOptResult result;
+        osp::XtbOptResult result;             // the shape on display
+        std::vector<osp::XtbConformer> conformers;  // conformer search (may be empty)
+        std::string search_detail;
+        int chosen{0};
     };
     std::map<std::string, XtbEntry> xtb_results;
     auto signature = [](const osp::Molecule& m) {
@@ -1451,6 +1464,7 @@ int main(int argc, char** argv) {
         if (!autoGeoCheck->isChecked() && !has_xtb) {
             shown_xtb = nullptr;
             xtbCopyBtn->setEnabled(false);
+            confBox->setVisible(false);
             geoSummary->setText(QStringLiteral(
                 "Auto-optimise is off - the canvas shows the plain drawing layout."));
             return;
@@ -1465,6 +1479,20 @@ int main(int argc, char** argv) {
         if (xit != xtb_results.end() && !xtb_stale && xit->second.result.ok)
             shown_xtb = &xit->second.result;
         xtbCopyBtn->setEnabled(shown_xtb != nullptr);
+        confBox->blockSignals(true);
+        confBox->clear();
+        if (shown_xtb && xit->second.conformers.size() > 1) {
+            for (std::size_t k = 0; k < xit->second.conformers.size(); ++k) {
+                const auto& c = xit->second.conformers[k];
+                confBox->addItem(QStringLiteral("#%1  %2 kJ/mol  (%3%)")
+                                     .arg(k + 1)
+                                     .arg(c.relative_kj, 0, 'f', 1)
+                                     .arg(c.population * 100.0, 0, 'f', 1));
+            }
+            confBox->setCurrentIndex(xit->second.chosen);
+        }
+        confBox->setVisible(confBox->count() > 1);
+        confBox->blockSignals(false);
         const osp::Molecule& shown = shown_xtb ? shown_xtb->molecule : m;
         const osp::GeometryResult g = shown_xtb ? shown_xtb->geometry : osp::optimize_geometry(m);
         const bool structure_errors = last_check->errors > 0;
@@ -1477,12 +1505,24 @@ int main(int argc, char** argv) {
         for (const auto& b : g.bonds)
             labels.push_back(QString::number(b.length, 'f', 2) + QStringLiteral(" A"));
         canvas->set_optimized(g.layout2d, labels);
-        if (shown_xtb)
+        if (shown_xtb) {
+            QString conf;
+            if (!xit->second.conformers.empty()) {
+                const auto& c = xit->second.conformers[static_cast<std::size_t>(xit->second.chosen)];
+                conf = QStringLiteral("Conformer %1 of %2 (%3 kJ/mol above the lowest, %4% "
+                                      "at 298 K). %5<br>")
+                           .arg(xit->second.chosen + 1)
+                           .arg(xit->second.conformers.size())
+                           .arg(c.relative_kj, 0, 'f', 1)
+                           .arg(c.population * 100.0, 0, 'f', 1)
+                           .arg(QString::fromStdString(xit->second.search_detail).toHtmlEscaped());
+            }
             geoSummary->setText(
-                QStringLiteral("<b>%1</b>. Hydrogens added (%2 atoms); targets are reference "
-                               "values for comparison.")
-                    .arg(QString::fromStdString(shown_xtb->detail).toHtmlEscaped())
-                    .arg(shown_xtb->molecule.atoms.size()));
+                conf + QStringLiteral("<b>%1</b>. Hydrogens added (%2 atoms); targets are "
+                                      "reference values for comparison.")
+                           .arg(QString::fromStdString(shown_xtb->detail).toHtmlEscaped())
+                           .arg(shown_xtb->molecule.atoms.size()));
+        }
         else geoSummary->setText(
             (xtb_stale ? QStringLiteral("Edited since the last xtb run - showing the "
                                         "estimate again. ")
@@ -1663,7 +1703,7 @@ int main(int argc, char** argv) {
                          if (i >= 0 && i != entryList->currentRow())
                              entryList->setCurrentRow(i);
                      });
-    auto xtb_future = std::make_shared<std::future<osp::XtbOptResult>>();
+    auto xtb_future = std::make_shared<std::future<XtbEntry>>();
     auto xtb_job = std::make_shared<std::pair<std::string, std::string>>();  // id, signature
     auto xtb_timer = new QTimer(&window);
     xtb_timer->setInterval(200);
@@ -1676,12 +1716,14 @@ int main(int argc, char** argv) {
             return;
         }
         xtb_timer->stop();
-        osp::XtbOptResult res = xtb_future->get();
+        XtbEntry entry = xtb_future->get();
         xtbOptBtn->setText(QStringLiteral("Optimise with xtb"));
         xtbOptBtn->setEnabled(true);
-        const bool ok = res.ok;
-        const QString detail = QString::fromStdString(res.detail);
-        xtb_results[xtb_job->first] = {xtb_job->second, std::move(res)};
+        const bool ok = entry.result.ok;
+        const QString detail = QString::fromStdString(
+            entry.search_detail.empty() ? entry.result.detail : entry.search_detail);
+        entry.signature = xtb_job->second;
+        xtb_results[xtb_job->first] = std::move(entry);
         wbRefresh();
         report(drawStatus, ok ? detail : QStringLiteral("xtb optimisation failed: %1").arg(detail));
     });
@@ -1705,14 +1747,42 @@ int main(int argc, char** argv) {
         const osp::Molecule mol = wb.entries()[static_cast<std::size_t>(sel)].molecule;
         *xtb_job = {mol.id, signature(mol)};
         const osp::XtbRunnerOptions opts = gui_xtb;
-        *xtb_future = std::async(std::launch::async,
-                                 [mol, opts] { return osp::optimize_with_xtb(mol, opts); });
+        const bool conformers = confCheck->isChecked();
+        *xtb_future = std::async(std::launch::async, [mol, opts, conformers] {
+            XtbEntry e;
+            if (!conformers) {
+                e.result = osp::optimize_with_xtb(mol, opts);
+                return e;
+            }
+            osp::XtbConformerSearch s = osp::search_conformers_xtb(mol, opts);
+            e.search_detail = s.detail;
+            if (s.conformers.empty()) {
+                e.result.detail = s.detail;
+            } else {
+                e.result = s.conformers.front().result;
+                e.conformers = std::move(s.conformers);
+            }
+            return e;
+        });
         xtbOptBtn->setEnabled(false);
-        xtbOptBtn->setText(QStringLiteral("xtb running..."));
+        xtbOptBtn->setText(confCheck->isChecked() ? QStringLiteral("conformer search...")
+                                                  : QStringLiteral("xtb running..."));
         xtb_clock->start();
         xtb_timer->start();
         statusBar->showMessage(QStringLiteral("Running xtb on %1...")
                                    .arg(QString::fromStdString(mol.id)));
+    });
+    QObject::connect(confCheck, &QCheckBox::toggled, [&](bool on) {
+        settings.setValue(QStringLiteral("xtb/conformers"), on);
+    });
+    QObject::connect(confBox, &QComboBox::currentIndexChanged, [&](int k) {
+        const int sel = selected_index();
+        if (sel < 0 || k < 0) return;
+        const auto it = xtb_results.find(wb.entries()[static_cast<std::size_t>(sel)].molecule.id);
+        if (it == xtb_results.end() || k >= static_cast<int>(it->second.conformers.size())) return;
+        it->second.chosen = k;
+        it->second.result = it->second.conformers[static_cast<std::size_t>(k)].result;
+        wbRefresh();
     });
     QObject::connect(xtbCopyBtn, &QPushButton::clicked, [&] {
         if (!shown_xtb) return;

@@ -8,6 +8,7 @@
 // on MSVC, clang and gcc without format-library availability differences.
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -109,6 +110,8 @@ void print_usage() {
         "       osp_cli --xtb-probe  (locate xtb, list species with geometries)\n"
         "       osp_cli --xtb-run <species,...> [gfn1|gfn2]  (local xtb single points)\n"
         "       osp_cli --xtb-opt <SMILES|starter-id> [gfn1|gfn2]  (xtb geometry optimisation)\n"
+        "       osp_cli --xtb-conformers <SMILES|starter-id> [gfn1|gfn2] [--max N]\n"
+        "                 (conformer search: lowest-energy shape and other minima)\n"
         "       osp_cli --worker-submit <host> <port> <job-id> <engine> <method> <species,...>\n"
         "       osp_cli --worker-status <host> <port> <job-id>\n"
         "       osp_cli --geometry <SMILES|starters>  (optimised bond lengths/angles)\n"
@@ -1806,6 +1809,55 @@ int main(int argc, char** argv) {
             std::cout << res.detail << "\n";
             if (!res.ok) return 1;
             std::cout << osp::format_geometry(res.geometry) << res.xyz;
+            return 0;
+        }
+        if (a == "--xtb-conformers") {
+            // OSP-ENGINE-03: rotor-based conformer search with xtb.
+            std::string what, method = "gfn2";
+            int max_starts = 24;
+            if (!next(what)) return 2;
+            while (i + 1 < argc) {
+                const std::string_view o = argv[i + 1];
+                if (o == "gfn1" || o == "gfn2") {
+                    method = std::string(o);
+                    ++i;
+                } else if (o == "--max" && i + 2 < argc) {
+                    max_starts = std::atoi(argv[i + 2]);
+                    i += 2;
+                } else {
+                    break;
+                }
+            }
+            osp::Molecule mol;
+            bool found = false;
+            for (const auto& e : osp::make_synthetic_workbench_entries())
+                if (e.molecule.id == what) {
+                    mol = e.molecule;
+                    found = true;
+                }
+            if (!found) {
+                osp::Workbench wb(osp::make_rdkit_codec_set().value_or(osp::make_fixture_codec_set()));
+                if (wb.add_from_structure(what, osp::StructureFormat::Smiles, "cli:conformers") !=
+                    osp::DecodeStatus::Ok) {
+                    std::cerr << "not a starter id or decodable SMILES: " << what << "\n";
+                    return 2;
+                }
+                mol = wb.entries().front().molecule;
+            }
+            unsigned hw = std::thread::hardware_concurrency();
+            const auto res = osp::search_conformers_xtb(
+                mol, xtb_options("", "", static_cast<int>(std::max(1u, hw / 2))), method,
+                max_starts);
+            std::cout << res.detail << "\n";
+            if (!res.ok) return 1;
+            std::cout << " rank   energy (Eh)      rel kJ/mol   population   same-minimum starts\n";
+            for (std::size_t k = 0; k < res.conformers.size(); ++k) {
+                const auto& c = res.conformers[k];
+                std::printf(" %4zu   %14.6f   %10.2f   %9.1f%%   %d\n", k + 1, c.result.energy_eh,
+                            c.relative_kj, c.population * 100.0, 1 + c.duplicates);
+            }
+            std::cout << osp::format_geometry(res.conformers.front().result.geometry)
+                      << res.conformers.front().result.xyz;
             return 0;
         }
         if (a == "--xtb-run") {

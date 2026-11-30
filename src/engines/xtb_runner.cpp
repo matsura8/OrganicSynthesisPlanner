@@ -9,6 +9,8 @@
 #include "core/osp/structure_check.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <iomanip>
 #include <cctype>
 #include <chrono>
@@ -18,6 +20,7 @@
 #include <map>
 #include <sstream>
 #include <system_error>
+#include <thread>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -651,6 +654,8 @@ std::optional<std::vector<std::array<double, 3>>> parse_xyz_coordinates(
 
 namespace {
 
+constexpr double kHartreeToKj = 2625.4996394799;
+
 int atomic_number(const std::string& e) {
     static const std::map<std::string, int> kZ = {
         {"H", 1}, {"B", 5}, {"C", 6}, {"N", 7}, {"O", 8}, {"F", 9}, {"Si", 14}, {"P", 15},
@@ -662,10 +667,10 @@ int atomic_number(const std::string& e) {
 
 }  // namespace
 
-XtbOptResult optimize_with_xtb(const Molecule& drawn, const XtbRunnerOptions& opt,
-                               std::string method) {
-    XtbOptResult out;
+XtbPrepared prepare_xtb_input(const Molecule& drawn, std::string method) {
+    XtbPrepared out;
     out.method = method == "gfn1" ? "gfn1" : "gfn2";
+    out.id = drawn.id.empty() ? std::string("drawn") : drawn.id;
     if (drawn.atoms.empty()) {
         out.detail = "nothing to optimise - the molecule has no atoms";
         return out;
@@ -677,33 +682,60 @@ XtbOptResult optimize_with_xtb(const Molecule& drawn, const XtbRunnerOptions& op
             return out;
         }
     out.molecule = with_explicit_hydrogens(drawn, check);
+    int electrons = 0;
     for (const auto& a : out.molecule.atoms) {
         out.charge += a.formal_charge;
-        // (multiplicity from electron parity below)
-    }
-    int electrons = -out.charge;
-    for (const auto& a : out.molecule.atoms) {
         std::string e = a.element;
         if (!e.empty() && e[0] >= 'a' && e[0] <= 'z') e[0] = static_cast<char>(e[0] - 32);
         electrons += atomic_number(e);
     }
+    electrons -= out.charge;
     out.multiplicity = (electrons % 2 == 0) ? 1 : 2;
-
     // Deterministic start geometry with hydrogens from the force field.
-    const GeometryResult start = optimize_geometry(out.molecule);
-    if (!start.ok) {
-        out.detail = "could not build a start geometry: " + start.detail;
+    out.start = optimize_geometry(out.molecule);
+    if (!out.start.ok) {
+        out.detail = "could not build a start geometry: " + out.start.detail;
         return out;
     }
-    const std::string input = geometry_to_xyz(start, "osp drawn molecule start geometry");
     XtbConfig cfg;
     cfg.method = out.method;
     cfg.charge = out.charge;
     cfg.spin_multiplicity = out.multiplicity;
+    cfg.xyz = geometry_to_xyz(out.start, "osp start geometry");
+    cfg.species_id = out.id;
+    cfg.request_id = "xtb-opt-" + out.id;
+    if (const auto issues = validate_xtb_config(cfg); !issues.empty()) {
+        out.detail = "xtb cannot take this molecule: " + issues.front().field + ": " +
+                     issues.front().message;
+        return out;
+    }
+    out.ok = true;
+    return out;
+}
+
+XtbOptResult run_xtb_optimisation(const XtbPrepared& prep, const std::string& start_xyz,
+                                  const std::string& tag, const XtbRunnerOptions& opt) {
+    XtbOptResult out;
+    out.method = prep.method;
+    out.charge = prep.charge;
+    out.multiplicity = prep.multiplicity;
+    out.molecule = prep.molecule;
+    if (!prep.ok) {
+        out.detail = prep.detail;
+        return out;
+    }
+    if (opt.xtb_path.empty()) {
+        out.detail = "xtb not found on this computer (set OSP_XTB or add xtb to PATH)";
+        return out;
+    }
+    XtbConfig cfg;
+    cfg.method = prep.method;
+    cfg.charge = prep.charge;
+    cfg.spin_multiplicity = prep.multiplicity;
     cfg.solvent = "gas";
-    cfg.xyz = input;
-    cfg.species_id = drawn.id.empty() ? "drawn" : drawn.id;
-    cfg.request_id = "xtb-opt-" + (drawn.id.empty() ? std::string("drawn") : drawn.id);
+    cfg.xyz = start_xyz;
+    cfg.species_id = prep.id;
+    cfg.request_id = "xtb-opt-" + prep.id;
     cfg.timeout_ms = opt.timeout_ms;
     cfg.scratch_root = opt.scratch_root;
     if (const auto issues = validate_xtb_config(cfg); !issues.empty()) {
@@ -711,14 +743,10 @@ XtbOptResult optimize_with_xtb(const Molecule& drawn, const XtbRunnerOptions& op
                      issues.front().message;
         return out;
     }
-    if (opt.xtb_path.empty()) {
-        out.detail = "xtb not found on this computer (set OSP_XTB or add xtb to PATH)";
-        return out;
-    }
     std::string key;
-    for (char c : cfg.request_id)
+    for (char c : cfg.request_id + (tag.empty() ? std::string() : "-" + tag))
         if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') key.push_back(c);
-    if (key.size() > 56) key.resize(56);
+    if (key.size() > 56) key.erase(0, key.size() - 56);  // keep the unique tail
     RunnerInvocation inv = xtb_to_invocation(cfg, key);
     inv.argv.push_back("--opt");
     if (const auto issues = validate_invocation(inv); !issues.empty()) {
@@ -777,11 +805,128 @@ XtbOptResult optimize_with_xtb(const Molecule& drawn, const XtbRunnerOptions& op
     std::ostringstream os;
     os << "xtb " << out.engine_version << " " << (out.method == "gfn1" ? "GFN1" : "GFN2")
        << " optimisation converged after " << out.iterations << " cycles; E = " << std::fixed
-       << std::setprecision(6) << out.energy_eh << " Eh ("
-       << std::setprecision(1) << out.energy_eh * 2625.4996394799 << " kJ/mol)";
+       << std::setprecision(6) << out.energy_eh << " Eh (" << std::setprecision(1)
+       << out.energy_eh * kHartreeToKj << " kJ/mol)";
     if (out.multiplicity > 1) os << ", multiplicity " << out.multiplicity;
     if (out.charge != 0) os << ", charge " << out.charge;
     return finish(os.str());
+}
+
+XtbOptResult optimize_with_xtb(const Molecule& drawn, const XtbRunnerOptions& opt,
+                               std::string method) {
+    const XtbPrepared prep = prepare_xtb_input(drawn, std::move(method));
+    if (!prep.ok) {
+        XtbOptResult out;
+        out.method = prep.method;
+        out.detail = prep.detail;
+        out.molecule = prep.molecule;
+        return out;
+    }
+    return run_xtb_optimisation(prep, geometry_to_xyz(prep.start, "osp start geometry"), "",
+                                opt);
+}
+
+XtbConformerSearch search_conformers_xtb(const Molecule& drawn, const XtbRunnerOptions& opt,
+                                         std::string method, int max_starts) {
+    XtbConformerSearch out;
+    const XtbPrepared prep = prepare_xtb_input(drawn, std::move(method));
+    if (!prep.ok) {
+        out.detail = prep.detail;
+        return out;
+    }
+    if (opt.xtb_path.empty()) {
+        out.detail = "xtb not found on this computer (set OSP_XTB or add xtb to PATH)";
+        return out;
+    }
+    std::vector<std::array<double, 3>> base;
+    for (const auto& a : prep.start.atoms) base.push_back({a.x, a.y, a.z});
+    std::vector<Rotor> rotors;
+    const auto starts =
+        conformer_starts(prep.molecule, base, std::max(1, max_starts), &rotors);
+    out.rotors = static_cast<int>(rotors.size());
+    out.starts = static_cast<int>(starts.size());
+
+    // Optimise every start; small molecules run fastest single-threaded, so
+    // spread starts over parallel xtb processes instead of OpenMP threads.
+    std::vector<XtbOptResult> results(starts.size());
+    const int workers =
+        std::max(1, std::min<int>(opt.threads, static_cast<int>(starts.size())));
+    XtbRunnerOptions one = opt;
+    one.threads = 1;
+    std::atomic<std::size_t> next{0};
+    auto work = [&] {
+        for (std::size_t i = next++; i < starts.size(); i = next++) {
+            GeometryResult g = prep.start;
+            for (std::size_t k = 0; k < g.atoms.size(); ++k) {
+                g.atoms[k].x = starts[i][k][0];
+                g.atoms[k].y = starts[i][k][1];
+                g.atoms[k].z = starts[i][k][2];
+            }
+            results[i] = run_xtb_optimisation(
+                prep, geometry_to_xyz(g, "osp conformer start " + std::to_string(i)),
+                "c" + std::to_string(i), one);
+        }
+    };
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<std::thread> pool;
+    for (int w = 1; w < workers; ++w) pool.emplace_back(work);
+    work();
+    for (auto& t : pool) t.join();
+    out.wall_seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+
+    // Converged results, lowest energy first; collapse duplicates (same
+    // energy within 2e-5 Eh = 0.05 kJ/mol).
+    std::vector<std::size_t> order;
+    std::string first_failure;
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        if (results[i].ok)
+            order.push_back(i);
+        else if (first_failure.empty())
+            first_failure = results[i].detail;
+    }
+    out.converged = static_cast<int>(order.size());
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
+        return results[x].energy_eh < results[y].energy_eh;
+    });
+    for (std::size_t i : order) {
+        bool duplicate = false;
+        for (auto& c : out.conformers)
+            if (std::fabs(c.result.energy_eh - results[i].energy_eh) < 2e-5) {
+                ++c.duplicates;
+                duplicate = true;
+                break;
+            }
+        if (duplicate) continue;
+        XtbConformer c;
+        c.start_index = static_cast<int>(i);
+        c.result = std::move(results[i]);
+        out.conformers.push_back(std::move(c));
+    }
+    if (out.conformers.empty()) {
+        out.detail = "no start geometry converged" +
+                     (first_failure.empty() ? std::string() : ": " + first_failure);
+        return out;
+    }
+    // Relative energies and Boltzmann populations at 298.15 K.
+    const double e0 = out.conformers.front().result.energy_eh;
+    constexpr double kRT = 8.314462618e-3 * 298.15;  // kJ/mol
+    double z = 0.0;
+    for (auto& c : out.conformers) {
+        c.relative_kj = (c.result.energy_eh - e0) * kHartreeToKj;
+        z += (1 + c.duplicates) * std::exp(-c.relative_kj / kRT);
+    }
+    for (auto& c : out.conformers)
+        c.population = (1 + c.duplicates) * std::exp(-c.relative_kj / kRT) / z;
+    out.ok = true;
+    std::ostringstream os;
+    os << "conformer search: " << out.starts << " start(s) from " << out.rotors
+       << " rotatable bond(s), " << out.converged << " converged, " << out.conformers.size()
+       << " distinct; lowest E = " << std::fixed << std::setprecision(6) << e0 << " Eh ("
+       << std::setprecision(1) << e0 * kHartreeToKj << " kJ/mol) in " << std::setprecision(1)
+       << out.wall_seconds << " s";
+    out.detail = os.str();
+    return out;
 }
 
 std::string probe_xtb(const XtbRunnerOptions& opt) {

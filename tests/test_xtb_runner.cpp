@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <tuple>
 
 #include "core/osp/external_compute.hpp"
 #include "core/osp/geometry.hpp"
@@ -351,4 +352,89 @@ TEST_CASE(xtb_live_optimisation_when_available) {
     CHECK(std::fabs(r.energy_eh - (-14.46)) < 0.05);
     // C=O (bond index 1) near 1.20-1.22 A after GFN2 optimisation.
     CHECK(r.geometry.bonds[1].length > 1.18 && r.geometry.bonds[1].length < 1.24);
+}
+
+// ---------- OSP-ENGINE-03: conformer search ----------
+
+namespace {
+
+Molecule heavy_chain(std::vector<std::string> elems,
+                     std::vector<std::tuple<int, int, BondOrder>> bonds) {
+    Molecule m;
+    m.id = "conf";
+    m.stereo = StereoStatus::Absent;
+    for (const auto& e : elems)
+        m.atoms.push_back({e, static_cast<int>(m.atoms.size()), false, {}, 0, false});
+    for (const auto& [a, b, o] : bonds) m.bonds.push_back({a, b, o, BondStereo::None});
+    return m;
+}
+
+Molecule full(const Molecule& m) { return with_explicit_hydrogens(m, check_structure(m)); }
+
+}  // namespace
+
+TEST_CASE(conformer_rotors_skip_methyl_tops_and_rings) {
+    // Acetic acid: only the O-H rotor (6 steps); C-C joins a methyl top.
+    const auto acid = find_rotors(full(acetic_acid_heavy()));
+    CHECK_EQ(acid.size(), 1u);
+    CHECK_EQ(acid.front().steps, 6);
+    // Ethane: both ends are methyl tops -> no rotor.
+    CHECK(find_rotors(full(heavy_chain({"C", "C"}, {{0, 1, BondOrder::Single}}))).empty());
+    // Butane: the central C-C only.
+    const auto butane = find_rotors(full(heavy_chain(
+        {"C", "C", "C", "C"},
+        {{0, 1, BondOrder::Single}, {1, 2, BondOrder::Single}, {2, 3, BondOrder::Single}})));
+    CHECK_EQ(butane.size(), 1u);
+    CHECK_EQ(butane.front().steps, 3);
+    // Cyclohexane: ring bonds never rotate.
+    std::vector<std::tuple<int, int, BondOrder>> ring;
+    for (int i = 0; i < 6; ++i) ring.push_back({i, (i + 1) % 6, BondOrder::Single});
+    CHECK(find_rotors(full(heavy_chain({"C", "C", "C", "C", "C", "C"}, ring))).empty());
+}
+
+TEST_CASE(conformer_starts_rotate_only_the_moving_side) {
+    const Molecule m = full(acetic_acid_heavy());
+    const auto g = optimize_geometry(m);
+    std::vector<std::array<double, 3>> base;
+    for (const auto& a : g.atoms) base.push_back({a.x, a.y, a.z});
+    std::vector<Rotor> rotors;
+    const auto starts = conformer_starts(m, base, 24, &rotors);
+    CHECK_EQ(rotors.size(), 1u);
+    CHECK(starts.size() >= 4u && starts.size() <= 6u);  // clash filter may drop one
+    CHECK(starts.front() == base);
+    // Heavy atoms (slots 0-3) never move; only the hydroxyl H does.
+    for (const auto& st : starts) {
+        for (std::size_t k = 0; k < 4; ++k)
+            for (int d = 0; d < 3; ++d) CHECK(std::fabs(st[k][d] - base[k][d]) < 1e-9);
+        // Bond lengths are preserved by the rotation.
+        const auto meas = measure_geometry(m, st);
+        for (std::size_t b = 0; b < meas.bonds.size(); ++b)
+            CHECK(std::fabs(meas.bonds[b].length - g.bonds[b].length) < 1e-6);
+    }
+    // max_starts caps the list.
+    CHECK_EQ(conformer_starts(m, base, 2).size(), 2u);
+}
+
+TEST_CASE(conformer_search_refuses_without_xtb) {
+    XtbRunnerOptions none;
+    none.scratch_root = default_xtb_scratch_root() + "-test";
+    const auto r = search_conformers_xtb(acetic_acid_heavy(), none);
+    CHECK(!r.ok);
+    CHECK(r.detail.find("xtb not found") != std::string::npos);
+}
+
+TEST_CASE(conformer_search_live_finds_cis_acetic_acid) {
+    XtbRunnerOptions opt;
+    opt.xtb_path = locate_xtb().value_or("");
+    if (opt.xtb_path.empty()) return;  // no xtb on this host
+    opt.scratch_root = default_xtb_scratch_root() + "-test";
+    opt.threads = 4;
+    opt.timeout_ms = 300000;
+    const auto r = search_conformers_xtb(acetic_acid_heavy(), opt);
+    CHECK(r.ok);
+    CHECK(r.conformers.size() >= 2u);
+    // Lowest is the cis (syn) acid near -14.460 Eh; trans is ~25 kJ/mol higher.
+    CHECK(std::fabs(r.conformers.front().result.energy_eh - (-14.4599)) < 0.002);
+    CHECK(r.conformers[1].relative_kj > 10.0);
+    CHECK(r.conformers.front().population > 0.99);
 }

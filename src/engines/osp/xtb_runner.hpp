@@ -148,6 +148,57 @@ struct XtbOptResult {
 [[nodiscard]] XtbOptResult optimize_with_xtb(const Molecule& drawn, const XtbRunnerOptions& opt,
                                              std::string method = "gfn2");
 
+// Prepared input for xtb optimisations (structure check, explicit H,
+// charge/multiplicity, force-field start geometry, allowlist check).
+struct XtbPrepared {
+    bool ok{false};
+    std::string detail;
+    std::string id;
+    std::string method{"gfn2"};
+    Molecule molecule;      // with explicit hydrogens
+    GeometryResult start;   // force-field start geometry
+    int charge{0};
+    int multiplicity{1};
+};
+[[nodiscard]] XtbPrepared prepare_xtb_input(const Molecule& drawn, std::string method = "gfn2");
+
+// One `xtb --opt` from a given start XYZ (atoms in prep.molecule order).
+// `tag` makes the scratch directory unique for parallel runs.
+[[nodiscard]] XtbOptResult run_xtb_optimisation(const XtbPrepared& prep,
+                                                const std::string& start_xyz,
+                                                const std::string& tag,
+                                                const XtbRunnerOptions& opt);
+
+// ---------- conformer search (OSP-ENGINE-03) ----------
+
+struct XtbConformer {
+    int start_index{0};     // which start geometry led here
+    int duplicates{0};      // other starts that reached the same minimum
+    double relative_kj{0.0};
+    double population{0.0}; // Boltzmann population at 298.15 K
+    XtbOptResult result;
+};
+
+struct XtbConformerSearch {
+    bool ok{false};
+    std::string detail;
+    int rotors{0};
+    int starts{0};
+    int converged{0};
+    double wall_seconds{0.0};
+    std::vector<XtbConformer> conformers;  // distinct minima, lowest first
+};
+
+// Rotor-based conformer search: rotations of every rotatable single bond
+// (120 deg steps, 60 deg for O-H/N-H/S-H) give up to `max_starts` start
+// geometries; each is optimised with xtb (parallel processes, one per
+// opt.threads); converged minima are de-duplicated by energy (2e-5 Eh) and
+// ranked, with relative energies and Boltzmann populations.
+[[nodiscard]] XtbConformerSearch search_conformers_xtb(const Molecule& drawn,
+                                                       const XtbRunnerOptions& opt,
+                                                       std::string method = "gfn2",
+                                                       int max_starts = 24);
+
 // "xtb 6.8.0 at <path>" or an explanation why xtb is unavailable.
 [[nodiscard]] std::string probe_xtb(const XtbRunnerOptions& opt);
 

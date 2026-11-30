@@ -198,3 +198,32 @@ minimum nearest the start geometry, which is not always the lowest
 conformer (acetic acid can end in the trans-OH form, about 6 mEh above the
 cis form). If xtb is not on PATH/OSP_XTB the button asks for the
 executable once and remembers it.
+
+## Conformer search with xtb (OSP-ENGINE-03)
+
+A single xtb optimisation finds the minimum nearest its start. With
+"Search conformers" ticked (default) the Drawing tab's "Optimise with xtb"
+(and `osp_cli --xtb-conformers <SMILES|starter-id> [gfn1|gfn2] [--max N]`)
+looks for the lowest-energy shape instead (`search_conformers_xtb`):
+
+1. Rotatable bonds (`find_rotors`): single, not in a ring, both ends bonded
+   onward; bonds to a symmetric XH3 top (methyl, NH3+) are skipped because
+   rotating them gives the same shape. O-H/N-H/S-H rotors use 60 degree
+   steps, all others 120 degrees.
+2. Start geometries (`conformer_starts`): the force-field geometry plus
+   every rotor combination when they fit in `max_starts` (default 24),
+   otherwise a deterministic sample; starts with non-bonded atoms closer
+   than 0.7 A are dropped.
+3. Every start is optimised with `xtb --opt` (parallel single-threaded xtb
+   processes); only converged runs count.
+4. Minima within 2e-5 Eh (0.05 kJ/mol) are merged; the rest are ranked with
+   relative energies and Boltzmann populations at 298.15 K (starts that
+   reached the same minimum count as its degeneracy).
+
+The lowest conformer is shown; the picker next to the button switches to
+the others. Checks on Windows (xtb 6.8.0, GFN2): acetic acid cis below trans
+by 25.4 kJ/mol; butane anti below gauche by 2.5 kJ/mol; ethylene glycol 7
+distinct minima, lowest the intramolecularly hydrogen-bonded gauche form;
+each search took 0.3-2.2 s. This is a systematic rotor scan, not a full
+metadynamics search such as CREST (not packaged for Windows); ring
+conformations are not enumerated.

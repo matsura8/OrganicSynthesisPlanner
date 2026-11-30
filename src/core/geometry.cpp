@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <iomanip>
 #include <map>
 #include <sstream>
@@ -605,6 +606,175 @@ GeometryResult measure_geometry(const Molecule& mol,
     out.ok = true;
     out.converged = true;
     out.detail = "measured from supplied coordinates";
+    return out;
+}
+
+std::vector<Rotor> find_rotors(const Molecule& m) {
+    std::vector<Rotor> out;
+    std::map<int, std::size_t> slot;
+    for (std::size_t i = 0; i < m.atoms.size(); ++i) slot[m.atoms[i].index] = i;
+    const std::size_t n = m.atoms.size();
+    std::vector<std::vector<std::pair<std::size_t, std::size_t>>> adj(n);  // (nbr, bond)
+    for (std::size_t bi = 0; bi < m.bonds.size(); ++bi) {
+        const auto ia = slot.find(m.bonds[bi].begin), ib = slot.find(m.bonds[bi].end);
+        if (ia == slot.end() || ib == slot.end() || ia->second == ib->second) continue;
+        adj[ia->second].push_back({ib->second, bi});
+        adj[ib->second].push_back({ia->second, bi});
+    }
+    for (std::size_t bi = 0; bi < m.bonds.size(); ++bi) {
+        const Bond& b = m.bonds[bi];
+        if (b.order != BondOrder::Single) continue;
+        const auto ia = slot.find(b.begin), ib = slot.find(b.end);
+        if (ia == slot.end() || ib == slot.end()) continue;
+        const std::size_t a = ia->second, c = ib->second;
+        if (adj[a].size() < 2 || adj[c].size() < 2) continue;
+        // Moving side: everything reachable from c without this bond.
+        std::vector<bool> seen(n, false);
+        std::vector<std::size_t> stack = {c};
+        seen[c] = true;
+        bool ring = false;
+        while (!stack.empty()) {
+            const std::size_t u = stack.back();
+            stack.pop_back();
+            for (const auto& [v, vb] : adj[u]) {
+                if (vb == bi) continue;
+                if (v == a) ring = true;
+                if (!seen[v]) {
+                    seen[v] = true;
+                    stack.push_back(v);
+                }
+            }
+        }
+        if (ring) continue;
+        // Choose the smaller side to move; skip symmetric XH3 tops.
+        std::vector<std::size_t> moving;
+        for (std::size_t i = 0; i < n; ++i)
+            if (seen[i]) moving.push_back(i);
+        int fixed_end = b.begin, moving_end = b.end;
+        std::size_t pivot = c;
+        if (moving.size() * 2 > n) {
+            std::vector<std::size_t> other;
+            for (std::size_t i = 0; i < n; ++i)
+                if (!seen[i]) other.push_back(i);
+            moving = other;
+            std::swap(fixed_end, moving_end);
+            pivot = a;
+        }
+        auto count = [&](std::size_t atom, int& h, int& other) {
+            h = other = 0;
+            for (const auto& [v, vb] : adj[atom]) {
+                if (vb == bi) continue;
+                if (m.atoms[v].element == "H") ++h;
+                else ++other;
+            }
+        };
+        int h_neighbours = 0, other_neighbours = 0, h_fixed = 0, other_fixed = 0;
+        count(pivot, h_neighbours, other_neighbours);
+        count(pivot == c ? a : c, h_fixed, other_fixed);
+        // A symmetric XH3 top on either end (methyl, NH3+) gives no new shape.
+        if ((other_neighbours == 0 && h_neighbours >= 3) || (other_fixed == 0 && h_fixed >= 3))
+            continue;
+        Rotor r;
+        r.bond = static_cast<int>(bi);
+        r.begin = fixed_end;
+        r.end = moving_end;
+        r.moving = moving;
+        r.steps = (other_neighbours == 0 && h_neighbours == 1) ? 6 : 3;  // O-H, N-H, S-H
+        out.push_back(std::move(r));
+    }
+    return out;
+}
+
+std::vector<std::vector<std::array<double, 3>>> conformer_starts(
+    const Molecule& m, const std::vector<std::array<double, 3>>& base, int max_starts,
+    std::vector<Rotor>* rotors_out) {
+    std::vector<std::vector<std::array<double, 3>>> out;
+    if (base.size() != m.atoms.size() || base.empty()) return out;
+    out.push_back(base);
+    const std::vector<Rotor> rotors = find_rotors(m);
+    if (rotors_out) *rotors_out = rotors;
+    if (rotors.empty() || max_starts <= 1) return out;
+    std::map<int, std::size_t> slot;
+    for (std::size_t i = 0; i < m.atoms.size(); ++i) slot[m.atoms[i].index] = i;
+
+    // Pairs three or more bonds apart, for the clash filter.
+    const std::size_t n = m.atoms.size();
+    std::vector<std::vector<std::size_t>> adj(n);
+    for (const auto& b : m.bonds) {
+        const auto ia = slot.find(b.begin), ib = slot.find(b.end);
+        if (ia == slot.end() || ib == slot.end()) continue;
+        adj[ia->second].push_back(ib->second);
+        adj[ib->second].push_back(ia->second);
+    }
+    std::vector<std::pair<std::size_t, std::size_t>> far_pairs;
+    for (std::size_t s = 0; s < n; ++s) {
+        std::vector<int> d(n, -1);
+        std::vector<std::size_t> q = {s};
+        d[s] = 0;
+        for (std::size_t k = 0; k < q.size(); ++k)
+            for (std::size_t v : adj[q[k]])
+                if (d[v] < 0) {
+                    d[v] = d[q[k]] + 1;
+                    q.push_back(v);
+                }
+        for (std::size_t t = s + 1; t < n; ++t)
+            if (d[t] < 0 || d[t] >= 3) far_pairs.push_back({s, t});
+    }
+    auto clashes = [&](const std::vector<std::array<double, 3>>& p) {
+        for (const auto& [i, j] : far_pairs) {
+            const double dx = p[i][0] - p[j][0], dy = p[i][1] - p[j][1], dz = p[i][2] - p[j][2];
+            if (dx * dx + dy * dy + dz * dz < 0.49) return true;
+        }
+        return false;
+    };
+    auto rotate = [&](std::vector<std::array<double, 3>>& p, const Rotor& r, double angle) {
+        const auto& o = p[slot.at(r.begin)];
+        const auto& e = p[slot.at(r.end)];
+        double ax = e[0] - o[0], ay = e[1] - o[1], az = e[2] - o[2];
+        const double len = std::sqrt(ax * ax + ay * ay + az * az);
+        if (len < 1e-9) return;
+        ax /= len;
+        ay /= len;
+        az /= len;
+        const double cs = std::cos(angle), sn = std::sin(angle);
+        const std::array<double, 3> origin = e;
+        for (std::size_t k : r.moving) {
+            const double vx = p[k][0] - origin[0], vy = p[k][1] - origin[1],
+                         vz = p[k][2] - origin[2];
+            const double d = ax * vx + ay * vy + az * vz;
+            // Rodrigues rotation about the bond axis through `end`.
+            const double cx = ay * vz - az * vy, cy = az * vx - ax * vz, cz = ax * vy - ay * vx;
+            p[k][0] = origin[0] + vx * cs + cx * sn + ax * d * (1 - cs);
+            p[k][1] = origin[1] + vy * cs + cy * sn + ay * d * (1 - cs);
+            p[k][2] = origin[2] + vz * cs + cz * sn + az * d * (1 - cs);
+        }
+    };
+    // Total combinations (bounded to avoid overflow).
+    double total = 1.0;
+    for (const auto& r : rotors) total *= r.steps;
+    const bool exhaustive = total <= static_cast<double>(max_starts);
+    const long long combos = exhaustive ? static_cast<long long>(total) : max_starts * 4LL;
+    std::uint64_t lcg = 0x9E3779B97F4A7C15ull;
+    for (long long c = 1; c < combos && static_cast<int>(out.size()) < max_starts; ++c) {
+        std::vector<int> pick(rotors.size(), 0);
+        if (exhaustive) {
+            long long rest = c;
+            for (std::size_t r = 0; r < rotors.size(); ++r) {
+                pick[r] = static_cast<int>(rest % rotors[r].steps);
+                rest /= rotors[r].steps;
+            }
+        } else {
+            for (std::size_t r = 0; r < rotors.size(); ++r) {
+                lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
+                pick[r] = static_cast<int>((lcg >> 33) % static_cast<std::uint64_t>(rotors[r].steps));
+            }
+        }
+        std::vector<std::array<double, 3>> p = base;
+        for (std::size_t r = 0; r < rotors.size(); ++r)
+            if (pick[r] != 0)
+                rotate(p, rotors[r], 2.0 * kPi * pick[r] / rotors[r].steps);
+        if (!clashes(p)) out.push_back(std::move(p));
+    }
     return out;
 }
 

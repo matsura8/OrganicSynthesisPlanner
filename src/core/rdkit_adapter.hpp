@@ -51,6 +51,15 @@ namespace osp {
 [[nodiscard]] std::optional<std::vector<int>> rdkit_substructure_counts(
     std::string_view smiles, const std::vector<std::string>& smarts);
 
+// OSP-RXN-02: apply a one-reactant reaction SMARTS (e.g. a retro-template
+// "product pattern>>precursor.precursor") to a molecule. Each outcome is the
+// sorted list of canonical SMILES of the products (ORD-compatible
+// canonicalization); outcomes that fail sanitization are dropped and
+// duplicates removed. nullopt in core-only builds, for an unparsable SMILES
+// or SMARTS, or when the reaction does not have exactly one reactant template.
+[[nodiscard]] std::optional<std::vector<std::vector<std::string>>> rdkit_run_reaction(
+    std::string_view smiles, std::string_view reaction_smarts, std::size_t max_outcomes = 20);
+
 // Human-readable adapter provenance, e.g. "rdkit-adapter:compiled ..." or
 // "rdkit-adapter:not-compiled (core-only build)".
 [[nodiscard]] std::string_view rdkit_adapter_provenance() noexcept;

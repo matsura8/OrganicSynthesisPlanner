@@ -147,6 +147,10 @@ std::unique_ptr<ReactionDb> ReactionDb::open(const std::string& path, std::strin
             db->trans_.push_back(t);
         }
     }
+    {
+        Stmt s(db->db_, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='molecules'");
+        db->has_molecules_ = s.step();
+    }
     db->load_ms_ = ms_since(t0);
     return db;
 }
@@ -303,6 +307,44 @@ ReactionSearchResult ReactionDb::examples_for(const TransformationSummary& t,
     res.hits = get_many(ids);
     res.milliseconds = ms_since(t0);
     return res;
+}
+
+std::optional<MoleculeUsage> ReactionDb::molecule_usage(const std::string& canonical_smiles) const {
+    if (!has_molecules_) return std::nullopt;
+    Stmt s(db_, "SELECT n_reactant, n_product FROM molecules WHERE smiles = ?1");
+    if (!s) return std::nullopt;
+    sqlite3_bind_text(s.get(), 1, canonical_smiles.c_str(), -1, SQLITE_TRANSIENT);
+    MoleculeUsage u;
+    if (s.step()) {
+        u.n_reactant = s.i64(0);
+        u.n_product = s.i64(1);
+    }
+    return u;
+}
+
+ChangeEvidence ReactionDb::change_evidence(
+    const std::vector<std::pair<std::uint64_t, std::uint64_t>>& any_of) const {
+    ChangeEvidence ev;
+    if (any_of.empty()) return ev;
+    std::vector<float> yields;
+    for (const IndexRow& r : index_) {
+        bool hit = false;
+        for (const auto& [g, l] : any_of)
+            if ((g | l) != 0 && (r.fg_gain & g) == g && (r.fg_loss & l) == l) {
+                hit = true;
+                break;
+            }
+        if (!hit) continue;
+        ++ev.n_reactions;
+        if (!std::isnan(r.yield)) yields.push_back(r.yield);
+    }
+    ev.n_with_yield = static_cast<std::int64_t>(yields.size());
+    if (!yields.empty()) {
+        const auto mid = yields.begin() + static_cast<std::ptrdiff_t>(yields.size() / 2);
+        std::nth_element(yields.begin(), mid, yields.end());
+        ev.median_yield = *mid;
+    }
+    return ev;
 }
 
 std::optional<TargetGroups> perceive_target(const ReactionDb& db, std::string_view smiles) {

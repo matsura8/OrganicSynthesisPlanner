@@ -17,6 +17,8 @@
 #   functional_groups  bit -> name/label/SMARTS (the app reads these, so
 #                      builder and app always agree).
 #   datasets, meta     provenance, license (CC BY-SA 4.0), build facts.
+#   molecules          per canonical SMILES: reactions using it as a reactant
+#                      and making it as the product (add_molecule_index.py).
 #
 # Run with the isolated ORD reader environment (ord-schema, PyArrow, RDKit):
 #   ~/ord-venv/bin/python tools/ord/build_reaction_db.py \
@@ -457,6 +459,10 @@ def main():
     con.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
     con.executemany("INSERT INTO meta VALUES (?,?)", meta.items())
     con.commit()
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from add_molecule_index import add_molecule_index
+    meta["molecules"] = str(add_molecule_index(con))
+    print("molecule index built", flush=True)
     con.execute("ANALYZE")
     con.execute("VACUUM")
     con.close()

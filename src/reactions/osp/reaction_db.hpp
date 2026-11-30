@@ -29,6 +29,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 struct sqlite3;
@@ -78,6 +79,20 @@ struct ReactionQuery {
     enum class Sort { Yield, Records } sort{Sort::Yield};
 };
 
+// OSP-RXN-02: how often a molecule appears in ORD (molecules table).
+struct MoleculeUsage {
+    std::int64_t n_reactant{0};  // distinct reactions using it as a reactant
+    std::int64_t n_product{0};   // distinct reactions making it
+};
+
+// Evidence for a kind of functional-group change: every reaction whose
+// formed/consumed groups include at least one of the (gain, loss) pairs.
+struct ChangeEvidence {
+    std::int64_t n_reactions{0};
+    std::int64_t n_with_yield{0};
+    std::optional<double> median_yield;
+};
+
 struct ReactionSearchResult {
     std::size_t matched{0};        // all matches (before the limit)
     std::vector<ReactionRecord> hits;
@@ -121,6 +136,15 @@ class ReactionDb {
     [[nodiscard]] ReactionSearchResult examples_for(const TransformationSummary& t,
                                                     std::uint64_t target_groups,
                                                     std::size_t limit = 50) const;
+    // OSP-RXN-02. Usage counts for a canonical SMILES; nullopt when the file
+    // has no molecules table (add it with tools/ord/add_molecule_index.py) -
+    // a known file without the molecule gives {0, 0}.
+    [[nodiscard]] bool has_molecule_index() const noexcept { return has_molecules_; }
+    [[nodiscard]] std::optional<MoleculeUsage> molecule_usage(const std::string& canonical_smiles) const;
+    // Reactions whose change contains (gain ⊇ g and loss ⊇ l) for any listed
+    // pair; one scan of the in-memory index.
+    [[nodiscard]] ChangeEvidence change_evidence(
+        const std::vector<std::pair<std::uint64_t, std::uint64_t>>& any_of) const;
     // Rows by id (in the given order; unknown ids are skipped).
     [[nodiscard]] std::vector<ReactionRecord> get_many(const std::vector<std::int64_t>& ids) const;
 
@@ -139,6 +163,7 @@ class ReactionDb {
     std::vector<TransformationSummary> trans_;
     std::map<int, std::string> dataset_names_;
     double load_ms_{0.0};
+    bool has_molecules_{false};
 };
 
 // Functional groups of a molecule (SMILES) using the database's SMARTS, via

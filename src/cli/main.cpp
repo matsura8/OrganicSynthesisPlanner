@@ -6,6 +6,7 @@
 // no model. All numbers and substance labels are illustrative.
 // Uses only <iostream>/<string> so the project builds under strict C++20
 // on MSVC, clang and gcc without format-library availability differences.
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -48,6 +49,7 @@
 #include "core/osp/geometry.hpp"
 #include "core/osp/structure_check.hpp"
 #include "engines/osp/xtb_runner.hpp"
+#include "reactions/osp/precedent_routes.hpp"
 #include "reactions/osp/reaction_db.hpp"
 #include <filesystem>
 
@@ -113,6 +115,8 @@ void print_usage() {
         "       osp_cli --xtb-opt <SMILES|starter-id> [gfn1|gfn2]  (xtb geometry optimisation)\n"
         "       osp_cli --rxn-info | --rxn-search \"+ester -carboxylic_acid yield>=70\"\n"
         "               | --rxn-target <SMILES>  (ORD reaction database, OSP_REACTION_DB)\n"
+        "               | --rxn-route <SMILES> [--depth N] [--routes N] [--no-templates]\n"
+        "                 (multi-step routes from ORD precedents + retro-templates)\n"
         "       osp_cli --xtb-conformers <SMILES|starter-id> [gfn1|gfn2] [--max N]\n"
         "                 (conformer search: lowest-energy shape and other minima)\n"
         "       osp_cli --worker-submit <host> <port> <job-id> <engine> <method> <species,...>\n"
@@ -1814,7 +1818,8 @@ int main(int argc, char** argv) {
             std::cout << osp::format_geometry(res.geometry) << res.xyz;
             return 0;
         }
-        if (a == "--rxn-info" || a == "--rxn-search" || a == "--rxn-target") {
+        if (a == "--rxn-info" || a == "--rxn-search" || a == "--rxn-target" ||
+            a == "--rxn-route") {
             // OSP-RXN-01: ORD reaction database (OSP_REACTION_DB or next to
             // the executable under share/osp/).
             std::vector<std::string> candidates;
@@ -1862,6 +1867,38 @@ int main(int argc, char** argv) {
                           << " ms; best " << res.hits.size() << ":\n";
                 print_rows(res.hits);
                 return 0;
+            }
+            if (a == "--rxn-route") {
+                // OSP-RXN-02: multi-step routes from ORD precedents.
+                osp::PrecedentRouteOptions opt;
+                while (i + 1 < argc) {
+                    const std::string_view o = argv[i + 1];
+                    if (o == "--depth" && i + 2 < argc) {
+                        opt.max_depth = std::clamp(std::atoi(argv[i + 2]), 1, 8);
+                        i += 2;
+                    } else if (o == "--routes" && i + 2 < argc) {
+                        opt.max_routes = static_cast<std::size_t>(std::clamp(std::atoi(argv[i + 2]), 1, 50));
+                        i += 2;
+                    } else if (o == "--no-templates") {
+                        opt.use_templates = false;
+                        ++i;
+                    } else {
+                        break;
+                    }
+                }
+                const auto res = osp::search_precedent_routes(*db, spec, opt);
+                if (!res.target_parsed) {
+                    std::cerr << "could not read the target: " << res.note << "\n";
+                    return 2;
+                }
+                std::cout << "target " << res.target << "\n" << res.routes.size() << " route(s); "
+                          << res.expansions << " expansions, " << res.molecules_expanded
+                          << " molecules, " << static_cast<int>(res.milliseconds) << " ms; templates "
+                          << (res.templates_available ? "on" : "off") << "\n";
+                if (!res.note.empty()) std::cout << "note: " << res.note << "\n";
+                for (std::size_t k = 0; k < res.routes.size(); ++k)
+                    std::cout << osp::format_precedent_route(res.routes[k], k + 1);
+                return res.routes.empty() ? 1 : 0;
             }
             const auto tgt = osp::perceive_target(*db, spec);
             if (!tgt) {

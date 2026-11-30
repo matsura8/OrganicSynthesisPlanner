@@ -10,6 +10,8 @@
 #ifdef OSP_WITH_RDKIT
 #include <GraphMol/Atom.h>
 #include <GraphMol/Bond.h>
+#include <GraphMol/ChemReactions/Reaction.h>
+#include <GraphMol/ChemReactions/ReactionParser.h>
 #include <GraphMol/FileParsers/FileParsers.h>
 #include <GraphMol/MolOps.h>
 #include <GraphMol/PeriodicTable.h>
@@ -26,6 +28,7 @@
 #include <algorithm>
 #include <exception>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 #endif
@@ -602,6 +605,64 @@ std::optional<std::vector<int>> rdkit_substructure_counts(std::string_view smile
     return counts;
 }
 
+std::optional<std::vector<std::vector<std::string>>> rdkit_run_reaction(
+    std::string_view smiles, std::string_view reaction_smarts, std::size_t max_outcomes) {
+    auto mol = parse_without_maps(smiles);
+    if (!mol) return std::nullopt;
+    std::unique_ptr<RDKit::ChemicalReaction> rxn;
+    try {
+        rxn = RDKit::v2::ReactionParser::ReactionFromSmarts(std::string(reaction_smarts));
+        if (!rxn || rxn->getNumReactantTemplates() != 1) return std::nullopt;
+        rxn->initReactantMatchers(true);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+    std::vector<RDKit::MOL_SPTR_VECT> products;
+    try {
+        RDKit::MOL_SPTR_VECT in{RDKit::ROMOL_SPTR(new RDKit::ROMol(*mol))};
+        products = rxn->runReactants(in, 200);
+    } catch (const std::exception&) {
+        return std::vector<std::vector<std::string>>{};
+    }
+    std::vector<std::vector<std::string>> out;
+    std::set<std::vector<std::string>> seen;
+    for (const auto& outcome : products) {
+        std::vector<std::string> smis;
+        bool ok = !outcome.empty();
+        for (const auto& p : outcome) {
+            try {
+                RDKit::RWMol rw(*p);
+                // Atoms the template touched get their hydrogens recomputed:
+                // a bracket atom such as [C@H] keeps a fixed explicit H count
+                // otherwise and fails sanitization once its bonds change.
+                for (auto* a : rw.atoms())
+                    if (a->hasProp("old_mapno") && !a->getIsAromatic()) {
+                        a->setNumExplicitHs(0);
+                        a->setNoImplicit(false);
+                    }
+                RDKit::MolOps::sanitizeMol(rw);
+                // Round-trip through SMILES so the string matches what the
+                // database builder wrote for the same molecule.
+                const auto canon = rdkit_canonical_smiles(RDKit::MolToSmiles(rw));
+                if (!canon || canon->empty()) {
+                    ok = false;
+                    break;
+                }
+                smis.push_back(*canon);
+            } catch (const std::exception&) {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok) continue;
+        std::sort(smis.begin(), smis.end());
+        if (!seen.insert(smis).second) continue;
+        out.push_back(std::move(smis));
+        if (out.size() >= max_outcomes) break;
+    }
+    return out;
+}
+
 std::string_view rdkit_adapter_provenance() noexcept {
     return kRdkitProvenance;
 }
@@ -640,6 +701,12 @@ std::optional<std::string> rdkit_canonical_smiles(std::string_view) { return std
 
 std::optional<std::vector<int>> rdkit_substructure_counts(std::string_view,
                                                           const std::vector<std::string>&) {
+    return std::nullopt;
+}
+
+std::optional<std::vector<std::vector<std::string>>> rdkit_run_reaction(std::string_view,
+                                                                        std::string_view,
+                                                                        std::size_t) {
     return std::nullopt;
 }
 

@@ -9,4 +9,8 @@ if(TARGET Qt6::Network)
   target_link_libraries(osp_gui PRIVATE Qt6::Network)
   target_compile_definitions(osp_gui PRIVATE OSP_GUI_HAS_QTNETWORK=1)
 endif()
+if(WIN32)
+  # DPAPI (CryptProtectData) for remembered AI API keys.
+  target_link_libraries(osp_gui PRIVATE crypt32)
+endif()
 set_target_properties(osp_gui PROPERTIES WIN32_EXECUTABLE TRUE)

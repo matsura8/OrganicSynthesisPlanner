@@ -34,6 +34,8 @@ add_library(osp_core
   worker_net.cpp
   geometry.cpp
   structure_check.cpp
+  json_lite.cpp
+  ai_providers.cpp
   model_eval.cpp
   release.cpp
 )

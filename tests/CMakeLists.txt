@@ -34,6 +34,7 @@ add_executable(osp_tests
   test_geometry.cpp
   test_structure_check.cpp
   test_xtb_runner.cpp
+  test_ai_providers.cpp
 )
 target_link_libraries(osp_tests PRIVATE osp_core osp_engines)
 if(MSVC)

@@ -58,7 +58,23 @@
 #include <QPainter>
 #include <QPaintEvent>
 #ifdef OSP_GUI_HAS_QTNETWORK
+#include <QEventLoop>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QSslSocket>
 #include <QTcpSocket>
+#include <QUrl>
+#endif
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <wincrypt.h>
 #endif
 
 #include <algorithm>
@@ -74,6 +90,7 @@
 #include <string>
 #include <vector>
 
+#include "core/osp/ai_providers.hpp"
 #include "core/osp/cas_cache.hpp"
 #include "core/osp/cas_fixtures.hpp"
 #include "core/osp/cas_resolver.hpp"
@@ -435,6 +452,82 @@ int http_get(const QString& host, int port, const QString& path,
     return status[1].trimmed().toInt();
 }
 #endif
+
+#ifdef OSP_GUI_HAS_QTNETWORK
+// OSP-AI-01: one HTTPS request for a hosted AI provider (blocking, 30 s
+// limit). Returns false with `err` on transport failure; otherwise the HTTP
+// status and body (any status, so API error bodies can be shown).
+bool ai_http(const osp::AiHttpRequest& r, int& status, QByteArray& body, QString& err) {
+    static QNetworkAccessManager* nam = new QNetworkAccessManager();
+    const QUrl url(QString::fromStdString(r.url));
+    if (url.scheme() == QStringLiteral("https") && !QSslSocket::supportsSsl()) {
+        err = QStringLiteral("this build has no TLS support for HTTPS");
+        return false;
+    }
+    QNetworkRequest req(url);
+    for (const auto& [k, v] : r.headers)
+        req.setRawHeader(QByteArray::fromStdString(k), QByteArray::fromStdString(v));
+    req.setTransferTimeout(30000);
+    QNetworkReply* reply = r.method == "POST"
+                               ? nam->post(req, QByteArray::fromStdString(r.body))
+                               : nam->get(req);
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    body = reply->readAll();
+    const bool transport_ok = status != 0;
+    if (!transport_ok) err = reply->errorString();
+    reply->deleteLater();
+    return transport_ok;
+}
+#endif
+
+// OSP-AI-01: remembered API keys are encrypted with the Windows login
+// (DPAPI, current user only). Elsewhere keys are never stored.
+bool can_remember_keys() {
+#ifdef _WIN32
+    return true;
+#else
+    return false;
+#endif
+}
+QString protect_key(const QString& key) {
+#ifdef _WIN32
+    const QByteArray plain = key.toUtf8();
+    DATA_BLOB in{static_cast<DWORD>(plain.size()),
+                 reinterpret_cast<BYTE*>(const_cast<char*>(plain.data()))};
+    DATA_BLOB out{};
+    if (!CryptProtectData(&in, L"OrganicSynthesisPlanner API key", nullptr, nullptr, nullptr,
+                          CRYPTPROTECT_UI_FORBIDDEN, &out))
+        return {};
+    const QByteArray enc(reinterpret_cast<const char*>(out.pbData), static_cast<int>(out.cbData));
+    LocalFree(out.pbData);
+    return QString::fromLatin1(enc.toBase64());
+#else
+    (void)key;
+    return {};
+#endif
+}
+QString unprotect_key(const QString& stored) {
+#ifdef _WIN32
+    if (stored.isEmpty()) return {};
+    QByteArray enc = QByteArray::fromBase64(stored.toLatin1());
+    DATA_BLOB in{static_cast<DWORD>(enc.size()), reinterpret_cast<BYTE*>(enc.data())};
+    DATA_BLOB out{};
+    if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN,
+                            &out))
+        return {};
+    const QString key = QString::fromUtf8(reinterpret_cast<const char*>(out.pbData),
+                                          static_cast<int>(out.cbData));
+    SecureZeroMemory(out.pbData, out.cbData);
+    LocalFree(out.pbData);
+    return key;
+#else
+    (void)stored;
+    return {};
+#endif
+}
 
 QString yes_no(bool v) {
     return v ? QStringLiteral("yes") : QStringLiteral("no");
@@ -932,31 +1025,68 @@ int main(int argc, char** argv) {
     auto* serversTab = new QWidget();
     auto* serversLayout = new QVBoxLayout(serversTab);
     serversLayout->addWidget(make_note(QStringLiteral(
-        "Remote connections are opt-in: nothing connects until you click "
-        "Test or Connect. Host and port are remembered in your user "
-        "settings; the compute token is never saved.")));
+        "Remote connections are opt-in: nothing connects until you click Test, Send or "
+        "Connect. Addresses and models are remembered in your user settings; API keys only "
+        "if you tick Remember (encrypted, Windows), the compute token never.")));
 
-    // ---- AI server (private llama.cpp endpoint) ----
+    // ---- AI server: private llama.cpp or a hosted API (OSP-AI-01) ----
     osp::InferenceEndpointConfig ai_cfg;
     (void)osp::load_private_endpoint_config(ai_cfg);  // OSP_INFERENCE_HOST/PORT
-    auto* aiBox = new QGroupBox(QStringLiteral("AI server (private llama.cpp endpoint)"));
+    auto* aiBox = new QGroupBox(QStringLiteral("AI server"));
     auto* aiForm = new QFormLayout(aiBox);
+    auto* aiProvider = new QComboBox();
+    for (const auto& pr : osp::ai_provider_presets())
+        aiProvider->addItem(QString::fromStdString(pr.name), QString::fromStdString(pr.id));
+    aiForm->addRow(QStringLiteral("Provider:"), aiProvider);
+    // Local llama.cpp: host + port.
+    auto* aiLocalRow = new QWidget();
+    auto* aiAddrRow = new QHBoxLayout(aiLocalRow);
+    aiAddrRow->setContentsMargins(0, 0, 0, 0);
     auto* aiHost = new QLineEdit(
         settings.value(QStringLiteral("ai/host"), QString::fromStdString(ai_cfg.host))
             .toString());
     auto* aiPort = new QSpinBox();
     aiPort->setRange(1, 65535);
     aiPort->setValue(settings.value(QStringLiteral("ai/port"), ai_cfg.port).toInt());
-    auto* aiTestBtn = new QPushButton(QStringLiteral("Test connection"));
-    auto* aiAddrRow = new QHBoxLayout();
     aiAddrRow->addWidget(aiHost, 1);
     aiAddrRow->addWidget(new QLabel(QStringLiteral("Port:")));
     aiAddrRow->addWidget(aiPort);
-    aiAddrRow->addWidget(aiTestBtn);
-    aiForm->addRow(QStringLiteral("Host:"), aiAddrRow);
-    aiForm->addRow(QStringLiteral("Expected profile:"),
-                   make_status(QString::fromStdString(
-                       osp::redacted_endpoint_label(ai_cfg))));
+    aiForm->addRow(QStringLiteral("Host:"), aiLocalRow);
+    // Hosted API: base URL, model, key.
+    auto* aiBaseUrl = new QLineEdit();
+    aiForm->addRow(QStringLiteral("Base URL:"), aiBaseUrl);
+    auto* aiModelBox = new QComboBox();
+    aiModelBox->setEditable(true);
+    aiModelBox->setMinimumWidth(280);
+    aiModelBox->setToolTip(QStringLiteral("Type a model id or pick one listed by Test connection"));
+    aiForm->addRow(QStringLiteral("Model:"), aiModelBox);
+    auto* aiKeyRow = new QWidget();
+    auto* aiKeyLayout = new QHBoxLayout(aiKeyRow);
+    aiKeyLayout->setContentsMargins(0, 0, 0, 0);
+    auto* aiKey = new QLineEdit();
+    aiKey->setEchoMode(QLineEdit::Password);
+    auto* aiShowKey = new QCheckBox(QStringLiteral("Show"));
+    auto* aiRememberKey = new QCheckBox(QStringLiteral("Remember on this computer"));
+    aiRememberKey->setEnabled(can_remember_keys());
+    aiRememberKey->setToolTip(
+        can_remember_keys()
+            ? QStringLiteral("Stored encrypted with your Windows login (DPAPI); only your "
+                             "account on this computer can read it.")
+            : QStringLiteral("Keys are only remembered on Windows (encrypted with the Windows "
+                             "login). Use the provider's environment variable instead."));
+    aiKeyLayout->addWidget(aiKey, 1);
+    aiKeyLayout->addWidget(aiShowKey);
+    aiKeyLayout->addWidget(aiRememberKey);
+    aiForm->addRow(QStringLiteral("API key:"), aiKeyRow);
+    auto* aiHint = make_note();
+    aiForm->addRow(QString(), aiHint);
+    auto* aiBtnRow = new QHBoxLayout();
+    auto* aiTestBtn = new QPushButton(QStringLiteral("Test connection"));
+    auto* aiPromptBtn = new QPushButton(QStringLiteral("Send test prompt"));
+    aiBtnRow->addWidget(aiTestBtn);
+    aiBtnRow->addWidget(aiPromptBtn);
+    aiBtnRow->addStretch();
+    aiForm->addRow(QString(), aiBtnRow);
     auto* aiState = make_status();
     aiState->setText(QStringLiteral("Not tested."));
     aiForm->addRow(QStringLiteral("Status:"), aiState);
@@ -2207,53 +2337,238 @@ int main(int argc, char** argv) {
     });
 
     // ---- servers ----
+    // OSP-AI-01: provider selection.
+    auto ai_preset = [&]() {
+        return osp::ai_provider_preset(aiProvider->currentData().toString().toStdString())
+            .value_or(osp::ai_provider_presets().front());
+    };
+    auto ai_env_key = [](const std::string& var) -> QString {
+        return var.empty() ? QString() : qEnvironmentVariable(var.c_str());
+    };
+    auto ai_effective_key = [&]() -> std::string {
+        const QString typed = aiKey->text().trimmed();
+        if (!typed.isEmpty()) return typed.toStdString();
+        return ai_env_key(ai_preset().key_env).toStdString();
+    };
+    auto ai_config = [&]() {
+        osp::AiServerConfig c;
+        c.preset = ai_preset();
+        c.base_url = c.preset.kind == osp::AiProviderKind::LocalLlamaCpp
+                         ? QStringLiteral("http://%1:%2/v1")
+                               .arg(aiHost->text().trimmed())
+                               .arg(aiPort->value())
+                               .toStdString()
+                         : aiBaseUrl->text().trimmed().toStdString();
+        c.model = aiModelBox->currentText().trimmed().toStdString();
+        c.api_key = ai_effective_key();
+        return c;
+    };
+    auto ai_save = [&](const QString& id) {
+        const QString pre = QStringLiteral("ai/") + id + QStringLiteral("/");
+        settings.setValue(QStringLiteral("ai/host"), aiHost->text().trimmed());
+        settings.setValue(QStringLiteral("ai/port"), aiPort->value());
+        settings.setValue(pre + QStringLiteral("base_url"), aiBaseUrl->text().trimmed());
+        settings.setValue(pre + QStringLiteral("model"), aiModelBox->currentText().trimmed());
+        if (aiRememberKey->isChecked() && !aiKey->text().trimmed().isEmpty())
+            settings.setValue(pre + QStringLiteral("key_dpapi"), protect_key(aiKey->text().trimmed()));
+        else if (!aiRememberKey->isChecked())
+            settings.remove(pre + QStringLiteral("key_dpapi"));
+    };
+    auto current_ai_id = std::make_shared<QString>();
+    auto ai_load = [&] {
+        const osp::AiProviderPreset pr = ai_preset();
+        const QString id = QString::fromStdString(pr.id);
+        const QString pre = QStringLiteral("ai/") + id + QStringLiteral("/");
+        const bool local = pr.kind == osp::AiProviderKind::LocalLlamaCpp;
+        aiLocalRow->setVisible(local);
+        aiForm->labelForField(aiLocalRow)->setVisible(local);
+        for (QWidget* w : std::initializer_list<QWidget*>{aiBaseUrl, aiKeyRow}) {
+            w->setVisible(!local);
+            aiForm->labelForField(w)->setVisible(!local);
+        }
+        aiPromptBtn->setVisible(true);
+        aiBaseUrl->setText(settings.value(pre + QStringLiteral("base_url"),
+                                          QString::fromStdString(pr.base_url)).toString());
+        aiModelBox->clear();
+        const QString model = settings.value(pre + QStringLiteral("model"),
+                                             QString::fromStdString(local ? ai_cfg.model
+                                                                          : pr.default_model))
+                                  .toString();
+        if (!model.isEmpty()) aiModelBox->addItem(model);
+        aiModelBox->setCurrentText(model);
+        const QString stored = unprotect_key(settings.value(pre + QStringLiteral("key_dpapi")).toString());
+        aiKey->setText(stored);
+        aiRememberKey->setChecked(!stored.isEmpty());
+        const QString env = ai_env_key(pr.key_env);
+        aiKey->setPlaceholderText(
+            !env.isEmpty() ? QStringLiteral("using %1 from the environment (%2)")
+                                 .arg(QString::fromStdString(pr.key_env),
+                                      QString::fromStdString(osp::redact_secret(env.toStdString())))
+            : pr.key_env.empty() ? QStringLiteral("API key")
+                                 : QStringLiteral("API key (or set %1)")
+                                       .arg(QString::fromStdString(pr.key_env)));
+        aiHint->setText(
+            local ? QStringLiteral("Private: prompts stay on your own workstation. Expected "
+                                   "profile: %1")
+                        .arg(QString::fromStdString(osp::redacted_endpoint_label(ai_cfg)))
+                  : QStringLiteral("Prompts and data you send are processed by %1 under your "
+                                   "account. Key: %2.")
+                        .arg(QString::fromStdString(pr.name), QString::fromStdString(pr.key_hint)));
+        aiState->setText(QStringLiteral("Not tested."));
+        aiModel->clear();
+        *current_ai_id = id;
+    };
+    {
+        const int idx = aiProvider->findData(settings.value(QStringLiteral("ai/provider"),
+                                                            QStringLiteral("local")));
+        aiProvider->setCurrentIndex(idx >= 0 ? idx : 0);
+        ai_load();
+    }
+    QObject::connect(aiProvider, &QComboBox::currentIndexChanged, [&](int) {
+        if (!current_ai_id->isEmpty()) ai_save(*current_ai_id);
+        settings.setValue(QStringLiteral("ai/provider"), aiProvider->currentData().toString());
+        ai_load();
+    });
+    QObject::connect(aiShowKey, &QCheckBox::toggled, [&](bool on) {
+        aiKey->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password);
+    });
+    QObject::connect(aiRememberKey, &QCheckBox::toggled, [&](bool) { ai_save(*current_ai_id); });
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, [&] { ai_save(*current_ai_id); });
+
     QObject::connect(aiTestBtn, &QPushButton::clicked, [&] {
-        const QString host = aiHost->text().trimmed();
-        const int port = aiPort->value();
-        settings.setValue(QStringLiteral("ai/host"), host);
-        settings.setValue(QStringLiteral("ai/port"), port);
-        if (host.isEmpty()) {
-            report(aiState, QStringLiteral("Enter the AI server host first."));
+        ai_save(*current_ai_id);
+        const osp::AiServerConfig cfg = ai_config();
+#ifdef OSP_GUI_HAS_QTNETWORK
+        if (cfg.preset.kind == osp::AiProviderKind::LocalLlamaCpp) {
+            const QString host = aiHost->text().trimmed();
+            const int port = aiPort->value();
+            if (host.isEmpty()) {
+                report(aiState, QStringLiteral("Enter the AI server host first."));
+                return;
+            }
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            QElapsedTimer t;
+            t.start();
+            QByteArray body;
+            QString err;
+            const int code = http_get(host, port, QStringLiteral("/health"), body, err);
+            const qint64 ms = t.elapsed();
+            aiModel->clear();
+            if (code == 0) {
+                report(aiState, QStringLiteral("Unreachable: %1").arg(err));
+            } else if (code == 200) {
+                report(aiState, QStringLiteral("Connected - server healthy (%1 ms).").arg(ms));
+                QByteArray models;
+                QString err2;
+                if (http_get(host, port, QStringLiteral("/v1/models"), models, err2) == 200) {
+                    const auto parsed = osp::parse_models_response(
+                        osp::AiApiStyle::OpenAICompatible, 200, models.toStdString(), "");
+                    QStringList ids;
+                    for (const auto& m : parsed.models) ids << QString::fromStdString(m);
+                    aiModel->setText(ids.isEmpty() ? QStringLiteral("(not reported)")
+                                                   : ids.join(QStringLiteral(", ")));
+                    if (!ids.isEmpty() && aiModelBox->currentText().isEmpty())
+                        aiModelBox->setCurrentText(ids.front());
+                } else {
+                    aiModel->setText(QStringLiteral("(not reported)"));
+                }
+            } else if (code == 503) {
+                report(aiState, QStringLiteral("Reachable, but the model is still loading "
+                                               "(HTTP 503)."));
+            } else {
+                report(aiState, QStringLiteral("Reachable, but /health answered HTTP %1 - is "
+                                               "this a llama.cpp server?")
+                                    .arg(code));
+            }
+            QApplication::restoreOverrideCursor();
             return;
         }
-#ifdef OSP_GUI_HAS_QTNETWORK
+        if (const auto issues = osp::validate_ai_config(cfg, false); !issues.empty()) {
+            report(aiState, QStringLiteral("Cannot test yet: %1")
+                                .arg(QString::fromStdString(issues.front())));
+            return;
+        }
         QApplication::setOverrideCursor(Qt::WaitCursor);
         QElapsedTimer t;
         t.start();
+        int status = 0;
         QByteArray body;
         QString err;
-        const int code = http_get(host, port, QStringLiteral("/health"), body, err);
-        const qint64 ms = t.elapsed();
-        aiModel->clear();
-        if (code == 0) {
-            report(aiState, QStringLiteral("Unreachable: %1").arg(err));
-        } else if (code == 200) {
-            report(aiState, QStringLiteral("Connected - server healthy (%1 ms).").arg(ms));
-            QByteArray models;
-            QString err2;
-            if (http_get(host, port, QStringLiteral("/v1/models"), models, err2) == 200) {
-                QStringList ids;
-                const QJsonArray data =
-                    QJsonDocument::fromJson(models).object().value(QStringLiteral("data")).toArray();
-                for (const auto& v : data)
-                    ids << v.toObject().value(QStringLiteral("id")).toString();
-                aiModel->setText(ids.isEmpty() ? QStringLiteral("(not reported)")
-                                               : ids.join(QStringLiteral(", ")));
-            } else {
-                aiModel->setText(QStringLiteral("(not reported)"));
-            }
-        } else if (code == 503) {
-            report(aiState, QStringLiteral("Reachable, but the model is still "
-                                           "loading (HTTP 503)."));
-        } else {
-            report(aiState, QStringLiteral("Reachable, but /health answered HTTP %1 "
-                                           "- is this a llama.cpp server?")
-                                .arg(code));
-        }
+        const bool sent = ai_http(osp::build_models_request(cfg), status, body, err);
         QApplication::restoreOverrideCursor();
+        if (!sent) {
+            report(aiState, QStringLiteral("Could not reach %1: %2")
+                                .arg(QString::fromStdString(cfg.base_url), err));
+            return;
+        }
+        const auto res = osp::parse_models_response(cfg.preset.style, status, body.toStdString(),
+                                                    cfg.api_key);
+        if (!res.ok) {
+            report(aiState, QString::fromStdString(res.error));
+            return;
+        }
+        const QString keep = aiModelBox->currentText().trimmed();
+        aiModelBox->clear();
+        for (const auto& m : res.models) aiModelBox->addItem(QString::fromStdString(m));
+        if (!keep.isEmpty()) aiModelBox->setCurrentText(keep);
+        const bool listed = keep.isEmpty() || aiModelBox->findText(keep) >= 0;
+        aiModel->setText(QStringLiteral("%1 model(s) available").arg(res.models.size()));
+        report(aiState,
+               QStringLiteral("Connected to %1 - key accepted, %2 model(s) available (%3 ms).%4")
+                   .arg(QString::fromStdString(cfg.preset.name))
+                   .arg(res.models.size())
+                   .arg(t.elapsed())
+                   .arg(keep.isEmpty() ? QStringLiteral(" Choose a model, then send a test prompt.")
+                        : listed       ? QString()
+                                       : QStringLiteral(" Note: model %1 is not in the list.")
+                                             .arg(keep)));
+        ai_save(*current_ai_id);
 #else
-        report(aiState, QStringLiteral("This build has no Qt Network module, so "
-                                       "the connection test is unavailable."));
+        (void)cfg;
+        report(aiState, QStringLiteral("This build has no Qt Network module, so the connection "
+                                       "test is unavailable."));
+#endif
+    });
+    QObject::connect(aiPromptBtn, &QPushButton::clicked, [&] {
+        ai_save(*current_ai_id);
+        const osp::AiServerConfig cfg = ai_config();
+#ifdef OSP_GUI_HAS_QTNETWORK
+        if (const auto issues = osp::validate_ai_config(cfg, true); !issues.empty()) {
+            report(aiState, QStringLiteral("Cannot send yet: %1")
+                                .arg(QString::fromStdString(issues.front())));
+            return;
+        }
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        QElapsedTimer t;
+        t.start();
+        int status = 0;
+        QByteArray body;
+        QString err;
+        const bool sent = ai_http(
+            osp::build_chat_request(cfg, "Reply with the single word: ready"), status, body, err);
+        QApplication::restoreOverrideCursor();
+        if (!sent) {
+            report(aiState, QStringLiteral("Could not reach %1: %2")
+                                .arg(QString::fromStdString(cfg.base_url), err));
+            return;
+        }
+        const auto res = osp::parse_chat_response(cfg.preset.style, status, body.toStdString(),
+                                                  cfg.api_key);
+        if (!res.ok) {
+            report(aiState, QStringLiteral("Test prompt failed: %1")
+                                .arg(QString::fromStdString(res.error)));
+            return;
+        }
+        QString reply = QString::fromStdString(res.text).trimmed();
+        if (reply.size() > 120) reply = reply.left(120) + QStringLiteral("...");
+        aiModel->setText(QString::fromStdString(res.model.empty() ? cfg.model : res.model));
+        report(aiState, QStringLiteral("%1 replied \"%2\" (%3 ms).")
+                            .arg(QString::fromStdString(res.model.empty() ? cfg.model : res.model),
+                                 reply)
+                            .arg(t.elapsed()));
+#else
+        (void)cfg;
+        report(aiState, QStringLiteral("This build has no Qt Network module."));
 #endif
     });
 

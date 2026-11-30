@@ -32,6 +32,7 @@ add_library(osp_core
   accounting.cpp
   compute_dispatch.cpp
   worker_net.cpp
+  geometry.cpp
   model_eval.cpp
   release.cpp
 )

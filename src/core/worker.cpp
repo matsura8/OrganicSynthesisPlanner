@@ -242,6 +242,57 @@ std::optional<CalcStatus> calc_status_from_code(std::string_view s) {
     return std::nullopt;
 }
 
+// ---------- payload transfer codec (OSP-UI-02) ----------
+
+std::string encode_calc_request(const CalcRequest& r) {
+    std::string species;
+    for (std::size_t i = 0; i < r.species_ids.size(); ++i) {
+        if (i) species += ',';
+        species += b64_encode(r.species_ids[i]);
+    }
+    return std::string(engine_kind_code(r.engine)) + ';' + b64_encode(r.method) +
+           ';' + b64_encode(r.charge_spin) + ';' + b64_encode(r.solvent_model) +
+           ';' + species + ';' + b64_encode(r.request_id);
+}
+
+std::optional<CalcRequest> decode_calc_request(std::string_view s) {
+    if (s.empty() || s.size() > kWorkerMaxPayloadBytes) return std::nullopt;
+    std::array<std::string_view, 6> parts{};
+    std::size_t idx = 0, start = 0;
+    for (std::size_t i = 0; i <= s.size(); ++i) {
+        if (i == s.size() || s[i] == ';') {
+            if (idx >= parts.size()) return std::nullopt;
+            parts[idx++] = s.substr(start, i - start);
+            start = i + 1;
+        }
+    }
+    if (idx != parts.size()) return std::nullopt;
+    CalcRequest r;
+    const auto engine = engine_kind_from_code(parts[0]);
+    auto method = b64_decode(parts[1]);
+    auto cs = b64_decode(parts[2]);
+    auto solvent = b64_decode(parts[3]);
+    auto rid = b64_decode(parts[5]);
+    if (!engine || !method || !cs || !solvent || !rid) return std::nullopt;
+    r.engine = *engine;
+    r.method = std::move(*method);
+    r.charge_spin = std::move(*cs);
+    r.solvent_model = std::move(*solvent);
+    r.request_id = std::move(*rid);
+    std::string_view sp = parts[4];
+    while (!sp.empty()) {
+        const auto comma = sp.find(',');
+        auto one = b64_decode(sp.substr(0, comma));
+        if (!one || one->empty()) return std::nullopt;
+        r.species_ids.push_back(std::move(*one));
+        if (comma == std::string_view::npos) break;
+        sp.remove_prefix(comma + 1);
+        if (sp.empty()) return std::nullopt;  // trailing comma
+    }
+    if (r.species_ids.size() > 64) return std::nullopt;
+    return r;
+}
+
 // ---------- codec ----------
 
 std::string encode_message(const WorkerMessage& msg) {
@@ -675,19 +726,41 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
         case MessageType::Submit: {
             const auto it_id = msg.fields.find("job_id");
             const auto it_ref = msg.fields.find("payload_ref");
+            const auto it_payload = msg.fields.find("payload");
             const auto it_dl = msg.fields.find("deadline_ms");
-            if (it_id == msg.fields.end() || it_ref == msg.fields.end() ||
+            const bool inline_payload = it_payload != msg.fields.end();
+            if (it_id == msg.fields.end() ||
+                (it_ref == msg.fields.end() && !inline_payload) ||
                 it_dl == msg.fields.end())
                 return reject(msg.client_id, RejectReason::MalformedMessage,
-                              "submit requires job_id, payload_ref, "
-                              "deadline_ms");
+                              "submit requires job_id, payload_ref (or an "
+                              "inline payload), deadline_ms");
             if (!worker_request_id_wellformed(it_id->second))
                 return reject(msg.client_id, RejectReason::MalformedMessage,
                               "job_id must be 1-128 chars of [A-Za-z0-9-_.]");
-            if (it_ref->second.empty() ||
-                it_ref->second.size() > kWorkerMaxPayloadRefBytes)
+            std::optional<CalcRequest> inline_request;
+            if (inline_payload) {
+                // OSP-UI-02: inline payloads only on an opted-in coordinator,
+                // and only allowlisted calculations are ever stored.
+                if (!cfg_.payload_transfer)
+                    return reject(msg.client_id, RejectReason::PolicyDenied,
+                                  "payload transfer is disabled on this "
+                                  "coordinator - submit a payload_ref");
+                inline_request = decode_calc_request(it_payload->second);
+                if (!inline_request)
+                    return reject(msg.client_id, RejectReason::MalformedMessage,
+                                  "inline payload did not decode");
+                const auto policy = validate_worker_calc(*inline_request);
+                if (!policy.empty())
+                    return reject(msg.client_id, RejectReason::PolicyDenied,
+                                  "inline payload is not allowlisted: " +
+                                      policy.front().field + ": " +
+                                      policy.front().message);
+            } else if (it_ref->second.empty() ||
+                       it_ref->second.size() > kWorkerMaxPayloadRefBytes) {
                 return reject(msg.client_id, RejectReason::MalformedMessage,
                               "payload_ref must be 1-256 bytes");
+            }
             if (jobs_.count(it_id->second))
                 return reject(msg.client_id, RejectReason::DuplicateJobId,
                               "job id already known: " + it_id->second);
@@ -715,7 +788,10 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                               "accepting new jobs");
             TrackedJob job;
             job.job_id = it_id->second;
-            job.payload_ref = it_ref->second;
+            job.payload_ref = inline_request
+                                  ? vault_.put("inline:" + it_id->second,
+                                               *inline_request)
+                                  : it_ref->second;
             job.state = TrackedState::WaitingPayload;
             job.submitted = std::chrono::steady_clock::now();
             job.deadline = std::chrono::steady_clock::now() +
@@ -783,6 +859,7 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                 lease.expires = std::chrono::steady_clock::now() +
                                 cfg_.lease_duration;
                 job.lease = lease;
+                job.last_worker = msg.client_id;
                 job.state = TrackedState::Leased;
                 ++job.claim_count;
                 WorkerMessage r = ack(msg.client_id);
@@ -791,6 +868,10 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                 r.fields["lease_id"] = lease.lease_id;
                 r.fields["lease_ms"] = std::to_string(cfg_.lease_duration.count());
                 r.fields["claim_count"] = std::to_string(job.claim_count);
+                // OSP-UI-02: ship the allowlisted request to remote workers
+                // only when the coordinator opted in.
+                if (cfg_.payload_transfer && job.request)
+                    r.fields["payload"] = encode_calc_request(*job.request);
                 return r;
             }
             if (targeted)
@@ -950,6 +1031,43 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                 } catch (const std::exception&) {
                 }
             }
+            std::size_t jn = 0;
+            for (const auto& [id, job] : jobs_) {
+                if (jn >= 200) break;  // bounded overview
+                std::string state;
+                switch (job.state) {
+                    case TrackedState::WaitingPayload: state = "waiting-payload"; break;
+                    case TrackedState::Queued: state = "queued"; break;
+                    case TrackedState::Leased: state = "leased"; break;
+                    case TrackedState::Done: state = "done"; break;
+                    case TrackedState::Cancelled: state = "cancelled"; break;
+                    case TrackedState::Expired: state = "expired"; break;
+                }
+                std::string worker = job.lease ? job.lease->worker_id : job.last_worker;
+                std::string rstatus, rtext;
+                if (job.result) {
+                    rstatus = std::string(to_string(job.result->status));
+                    for (const auto& en : job.result->energies) {
+                        if (!rtext.empty()) rtext += ", ";
+                        rtext += en.species_id + "=";
+                        if (en.energy_kj_per_mol.known()) {
+                            std::ostringstream os;
+                            os.setf(std::ios::fixed);
+                            os.precision(1);
+                            os << *en.energy_kj_per_mol.value;
+                            rtext += os.str() + " kJ/mol";
+                        } else {
+                            rtext += "unknown";
+                        }
+                    }
+                }
+                for (std::string* f : {&worker, &rstatus, &rtext})
+                    for (char& ch : *f)
+                        if (ch == '\t') ch = ' ';
+                r.fields["job." + std::to_string(jn++)] =
+                    id + '\t' + state + '\t' + worker + '\t' + rstatus + '\t' + rtext;
+            }
+            r.fields["jobs"] = std::to_string(jn);
             const std::vector<ConnectedClient> roster = roster_locked(window);
             r.fields["count"] = std::to_string(roster.size());
             for (std::size_t i = 0; i < roster.size(); ++i) {
@@ -1060,6 +1178,33 @@ std::vector<ConnectedClient> WorkerService::connected_clients(
     std::chrono::seconds window) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return roster_locked(window);
+}
+
+std::vector<JobSummary> decode_jobs_reply(const WorkerMessage& reply) {
+    std::vector<JobSummary> out;
+    if (reply.type != MessageType::Ack) return out;
+    const auto it = reply.fields.find("jobs");
+    if (it == reply.fields.end()) return out;
+    long long n = 0;
+    try {
+        n = std::stoll(it->second);
+    } catch (const std::exception&) {
+        return out;
+    }
+    for (long long i = 0; i < n && i < 200; ++i) {
+        const auto f = reply.fields.find("job." + std::to_string(i));
+        if (f == reply.fields.end()) break;
+        std::vector<std::string> parts(1);
+        for (char ch : f->second) {
+            if (ch == '\t')
+                parts.emplace_back();
+            else
+                parts.back().push_back(ch);
+        }
+        if (parts.size() != 5) continue;
+        out.push_back({parts[0], parts[1], parts[2], parts[3], parts[4]});
+    }
+    return out;
 }
 
 std::optional<std::vector<ConnectedClient>> decode_clients_reply(
@@ -1205,6 +1350,16 @@ WorkerMessage WorkerClient::submit(std::string job_id, std::string payload_ref,
     WorkerMessage m = base(MessageType::Submit);
     m.fields["job_id"] = std::move(job_id);
     m.fields["payload_ref"] = std::move(payload_ref);
+    m.fields["deadline_ms"] = std::to_string(deadline_ms);
+    return transact(std::move(m));
+}
+
+WorkerMessage WorkerClient::submit_inline(std::string job_id,
+                                          const CalcRequest& request,
+                                          long long deadline_ms) {
+    WorkerMessage m = base(MessageType::Submit);
+    m.fields["job_id"] = std::move(job_id);
+    m.fields["payload"] = encode_calc_request(request);
     m.fields["deadline_ms"] = std::to_string(deadline_ms);
     return transact(std::move(m));
 }

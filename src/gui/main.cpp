@@ -71,6 +71,7 @@
 #include "core/osp/cas_fixtures.hpp"
 #include "core/osp/cas_resolver.hpp"
 #include "core/osp/fixtures.hpp"
+#include "core/osp/geometry.hpp"
 #include "core/osp/inference.hpp"
 #include "core/osp/ranking.hpp"
 #include "core/osp/route_compare.hpp"
@@ -184,6 +185,15 @@ class MoleculeCanvas : public QWidget {
     }
     void set_molecule(const osp::Molecule& m) {
         mol_ = m;
+        layout_.clear();
+        bond_labels_.clear();
+        update();
+    }
+    // OSP-UI-02: draw from optimised coordinates (Angstrom) with optional
+    // per-bond labels; an empty layout falls back to the drawing layout.
+    void set_optimized(std::vector<osp::Vec2> layout, std::vector<QString> labels) {
+        layout_ = std::move(layout);
+        bond_labels_ = std::move(labels);
         update();
     }
 
@@ -201,7 +211,9 @@ class MoleculeCanvas : public QWidget {
                                       "controls on the right."));
             return;
         }
-        const std::vector<osp::Vec2> layout = osp::compute_layout(mol_);
+        const bool optimized = layout_.size() == mol_.atoms.size();
+        const std::vector<osp::Vec2> layout =
+            optimized ? layout_ : osp::compute_layout(mol_);
         if (layout.size() != mol_.atoms.size()) {
             p.drawText(rect(), Qt::AlignCenter,
                        QStringLiteral("Layout unavailable"));
@@ -224,7 +236,9 @@ class MoleculeCanvas : public QWidget {
         const double sy = span_y > 0.0 ? h / span_y : 1e9;
         double scale = std::min(sx, sy);
         if (scale > 1e8) scale = 1.0;
-        scale = std::min(scale, 120.0);  // keep small molecules readable
+        // Keep small molecules readable: cap pixels per layout unit
+        // (optimised layouts are in Angstrom, ~1.5 per bond).
+        scale = std::min(scale, optimized ? 75.0 : 120.0);
         const double off_x = pad + (w - span_x * scale) / 2.0;
         const double off_y = pad + (h - span_y * scale) / 2.0;
         auto to_pt = [&](std::size_t i) {
@@ -279,8 +293,13 @@ class MoleculeCanvas : public QWidget {
             }
             const QPointF mid = (a + c) / 2.0;
             p.setPen(QColor(160, 90, 0));
-            p.drawText(mid + n * 12.0 + QPointF(-4, 4),
-                       QStringLiteral("b%1").arg(bi));
+            // Place the label beside the bond; longer labels sit further out.
+            const double off = bi < bond_labels_.size() ? 26.0 : 12.0;
+            p.drawText(QRectF(mid + n * off - QPointF(40, 8), QSizeF(80, 16)),
+                       Qt::AlignCenter,
+                       bi < bond_labels_.size()
+                           ? QStringLiteral("b%1 %2").arg(bi).arg(bond_labels_[bi])
+                           : QStringLiteral("b%1").arg(bi));
             if (b.stereo == osp::BondStereo::E ||
                 b.stereo == osp::BondStereo::Z ||
                 b.stereo == osp::BondStereo::Either ||
@@ -318,6 +337,8 @@ class MoleculeCanvas : public QWidget {
 
   private:
     osp::Molecule mol_;
+    std::vector<osp::Vec2> layout_;
+    std::vector<QString> bond_labels_;
 };
 
 osp::StructureFormat gui_format(const QString& text) {
@@ -656,13 +677,30 @@ int main(int argc, char** argv) {
     drawEntryBox->setMinimumWidth(260);
     drawTop->addWidget(new QLabel(QStringLiteral("Molecule:")));
     drawTop->addWidget(drawEntryBox);
-    drawTop->addWidget(make_note(QStringLiteral(
-        "Schematic only (connectivity, not a 2D depiction). Atom numbers "
-        "are shown as a0, a1...; bond numbers as b0, b1...")), 1);
+    auto* autoGeoCheck = new QCheckBox(QStringLiteral("Auto-optimise geometry"));
+    autoGeoCheck->setChecked(settings.value(QStringLiteral("draw/auto_geometry"), true).toBool());
+    autoGeoCheck->setToolTip(QStringLiteral(
+        "Re-optimise after every edit using reference bond lengths and "
+        "hybridisation angles; the canvas then shows the optimised shape."));
+    drawTop->addWidget(autoGeoCheck);
+    auto* drawNote = make_note();
+    drawTop->addWidget(drawNote, 1);
     drawTabLayout->addLayout(drawTop);
     auto* drawSplit = new QSplitter(Qt::Horizontal);
+    auto* canvasSplit = new QSplitter(Qt::Vertical);
     auto* canvas = new MoleculeCanvas();
-    drawSplit->addWidget(canvas);
+    canvasSplit->addWidget(canvas);
+    auto* geoBox = new QGroupBox(QStringLiteral("Optimised geometry"));
+    auto* geoLayout = new QVBoxLayout(geoBox);
+    auto* geoSummary = make_status();
+    geoLayout->addWidget(geoSummary);
+    auto* geoTable = make_table({QStringLiteral("Measurement"), QStringLiteral("Value"),
+                                 QStringLiteral("Target"), QStringLiteral("Basis")});
+    geoLayout->addWidget(geoTable, 1);
+    canvasSplit->addWidget(geoBox);
+    canvasSplit->setStretchFactor(0, 3);
+    canvasSplit->setStretchFactor(1, 2);
+    drawSplit->addWidget(canvasSplit);
 
     auto* drawPanel = new QWidget();
     auto* drawPanelLayout = new QVBoxLayout(drawPanel);
@@ -888,12 +926,41 @@ int main(int argc, char** argv) {
          QStringLiteral("Role"), QStringLiteral("Last seen"),
          QStringLiteral("Active jobs"), QStringLiteral("Results"),
          QStringLiteral("Messages")});
+    clientsTable->setMinimumHeight(130);
     compLayout->addWidget(clientsTable, 1);
+
+    // OSP-UI-02: distributed jobs - submit with the request inline (needs a
+    // coordinator started with --payload-transfer) and watch who runs them.
+    auto* jobsBox = new QGroupBox(QStringLiteral("Jobs"));
+    auto* jobsLayout = new QVBoxLayout(jobsBox);
+    auto* submitRow = new QHBoxLayout();
+    auto* jobEngine = new QComboBox();
+    for (auto e : {"xtb", "tblite", "cp2k", "psi4"}) jobEngine->addItem(QString::fromLatin1(e));
+    auto* jobMethod = new QLineEdit(QStringLiteral("gfn2"));
+    auto* jobSpecies = new QLineEdit(QStringLiteral("bench-h2o"));
+    jobSpecies->setToolTip(QStringLiteral(
+        "Comma-separated allowlisted species ids (bench-<name>, demo-mol-a, demo-mol-b)"));
+    auto* jobSubmitBtn = new QPushButton(QStringLiteral("Submit job"));
+    jobSubmitBtn->setEnabled(false);
+    submitRow->addWidget(new QLabel(QStringLiteral("Engine:")));
+    submitRow->addWidget(jobEngine);
+    submitRow->addWidget(new QLabel(QStringLiteral("Method:")));
+    submitRow->addWidget(jobMethod);
+    submitRow->addWidget(new QLabel(QStringLiteral("Species:")));
+    submitRow->addWidget(jobSpecies, 1);
+    submitRow->addWidget(jobSubmitBtn);
+    jobsLayout->addLayout(submitRow);
+    auto* jobStatus = make_status();
+    jobsLayout->addWidget(jobStatus);
+    auto* jobsTable = make_table({QStringLiteral("Job"), QStringLiteral("State"),
+                                  QStringLiteral("Worker"), QStringLiteral("Result")});
+    jobsLayout->addWidget(jobsTable, 1);
+    compLayout->addWidget(jobsBox, 1);
     compLayout->addWidget(make_note(QStringLiteral(
-        "Start a coordinator: osp_cli --worker-serve 0.0.0.0 47000 (set "
-        "OSP_WORKER_TOKEN first). Each worker machine joins with: osp_cli "
-        "--worker-join <host> 47000 <name>. No TLS - use a trusted network "
-        "or an SSH tunnel.")));
+        "Start a coordinator: osp_cli --worker-serve 0.0.0.0 47000 "
+        "--payload-transfer (set OSP_WORKER_TOKEN first). Each worker machine "
+        "runs jobs with: osp_cli --worker-join <host> 47000 <name> --run "
+        "synthetic. No TLS - use a trusted network or an SSH tunnel.")));
     serversLayout->addWidget(compBox, 1);
     tabs->addTab(serversTab, QStringLiteral("Servers"));
 
@@ -1196,6 +1263,91 @@ int main(int argc, char** argv) {
         bondStereoBtn->setEnabled(has_bonds);
     };
 
+    // OSP-UI-02: automatic geometry optimisation for the selected molecule.
+    auto apply_geometry = [&](const osp::Molecule& m) {
+        geoTable->setRowCount(0);
+        drawNote->setText(autoGeoCheck->isChecked()
+                              ? QStringLiteral("Optimised shape, projected onto its best-fit "
+                                               "plane; bonds labelled with length. Atoms a0, "
+                                               "a1...; bonds b0, b1...")
+                              : QStringLiteral("Schematic layout (connectivity only). Atoms "
+                                               "a0, a1...; bonds b0, b1..."));
+        if (!autoGeoCheck->isChecked()) {
+            geoSummary->setText(QStringLiteral(
+                "Auto-optimise is off - the canvas shows the plain drawing layout."));
+            return;
+        }
+        if (m.atoms.empty()) {
+            geoSummary->setText(QStringLiteral("Add atoms to see an optimised geometry."));
+            return;
+        }
+        const osp::GeometryResult g = osp::optimize_geometry(m);
+        if (!g.ok) {
+            geoSummary->setText(QString::fromStdString(g.detail));
+            return;
+        }
+        std::vector<QString> labels;
+        for (const auto& b : g.bonds)
+            labels.push_back(QString::number(b.length, 'f', 2) + QStringLiteral(" A"));
+        canvas->set_optimized(g.layout2d, labels);
+        geoSummary->setText(
+            QStringLiteral("%1 bonds, %2 angles - %3. Estimate from reference "
+                           "data, heavy atoms only (no implicit H); not a "
+                           "quantum-chemical result.")
+                .arg(g.bonds.size())
+                .arg(g.angles.size())
+                .arg(QString::fromStdString(g.detail)));
+        auto sym = [](osp::BondOrder o) {
+            switch (o) {
+                case osp::BondOrder::Double: return QStringLiteral("=");
+                case osp::BondOrder::Triple: return QStringLiteral("#");
+                case osp::BondOrder::Aromatic: return QStringLiteral(":");
+                default: return QStringLiteral("-");
+            }
+        };
+        auto element_of = [&](int idx) {
+            for (const auto& a : m.atoms)
+                if (a.index == idx) return QString::fromStdString(a.element);
+            return QStringLiteral("?");
+        };
+        int row = 0;
+        geoTable->setRowCount(static_cast<int>(g.bonds.size() + g.angles.size()));
+        for (std::size_t k = 0; k < g.bonds.size(); ++k) {
+            const auto& b = g.bonds[k];
+            geoTable->setItem(row, 0, new QTableWidgetItem(
+                QStringLiteral("Bond b%1: %2(a%3) %4 %5(a%6)")
+                    .arg(k).arg(element_of(b.begin)).arg(b.begin).arg(sym(b.order))
+                    .arg(element_of(b.end)).arg(b.end)));
+            geoTable->setItem(row, 1, new QTableWidgetItem(
+                QString::number(b.length, 'f', 3) + QStringLiteral(" A")));
+            geoTable->setItem(row, 2, new QTableWidgetItem(
+                QString::number(b.ideal, 'f', 2) + QStringLiteral(" A")));
+            geoTable->setItem(row, 3, new QTableWidgetItem(QString::fromStdString(b.source)));
+            ++row;
+        }
+        for (const auto& a : g.angles) {
+            QString hyb;
+            for (const auto& ga : g.atoms)
+                if (ga.index == a.centre) hyb = QString::fromStdString(ga.hybridization);
+            geoTable->setItem(row, 0, new QTableWidgetItem(
+                QStringLiteral("Angle a%1-a%2-a%3 (%4 at %5)")
+                    .arg(a.a).arg(a.centre).arg(a.c).arg(element_of(a.centre)).arg(hyb)));
+            geoTable->setItem(row, 1, new QTableWidgetItem(
+                QString::number(a.degrees, 'f', 1) + QStringLiteral(" deg")));
+            geoTable->setItem(row, 2, new QTableWidgetItem(
+                QString::number(a.ideal, 'f', 1) + QStringLiteral(" deg")));
+            geoTable->setItem(row, 3, new QTableWidgetItem(QStringLiteral("hybridisation")));
+            ++row;
+        }
+        for (const auto& note : g.notes) {
+            geoTable->insertRow(row);
+            geoTable->setItem(row, 0, new QTableWidgetItem(QStringLiteral("Note")));
+            geoTable->setItem(row, 3, new QTableWidgetItem(QString::fromStdString(note)));
+            ++row;
+        }
+        fit_columns(geoTable);
+    };
+
     // want >= 0 selects that row after the rebuild (e.g. a just-added entry).
     auto wbRefresh = [&](int want = -1) {
         const int keep = want >= 0 ? want : entryList->currentRow();
@@ -1264,6 +1416,7 @@ int main(int argc, char** argv) {
             factCas->setText(QString::fromStdString(
                 wb.cas_summary(static_cast<std::size_t>(sel))));
             canvas->set_molecule(m);
+            apply_geometry(m);
             update_index_ranges(m);
             casTargetLabel->setText(
                 QStringLiteral("Selected molecule: <b>%1</b>")
@@ -1274,6 +1427,7 @@ int main(int argc, char** argv) {
                 l->clear();
             factId->setText(QStringLiteral("(no molecule selected)"));
             canvas->set_molecule(osp::Molecule{});
+            apply_geometry(osp::Molecule{});
             update_index_ranges(osp::Molecule{});
             for (QPushButton* b : {rmAtomBtn, addBondBtn, atomStereoBtn,
                                    rmBondBtn, bondStereoBtn})
@@ -1303,6 +1457,10 @@ int main(int argc, char** argv) {
                          if (i >= 0 && i != entryList->currentRow())
                              entryList->setCurrentRow(i);
                      });
+    QObject::connect(autoGeoCheck, &QCheckBox::toggled, [&](bool on) {
+        settings.setValue(QStringLiteral("draw/auto_geometry"), on);
+        wbRefresh();
+    });
     QObject::connect(loadExBtn, &QPushButton::clicked, [&] {
         const QString key = exampleBox->currentData().toString();
         QString fmt = QStringLiteral("MOL");
@@ -1717,6 +1875,7 @@ int main(int argc, char** argv) {
         *comp_connected = on;
         compConnectBtn->setText(on ? QStringLiteral("Refresh") : QStringLiteral("Connect"));
         compDisconnectBtn->setEnabled(on);
+        jobSubmitBtn->setEnabled(on);
         for (QWidget* w : std::initializer_list<QWidget*>{compHost, compPort, compToken, compId})
             w->setEnabled(!on);
         if (on && compAuto->isChecked())
@@ -1751,9 +1910,16 @@ int main(int argc, char** argv) {
             set_comp_connected(false);
             return;
         }
-        std::size_t remote = 0;
-        for (const auto& c : *roster)
-            if (c.role != "monitor") ++remote;
+        // Count other participants; this app is listed but never counted,
+        // whatever role its own messages give it.
+        std::size_t remote = 0, monitors = 0;
+        for (const auto& c : *roster) {
+            if (c.client_id == q.client_id) continue;
+            if (c.role == "monitor")
+                ++monitors;
+            else
+                ++remote;
+        }
         clientsTable->clearContents();
         clientsTable->setRowCount(static_cast<int>(roster->size()));
         int row = 0;
@@ -1772,16 +1938,38 @@ int main(int argc, char** argv) {
             ++row;
         }
         fit_columns(clientsTable);
+        const auto jobs = osp::decode_jobs_reply(reply);
+        jobsTable->setRowCount(static_cast<int>(jobs.size()));
+        int jr = 0;
+        std::size_t queued = 0, running = 0, done = 0;
+        for (const auto& j : jobs) {
+            if (j.state == "queued" || j.state == "waiting-payload") ++queued;
+            else if (j.state == "leased") ++running;
+            else if (j.state == "done") ++done;
+            jobsTable->setItem(jr, 0, new QTableWidgetItem(QString::fromStdString(j.job_id)));
+            jobsTable->setItem(jr, 1, new QTableWidgetItem(QString::fromStdString(j.state)));
+            jobsTable->setItem(jr, 2, new QTableWidgetItem(
+                j.worker_id.empty() ? QStringLiteral("-") : QString::fromStdString(j.worker_id)));
+            jobsTable->setItem(jr, 3, new QTableWidgetItem(
+                j.result_status.empty()
+                    ? QString()
+                    : QStringLiteral("%1: %2").arg(QString::fromStdString(j.result_status),
+                                                   QString::fromStdString(j.result_text))));
+            ++jr;
+        }
+        fit_columns(jobsTable);
+        jobsBox->setTitle(QStringLiteral("Jobs - %1 queued, %2 running, %3 done")
+                              .arg(queued).arg(running).arg(done));
         const auto it_svc = reply.fields.find("service");
         compState->setText(
             QStringLiteral("<b>Connected</b> to %1 at %2 - <b>%3 remote client(s)</b> "
-                           "connected (%4 monitor(s) incl. this app). Updated %5.")
+                           "connected, plus %4 other monitor(s) and this app. Updated %5.")
                 .arg(it_svc != reply.fields.end()
                          ? QString::fromStdString(it_svc->second).toHtmlEscaped()
                          : QStringLiteral("coordinator"),
                      where.toHtmlEscaped())
                 .arg(remote)
-                .arg(roster->size() - remote)
+                .arg(monitors)
                 .arg(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"))));
         if (!*comp_connected) {
             statusBar->showMessage(QStringLiteral("Connected to computation server %1.").arg(where), 8000);
@@ -1804,6 +1992,7 @@ int main(int argc, char** argv) {
     QObject::connect(compDisconnectBtn, &QPushButton::clicked, [&] {
         set_comp_connected(false);
         clientsTable->setRowCount(0);
+        jobsTable->setRowCount(0);
         report(compState, QStringLiteral("Disconnected."));
     });
     QObject::connect(compAuto, &QCheckBox::toggled, [&](bool on) {
@@ -1813,6 +2002,52 @@ int main(int argc, char** argv) {
             compTimer->stop();
     });
     QObject::connect(compTimer, &QTimer::timeout, [&] { refresh_compute(); });
+    auto job_counter = std::make_shared<int>(0);
+    QObject::connect(jobSubmitBtn, &QPushButton::clicked, [&] {
+        osp::CalcRequest req;
+        const QString eng = jobEngine->currentText();
+        req.engine = eng == QStringLiteral("tblite") ? osp::EngineKind::Tblite
+                     : eng == QStringLiteral("cp2k") ? osp::EngineKind::Cp2k
+                     : eng == QStringLiteral("psi4") ? osp::EngineKind::Psi4
+                                                     : osp::EngineKind::Xtb;
+        req.method = jobMethod->text().trimmed().toStdString();
+        req.charge_spin = "0 / singlet";
+        req.solvent_model = "gas";
+        for (const QString& sp : jobSpecies->text().split(QLatin1Char(','), Qt::SkipEmptyParts))
+            req.species_ids.push_back(sp.trimmed().toStdString());
+        const std::string job_id =
+            "gui-" + QDateTime::currentDateTime().toString(QStringLiteral("HHmmss")).toStdString() +
+            "-" + std::to_string(++*job_counter);
+        req.request_id = job_id + "-req";
+        const auto issues = osp::validate_worker_calc(req);
+        if (!issues.empty()) {
+            report(jobStatus, QStringLiteral("Not allowlisted: %1: %2")
+                                  .arg(QString::fromStdString(issues.front().field),
+                                       QString::fromStdString(issues.front().message)));
+            return;
+        }
+        osp::WorkerTcpTransport::Config tc;
+        tc.host = compHost->text().trimmed().toStdString();
+        tc.port = compPort->value();
+        tc.allow_remote = true;
+        tc.io_timeout = std::chrono::seconds(2);
+        osp::WorkerTcpTransport transport(tc);
+        osp::WorkerClient client(
+            [&transport](const osp::WorkerMessage& m) { return transport.send(m); },
+            compToken->text().toStdString(), compId->text().trimmed().toStdString());
+        const auto r = client.submit_inline(job_id, req, 0);
+        if (r.type == osp::MessageType::Ack) {
+            report(jobStatus, QStringLiteral("Submitted %1 - a joined worker will "
+                                             "claim it.").arg(QString::fromStdString(job_id)));
+            refresh_compute();
+        } else {
+            auto it = r.fields.find("Detail");
+            if (it == r.fields.end()) it = r.fields.find("detail");
+            report(jobStatus, QStringLiteral("Submit rejected: %1")
+                                  .arg(it != r.fields.end() ? QString::fromStdString(it->second)
+                                                            : QStringLiteral("no detail")));
+        }
+    });
 
     // ---- initial state ----
     refresh_search_targets();

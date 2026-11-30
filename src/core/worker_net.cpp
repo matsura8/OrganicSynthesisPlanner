@@ -644,10 +644,28 @@ WorkerAgent::Outcome WorkerAgent::poll_once() {
         return out;
     }
     auto req = vault_->get(payload_ref);
+    bool transferred = false;
+    if (!req) {
+        // OSP-UI-02: a coordinator with payload transfer enabled ships the
+        // request with the claim; it is re-checked against the allowlist
+        // below before anything runs.
+        const std::string shipped = lookup_field(reply, "payload", "");
+        if (!shipped.empty()) {
+            req = decode_calc_request(shipped);
+            if (!req) {
+                out.detail = "transferred payload for job " + job_id +
+                             " did not decode - not executed, lease left "
+                             "to expire";
+                return out;
+            }
+            transferred = true;
+        }
+    }
     if (!req) {
         out.detail = "payload '" + payload_ref + "' missing from the "
                      "worker-local vault for job " + job_id +
-                     " - not executed, lease left to expire";
+                     " (no transferred payload) - not executed, lease left "
+                     "to expire";
         return out;
     }
     const auto policy = validate_worker_calc(*req);
@@ -686,7 +704,9 @@ WorkerAgent::Outcome WorkerAgent::poll_once() {
     if (ack.type == MessageType::Ack) {
         out.result_accepted = true;
         out.detail = "job " + job_id +
-                     " executed via the reviewed adapter seam and accepted";
+                     " executed via the reviewed adapter seam and accepted" +
+                     (transferred ? " (payload transferred from coordinator)"
+                                  : "");
     } else {
         const std::string reason =
             lookup_field(ack, kReasonField, "(no reason)");
@@ -709,6 +729,34 @@ std::vector<WorkerAgent::Outcome> WorkerAgent::run_until_empty(int max_polls) {
         if (!had) break;
     }
     return out;
+}
+
+EngineRun make_synthetic_engine_run() {
+    return [](const CalcRequest& q) {
+        CalcResult r;
+        r.request_id = q.request_id;
+        r.engine = q.engine;
+        r.status = CalcStatus::Completed;
+        r.engine_version = "osp-synthetic-runner-1";
+        r.detail = "synthetic demo energies (deterministic hash) - not a "
+                   "chemistry result";
+        for (const auto& sp : q.species_ids) {
+            // FNV-1a over method + species: stable across hosts/builds.
+            std::uint64_t h = 1469598103934665603ull;
+            for (char ch : q.method + "|" + sp) {
+                h ^= static_cast<unsigned char>(ch);
+                h *= 1099511628211ull;
+            }
+            CalcEnergy e;
+            e.species_id = sp;
+            e.energy_kj_per_mol = TriValue<double>{
+                -1000.0 - static_cast<double>(h % 900000) / 10.0,
+                "synthetic:osp-synthetic-runner-1"};
+            e.convergence = "scf-converged";
+            r.energies.push_back(e);
+        }
+        return r;
+    };
 }
 
 std::string_view worker_net_provenance() noexcept {

@@ -1,0 +1,97 @@
+// Organic Synthesis Planner - automatic geometry optimisation for drawn
+// molecules (OSP-UI-02).
+// SPDX-License-Identifier: Apache-2.0
+//
+// Turns a connectivity graph (atoms + bonds, as drawn on the workbench
+// canvas) into a 3D geometry with realistic bond lengths and angles:
+//
+//  * Target bond lengths come from a reference table of typical covalent
+//    bond lengths by element pair and bond order (gas-phase / crystal
+//    averages, e.g. C-C 1.54, C=C 1.34, C=O 1.21 A). Pairs not in the table
+//    fall back to the sum of covalent radii (Cordero et al. 2008) with the
+//    Pauling bond-order correction d(n) = d(1) - 0.60 log10(n).
+//  * Target angles come from each centre atom's hybridisation, inferred
+//    from its bonds: sp (a triple bond or two double bonds) 180 deg, sp2
+//    (a double or aromatic bond) 120 deg, otherwise sp3 109.47 deg.
+//  * A small force field (harmonic bond stretch, cosine-harmonic angle
+//    bend, sp2 planarity, soft steric repulsion between atoms three or
+//    more bonds apart and between fragments) is minimised from the 2D
+//    drawing coordinates with a deterministic start, so the same drawing
+//    always gives the same geometry.
+//
+// Heavy-atom graphs are treated as drawn: implicit hydrogens are not added.
+// The result is an estimate for display and teaching - not a quantum-
+// chemical optimisation - and says so in its provenance.
+#pragma once
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "core/osp/molecule.hpp"
+#include "core/osp/workbench.hpp"
+
+namespace osp {
+
+struct GeometryAtom {
+    int index{-1};
+    std::string element;
+    std::string hybridization;  // "sp", "sp2", "sp3" or "-" (no neighbours)
+    double x{0.0}, y{0.0}, z{0.0};  // Angstrom
+};
+
+struct GeometryBond {
+    int begin{-1};
+    int end{-1};
+    BondOrder order{BondOrder::Single};
+    double length{0.0};       // optimised, Angstrom
+    double ideal{0.0};        // reference target, Angstrom
+    std::string source;       // "table C=O" or "covalent radii"
+};
+
+struct GeometryAngle {
+    int a{-1};
+    int centre{-1};
+    int c{-1};
+    double degrees{0.0};      // optimised
+    double ideal{0.0};        // hybridisation target
+};
+
+struct GeometryResult {
+    bool ok{false};
+    std::string detail;               // explanation when !ok or for notes
+    std::vector<GeometryAtom> atoms;  // same order as Molecule::atoms
+    std::vector<GeometryBond> bonds;  // same order as Molecule::bonds
+    std::vector<GeometryAngle> angles;
+    std::vector<Vec2> layout2d;       // best-plane projection (Angstrom)
+    double energy{0.0};
+    int iterations{0};
+    bool converged{false};
+    double rms_bond_error{0.0};       // Angstrom, vs. reference targets
+    double rms_angle_error{0.0};      // degrees, vs. hybridisation targets
+    std::vector<std::string> notes;   // e.g. fallback data used
+};
+
+// Reference bond length (Angstrom) for an element pair and bond order.
+// `source` (optional) receives "table X-Y" or "covalent radii".
+[[nodiscard]] double reference_bond_length(std::string_view a, std::string_view b,
+                                           BondOrder order,
+                                           std::string* source = nullptr);
+
+// Ideal bond angle (degrees) for a hybridisation label.
+[[nodiscard]] double ideal_angle_degrees(std::string_view hybridization) noexcept;
+
+// Hybridisation of one atom from its bonds (see header comment).
+[[nodiscard]] std::string infer_hybridization(const Molecule& m, int atom_index);
+
+// Optimise the geometry of a drawn molecule. Empty molecules return ok=false
+// with an explicit detail; bonds that reference missing atoms are skipped
+// and noted. Deterministic.
+[[nodiscard]] GeometryResult optimize_geometry(const Molecule& m);
+
+// Multi-line, human-readable summary (bond lengths and angles).
+[[nodiscard]] std::string format_geometry(const GeometryResult& g);
+
+[[nodiscard]] std::string_view geometry_provenance() noexcept;
+
+}  // namespace osp

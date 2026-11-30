@@ -649,3 +649,90 @@ TEST_CASE(worker_clients_reply_decoder_rejects_malformed_rosters) {
     m.type = MessageType::Rejected;
     CHECK(!decode_clients_reply(m).has_value());
 }
+
+// ---------- OSP-UI-02: payload transfer ----------
+
+TEST_CASE(worker_payload_codec_round_trips_and_rejects_junk) {
+    CalcRequest r = allowlisted_request("codec-1");
+    r.species_ids = {"bench-h2o", "demo-mol-a"};
+    const auto back = decode_calc_request(encode_calc_request(r));
+    CHECK(back.has_value());
+    CHECK_EQ(back->request_id, r.request_id);
+    CHECK_EQ(back->method, r.method);
+    CHECK(back->engine == r.engine);
+    CHECK_EQ(back->species_ids.size(), 2u);
+    CHECK(!decode_calc_request("").has_value());
+    CHECK(!decode_calc_request("xtb;;;").has_value());
+    CHECK(!decode_calc_request("nope;a;b;c;d;e").has_value());
+    CHECK(!decode_calc_request(std::string(5000, 'a')).has_value());
+}
+
+TEST_CASE(worker_payload_transfer_off_by_default) {
+    NetHarness h;  // default config: payload_transfer = false
+    const auto r = h.client->submit_inline("inline-off", allowlisted_request("inline-off"), 0);
+    CHECK(r.type == MessageType::Rejected);
+    CHECK(require_detail(r).find("payload transfer is disabled") != std::string::npos);
+    // A vault-backed job never ships its payload with the claim.
+    const std::string ref = h.vault.put("vault-job", allowlisted_request("vault-job"));
+    CHECK(h.client->submit("vault-job", ref, 0).type == MessageType::Ack);
+    const auto claim = h.worker_side->claim();
+    CHECK(claim.type == MessageType::Ack);
+    CHECK(claim.fields.count("payload") == 0);
+}
+
+TEST_CASE(worker_payload_transfer_lets_remote_worker_run_job) {
+    PayloadVault coordinator_vault;
+    WorkerService::Config cfg;
+    cfg.auth_token = kToken;
+    cfg.payload_transfer = true;
+    WorkerService service(cfg, coordinator_vault);
+    WorkerTcpServer server(service);
+    CHECK(server.start());
+    WorkerTcpTransport::Config tc;
+    tc.host = "127.0.0.1";
+    tc.port = server.port();
+    WorkerTcpTransport t(tc);
+    auto send = [&t](const WorkerMessage& m) { return t.send(m); };
+    WorkerClient submitter(send, kToken, "submitter");
+
+    // Inline submit: allowlisted request stored by the coordinator.
+    CHECK(submitter.submit_inline("remote-1", allowlisted_request("remote-1-req"), 0).type ==
+          MessageType::Ack);
+    // Non-allowlisted inline payloads are refused before storage.
+    CalcRequest denied = allowlisted_request("denied-req");
+    denied.species_ids = {"not-allowed-species"};
+    CHECK(submitter.submit_inline("denied-1", denied, 0).type == MessageType::Rejected);
+
+    // A worker with an EMPTY local vault runs the job from the shipped payload.
+    PayloadVault worker_vault;
+    WorkerAgent agent(send, kToken, "remote-host-1", worker_vault, make_synthetic_engine_run());
+    const auto out = agent.poll_once();
+    CHECK(out.had_work);
+    CHECK(out.executed);
+    CHECK(out.result_accepted);
+    CHECK(out.detail.find("payload transferred") != std::string::npos);
+
+    const auto st = submitter.status("remote-1");
+    CHECK(st.type == MessageType::Ack);
+    CHECK_EQ(st.fields.at("state"), std::string("done"));
+
+    // The roster's job overview names the worker and the synthetic result.
+    WorkerClient monitor(send, kToken, "monitor");
+    const auto jobs = decode_jobs_reply(
+        monitor.transact_for_test(monitor.base_for_test(MessageType::Clients)));
+    CHECK_EQ(jobs.size(), 1u);
+    CHECK_EQ(jobs.front().state, std::string("done"));
+    CHECK_EQ(jobs.front().worker_id, std::string("remote-host-1"));
+    CHECK(jobs.front().result_text.find("kJ/mol") != std::string::npos);
+    server.stop();
+}
+
+TEST_CASE(worker_synthetic_runner_is_deterministic_and_labelled) {
+    const EngineRun run = make_synthetic_engine_run();
+    const CalcResult a = run(allowlisted_request("det-1"));
+    const CalcResult b = run(allowlisted_request("det-1"));
+    CHECK(a.status == CalcStatus::Completed);
+    CHECK_EQ(a.energies.size(), 1u);
+    CHECK(*a.energies[0].energy_kj_per_mol.value == *b.energies[0].energy_kj_per_mol.value);
+    CHECK(a.energies[0].energy_kj_per_mol.source.find("synthetic") != std::string::npos);
+}

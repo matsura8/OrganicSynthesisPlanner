@@ -186,6 +186,34 @@ inline constexpr std::string_view kWorkerPeerField = "_peer";
 [[nodiscard]] std::optional<std::vector<ConnectedClient>> decode_clients_reply(
     const WorkerMessage& reply);
 
+// ---------- payload transfer (OSP-UI-02, opt-in) ----------
+//
+// By default payloads never leave the coordinator's vault. A coordinator
+// started with Config::payload_transfer = true additionally
+//  * accepts Submit messages that carry the job inline (fields["payload"])
+//    instead of a pre-stored payload_ref - the request is allowlist-checked
+//    before it is stored, and
+//  * ships the request with every Claim ack (fields["payload"]) so a remote
+//    worker without a shared vault can execute it. The worker re-checks the
+//    allowlist locally before running anything.
+// The encoding is the same base64url-per-field style as the rest of the
+// codec; decode rejects anything malformed or oversize (4 KiB).
+inline constexpr std::size_t kWorkerMaxPayloadBytes = 4096;
+[[nodiscard]] std::string encode_calc_request(const CalcRequest& request);
+[[nodiscard]] std::optional<CalcRequest> decode_calc_request(
+    std::string_view text);
+
+// Coordinator-side job overview returned with the Clients roster
+// (fields "job.N" = id, state, worker, result status).
+struct JobSummary {
+    std::string job_id;
+    std::string state;       // waiting-payload|queued|leased|done|cancelled|expired
+    std::string worker_id;   // current/last lease holder ("" if never claimed)
+    std::string result_status;  // CalcStatus code when done, else ""
+    std::string result_text;    // compact energy summary when done
+};
+[[nodiscard]] std::vector<JobSummary> decode_jobs_reply(const WorkerMessage& reply);
+
 // ---------- payload vault (privacy by default) ----------
 
 // Calculation payloads (species ids, method strings) stay in this vault;
@@ -273,6 +301,9 @@ class WorkerService {
         unsigned workers{2};                  // scheduler pool size
         std::string service_name{"osp-worker"};
         std::size_t max_jobs{kWorkerMaxJobsDefault};  // tracked-job cap
+        // OSP-UI-02: opt-in payload transfer for remote workers (see
+        // encode_calc_request). Off by default: payloads stay in the vault.
+        bool payload_transfer{false};
     };
 
     WorkerService(Config cfg, PayloadVault& vault);
@@ -328,6 +359,7 @@ class WorkerService {
         std::chrono::steady_clock::time_point submitted{};
         std::chrono::steady_clock::time_point deadline{};
         bool has_deadline{false};
+        std::string last_worker;             // last lease holder (OSP-UI-02)
     };
 
     WorkerMessage ack(std::string_view client_id) const;
@@ -408,6 +440,11 @@ class WorkerClient {
     // `deadline_ms` is the per-job limit carried on the wire (0 = none).
     WorkerMessage submit(std::string job_id, std::string payload_ref,
                          long long deadline_ms);
+
+    // OSP-UI-02: submit a job with its request inline (requires a
+    // coordinator with payload_transfer enabled).
+    WorkerMessage submit_inline(std::string job_id, const CalcRequest& request,
+                                long long deadline_ms);
 
     // Claim one queued job (worker side). On ack, fields carry job_id,
     // payload_ref and lease_id.

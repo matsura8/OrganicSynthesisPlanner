@@ -198,6 +198,12 @@ class WorkerAgent {
     EngineRun run_;
 };
 
+// OSP-UI-02: deterministic synthetic runner for demos and remote-worker
+// smoke tests. Energies are a stable hash of method + species, labelled
+// synthetic - never a chemistry result. Real engines plug in through the
+// same EngineRun seam.
+[[nodiscard]] EngineRun make_synthetic_engine_run();
+
 // Provenance receipts for CLI/test output.
 [[nodiscard]] std::string_view worker_net_provenance() noexcept;
 [[nodiscard]] std::string_view worker_agent_provenance() noexcept;

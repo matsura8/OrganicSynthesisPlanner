@@ -116,3 +116,29 @@ drive-letter paths.
   anything else fails encoding with an explicit detail string.
 - The fixture encoder covers only its allowlist; hand-drawn molecules
   need RDKit for encoding.
+
+## Automatic geometry optimisation (OSP-UI-02)
+
+`core/osp/geometry.hpp` (`optimize_geometry`) turns a drawn connectivity
+graph into a 3D geometry with realistic bond lengths and angles:
+
+- Bond targets: a table of typical covalent bond lengths by element pair and
+  order (CRC Handbook / Allen et al. 1987 averages, e.g. C-C 1.54, C=C 1.34,
+  C#C 1.20, aromatic C:C 1.40, C=O 1.21, C#N 1.16 A). Pairs outside the
+  table use Cordero 2008 covalent radii with the Pauling order correction
+  d(n) = d(1) - 0.60 log10(n); unknown elements are flagged.
+- Angle targets: hybridisation inferred from the bonds - sp 180, sp2 120,
+  sp3 109.47 deg - plus planarity for three-coordinate sp2 centres.
+- A small force field (bond stretch, angle bend, planarity, steric
+  repulsion between atoms three or more bonds apart and between fragments)
+  is minimised with FIRE from the 2D drawing coordinates. Deterministic.
+- Results: per-bond length vs target with its data source, per-angle value
+  vs target, rms deviations, convergence, and a best-plane 2D projection
+  used by the canvas. Strained rings report their deviation honestly
+  (cyclopropane stays at 60 deg); cyclohexane relaxes to a 109.5 deg chair.
+
+The Drawing tab re-optimises after every edit when "Auto-optimise
+geometry" is on (default) and lists all bond lengths and angles; the CLI
+prints the same report with `osp_cli --geometry <SMILES|starters>`.
+Heavy atoms are used as drawn (no implicit hydrogens). This is an estimate
+for display and teaching, not a quantum-chemical optimisation.

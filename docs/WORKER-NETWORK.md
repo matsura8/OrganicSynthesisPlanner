@@ -138,11 +138,32 @@ Remote use is now possible but never the default:
   refreshes every 5 s. Host, port and id are kept in the user's settings;
   the token is never saved.
 
+### Payload transfer (OSP-UI-02, opt-in)
+
+`--worker-serve <bind> <port> --payload-transfer` (or
+`WorkerService::Config::payload_transfer = true`) lets remote workers run
+jobs without a shared vault:
+
+- `osp_cli --worker-submit <host> <port> <job-id> <engine> <method>
+  <species,...>` (or the GUI Servers tab) submits a job with its request
+  inline. The coordinator allowlist-checks it before storing it; with
+  transfer off, inline submits are rejected and only vault references work.
+- Every claim ack then carries the request (`fields["payload"]`,
+  `encode_calc_request`, 4 KiB cap). `WorkerAgent` uses it when the payload
+  is not in its local vault, re-checks the allowlist, runs it through the
+  reviewed adapter seam and submits the verified result as before.
+- `osp_cli --worker-join <host> <port> <id> --run synthetic` executes
+  claimed jobs with `make_synthetic_engine_run()`: deterministic, clearly
+  labelled synthetic energies for demos and smoke tests. Real engines plug
+  into the same `EngineRun` seam; none is bundled.
+- `osp_cli --worker-status <host> <port> <job-id>` and the roster's job
+  overview (`fields["job.N"]`, shown in the GUI) report state, worker and
+  result.
+
 Limits: there is no TLS, so remote mode belongs on a trusted LAN or behind
-an SSH tunnel/VPN. Payloads stay in the coordinator's process-local vault,
-so a joined remote worker is listed and heartbeats, but executing real jobs
-on another machine needs a payload-transfer step that is not implemented
-yet. Hermetic tests still bind loopback only.
+an SSH tunnel/VPN. Payload transfer sends job requests (engine, method,
+species ids) over that connection, which is why it stays off by default.
+Hermetic tests still bind loopback only.
 
 ### Not exercised here: anything beyond localhost (out of scope)
 

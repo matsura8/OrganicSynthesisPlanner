@@ -44,6 +44,7 @@
 #include "core/osp/model_eval.hpp"
 #include "core/osp/recipe_ladder.hpp"
 #include "core/osp/release.hpp"
+#include "core/osp/geometry.hpp"
 
 namespace {
 
@@ -98,8 +99,12 @@ void print_usage() {
         "               captured-output runners; CPU fallback explicit)\n"
         "       osp_cli --worker-serve <bind-ip> <port>  (compute coordinator;\n"
         "                 needs OSP_WORKER_TOKEN; 0.0.0.0 accepts remote peers)\n"
-        "       osp_cli --worker-join <host> <port> <client-id> [--beats N]\n"
-        "                 (register as a standby worker, heartbeat every 5 s)\n"
+        "                 add --payload-transfer to ship jobs to remote workers\n"
+        "       osp_cli --worker-join <host> <port> <client-id> [--run synthetic]\n"
+        "                 [--beats N]  (standby heartbeat, or execute claimed jobs)\n"
+        "       osp_cli --worker-submit <host> <port> <job-id> <engine> <method> <species,...>\n"
+        "       osp_cli --worker-status <host> <port> <job-id>\n"
+        "       osp_cli --geometry <SMILES|starters>  (optimised bond lengths/angles)\n"
         "       osp_cli --worker-net-demo  (hermetic localhost TCP worker demo:\n"
         "               ephemeral 127.0.0.1 coordinator + typed client +\n"
         "               allowlisted worker agent over synthetic payloads;\n"
@@ -1095,7 +1100,8 @@ void print_roster(const std::vector<osp::ConnectedClient>& roster) {
 // Run a compute coordinator until interrupted. Remote peers are accepted
 // only when bind_address is non-loopback (explicit opt-in); a token of at
 // least 12 characters is then required.
-int run_worker_serve(const std::string& bind, const std::string& port_text) {
+int run_worker_serve(const std::string& bind, const std::string& port_text,
+                     bool payload_transfer) {
     int port = 0;
     try {
         port = std::stoi(port_text);
@@ -1108,6 +1114,7 @@ int run_worker_serve(const std::string& bind, const std::string& port_text) {
     osp::WorkerService::Config cfg;
     cfg.auth_token = token;
     cfg.service_name = "osp-coordinator";
+    cfg.payload_transfer = payload_transfer;
     osp::WorkerService service(cfg, vault);
     osp::WorkerTcpServer::Config sc;
     sc.bind_address = bind;
@@ -1129,6 +1136,9 @@ int run_worker_serve(const std::string& bind, const std::string& port_text) {
               << (remote ? " (remote peers accepted - token required, no "
                            "TLS: trusted network or tunnel only)"
                          : " (localhost only)")
+              << "\npayload transfer: "
+              << (payload_transfer ? "on (claims ship allowlisted requests)"
+                                   : "off (payloads stay here)")
               << "\nPress Ctrl+C to stop.\n"
               << std::flush;
     std::string last;
@@ -1146,11 +1156,85 @@ int run_worker_serve(const std::string& bind, const std::string& port_text) {
     }
 }
 
+osp::WorkerClient remote_client(osp::WorkerTcpTransport& transport,
+                                const std::string& id) {
+    return osp::WorkerClient(
+        [&transport](const osp::WorkerMessage& m) { return transport.send(m); },
+        worker_token_from_env(), id);
+}
+
+osp::WorkerTcpTransport::Config remote_cfg(const std::string& host, int port) {
+    osp::WorkerTcpTransport::Config tc;
+    tc.host = host;
+    tc.port = port;
+    tc.allow_remote = true;
+    tc.io_timeout = std::chrono::seconds(3);
+    return tc;
+}
+
+std::string reply_detail(const osp::WorkerMessage& r) {
+    auto it = r.fields.find("Detail");
+    if (it == r.fields.end()) it = r.fields.find("detail");
+    return it != r.fields.end() ? it->second : std::string("(no detail)");
+}
+
+// Submit one job with its request inline (coordinator must have payload
+// transfer on). Species ids are comma-separated.
+int run_worker_submit(const std::string& host, int port, const std::string& job_id,
+                      const std::string& engine, const std::string& method,
+                      const std::string& species) {
+    osp::CalcRequest req;
+    if (engine == "xtb") req.engine = osp::EngineKind::Xtb;
+    else if (engine == "tblite") req.engine = osp::EngineKind::Tblite;
+    else if (engine == "cp2k") req.engine = osp::EngineKind::Cp2k;
+    else if (engine == "psi4") req.engine = osp::EngineKind::Psi4;
+    else {
+        std::cerr << "engine must be xtb, tblite, cp2k or psi4\n";
+        return 2;
+    }
+    req.method = method;
+    req.charge_spin = "0 / singlet";
+    req.solvent_model = "gas";
+    req.request_id = job_id + "-req";
+    std::string cur;
+    for (char ch : species + ",") {
+        if (ch == ',') {
+            if (!cur.empty()) req.species_ids.push_back(cur);
+            cur.clear();
+        } else {
+            cur.push_back(ch);
+        }
+    }
+    osp::WorkerTcpTransport transport(remote_cfg(host, port));
+    auto client = remote_client(transport, "cli-submitter");
+    const auto r = client.submit_inline(job_id, req, 0);
+    if (r.type == osp::MessageType::Ack) {
+        std::cout << "submitted " << job_id << "\n";
+        return 0;
+    }
+    std::cout << "submit rejected: " << reply_detail(r) << "\n";
+    return 1;
+}
+
+int run_worker_status(const std::string& host, int port, const std::string& job_id) {
+    osp::WorkerTcpTransport transport(remote_cfg(host, port));
+    auto client = remote_client(transport, "cli-submitter");
+    const auto r = client.status(job_id);
+    if (r.type != osp::MessageType::Ack) {
+        std::cout << "status rejected: " << reply_detail(r) << "\n";
+        return 1;
+    }
+    for (const auto& [k, v] : r.fields)
+        if (k != "Detail" && k != "_peer") std::cout << k << ": " << v << "\n";
+    return 0;
+}
+
 // Join a coordinator as a standby worker: hello heartbeats every 5 s so
 // the coordinator lists this host. Job execution stays with agents that
 // hold the payloads locally (the payload vault is process-local).
 int run_worker_join(const std::string& host, const std::string& port_text,
-                    const std::string& client_id, int beats) {
+                    const std::string& client_id, int beats,
+                    const std::string& runner) {
     int port = 0;
     try {
         port = std::stoi(port_text);
@@ -1164,6 +1248,31 @@ int run_worker_join(const std::string& host, const std::string& port_text,
     tc.allow_remote = true;
     tc.io_timeout = std::chrono::seconds(3);
     osp::WorkerTcpTransport transport(tc);
+    if (runner == "synthetic") {
+        // Execute claimed jobs (payloads arrive with the claim when the
+        // coordinator has payload transfer on) with the synthetic runner.
+        osp::PayloadVault local_vault;
+        osp::WorkerAgent agent(
+            [&transport](const osp::WorkerMessage& m) { return transport.send(m); },
+            worker_token_from_env(), client_id, local_vault,
+            osp::make_synthetic_engine_run());
+        std::cout << "worker " << client_id << " polling " << host << ":"
+                  << port << " (runner: synthetic)\n" << std::flush;
+        for (int n = 0; beats <= 0 || n < beats; ++n) {
+            const auto out = agent.poll_once();
+            if (out.had_work || out.detail.rfind("claim rejected", 0) == 0)
+                std::cout << out.detail << "\n" << std::flush;
+            if (beats > 0 && n + 1 >= beats) break;
+            if (!out.had_work)
+                std::this_thread::sleep_for(std::chrono::seconds(2));
+        }
+        return 0;
+    }
+    if (!runner.empty()) {
+        std::cerr << "unknown runner '" << runner
+                  << "' (supported: synthetic)\n";
+        return 2;
+    }
     osp::WorkerMessage hello;
     hello.type = osp::MessageType::Hello;
     hello.token = worker_token_from_env();
@@ -1559,17 +1668,58 @@ int main(int argc, char** argv) {
             print_compute_dispatch();
             return 0;
         }
+        if (a == "--geometry") {
+            // OSP-UI-02: optimise a SMILES structure (or the workbench
+            // starters with "starters") and print lengths/angles.
+            std::string what;
+            if (!next(what)) return 2;
+            std::vector<osp::Molecule> mols;
+            if (what == "starters") {
+                for (const auto& e : osp::make_synthetic_workbench_entries())
+                    mols.push_back(e.molecule);
+            } else {
+                osp::CodecSet codecs = osp::make_rdkit_codec_set().value_or(
+                    osp::make_fixture_codec_set());
+                osp::Workbench wb(codecs);
+                const auto st = wb.add_from_structure(what, osp::StructureFormat::Smiles,
+                                                      "cli:geometry");
+                if (st != osp::DecodeStatus::Ok) {
+                    std::cerr << "could not decode SMILES: " << osp::to_string(st) << "\n";
+                    return 1;
+                }
+                mols.push_back(wb.entries().front().molecule);
+            }
+            for (const auto& m : mols) {
+                std::cout << "== " << m.id << " (" << m.name << ")\n"
+                          << osp::format_geometry(osp::optimize_geometry(m));
+            }
+            std::cout << "provenance: " << osp::geometry_provenance() << "\n";
+            return 0;
+        }
         if (a == "--worker-serve") {
             std::string bind, port;
             if (!next(bind) || !next(port)) return 2;
-            return run_worker_serve(bind, port);
+            bool transfer = false;
+            if (i + 1 < argc && std::string_view(argv[i + 1]) == "--payload-transfer") {
+                transfer = true;
+                ++i;
+            }
+            return run_worker_serve(bind, port, transfer);
         }
         if (a == "--worker-join") {
-            std::string host, port, id, beats = "0";
+            std::string host, port, id, beats = "0", runner;
             if (!next(host) || !next(port) || !next(id)) return 2;
-            if (i + 1 < argc && std::string_view(argv[i + 1]) == "--beats") {
-                ++i;
-                if (!next(beats)) return 2;
+            while (i + 1 < argc) {
+                const std::string_view opt = argv[i + 1];
+                if (opt == "--beats") {
+                    ++i;
+                    if (!next(beats)) return 2;
+                } else if (opt == "--run") {
+                    ++i;
+                    if (!next(runner)) return 2;
+                } else {
+                    break;
+                }
             }
             int n = 0;
             try {
@@ -1577,7 +1727,21 @@ int main(int argc, char** argv) {
             } catch (const std::exception&) {
                 return 2;
             }
-            return run_worker_join(host, port, id, n);
+            return run_worker_join(host, port, id, n, runner);
+        }
+        if (a == "--worker-submit" || a == "--worker-status") {
+            std::string host, port, job;
+            if (!next(host) || !next(port) || !next(job)) return 2;
+            int p = 0;
+            try {
+                p = std::stoi(port);
+            } catch (const std::exception&) {
+                return 2;
+            }
+            if (a == "--worker-status") return run_worker_status(host, p, job);
+            std::string engine, method, species;
+            if (!next(engine) || !next(method) || !next(species)) return 2;
+            return run_worker_submit(host, p, job, engine, method, species);
         }
         if (a == "--worker-net-demo") {
             print_worker_net_demo();

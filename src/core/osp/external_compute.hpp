@@ -261,9 +261,14 @@ using ExternalRunner =
 // Validate one XYZ document: first line atom count, second line comment,
 // then one "<element> <x> <y> <z>" line per atom. Checks the count
 // matches, elements are allowlisted, coordinates parse as doubles, and
-// the atom count is within [1, 20]. Empty result == acceptable.
+// the atom count is within [1, max_atoms]. Empty result == acceptable.
+// The default (20) covers the benchmark/worker inputs; OSP-ENGINE-05 lets
+// xtb optimisations of the user's own drawn molecules use up to
+// kMaxXyzAtomsDrawn atoms (hydrogens included).
+inline constexpr int kMaxXyzAtomsDefault = 20;
+inline constexpr int kMaxXyzAtomsDrawn = 1000;
 [[nodiscard]] std::vector<ExternalIssue> validate_xyz(
-    std::string_view xyz);
+    std::string_view xyz, int max_atoms = kMaxXyzAtomsDefault);
 
 // Format a charge/spin pair the way engine configs record it, e.g.
 // "0 / singlet". Multiplicity 1..5 maps to singlet..quintet.
@@ -307,6 +312,8 @@ struct XtbConfig {
     std::string request_id;
     long long timeout_ms{kDefaultRunnerTimeoutMs};
     std::string scratch_root{"build/osp-scratch"};
+    // OSP-ENGINE-05: XYZ atom limit for this run (1..kMaxXyzAtomsDrawn).
+    int max_atoms{kMaxXyzAtomsDefault};
 };
 
 [[nodiscard]] std::vector<std::string> xtb_allowed_methods();

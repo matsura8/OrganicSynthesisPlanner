@@ -591,3 +591,50 @@ TEST_CASE(relax_geometry_heals_a_perturbed_start) {
     for (const auto& b : r.bonds) CHECK(std::fabs(b.length - b.ideal) < 0.02);
     CHECK(!relax_geometry(m, {{0, 0, 0}}).ok);
 }
+
+// ---------- OSP-ENGINE-05: atom limit for drawn molecules ----------
+
+TEST_CASE(xyz_atom_limit_default_20_drawn_1000) {
+    auto chain_xyz = [](int n) {
+        std::string s = std::to_string(n) + "\nchain\n";
+        for (int i = 0; i < n; ++i) s += "C 0 0 " + std::to_string(1.5 * i) + "\n";
+        return s;
+    };
+    CHECK(validate_xyz(chain_xyz(20)).empty());
+    CHECK(!validate_xyz(chain_xyz(21)).empty());  // benchmark/worker default unchanged
+    CHECK(validate_xyz(chain_xyz(21), kMaxXyzAtomsDrawn).empty());
+    CHECK(validate_xyz(chain_xyz(1000), kMaxXyzAtomsDrawn).empty());
+    const auto too_big = validate_xyz(chain_xyz(1001), kMaxXyzAtomsDrawn);
+    CHECK(!too_big.empty());
+    CHECK(too_big.front().message.find("this molecule has 1001") != std::string::npos);
+
+    XtbConfig cfg;
+    cfg.xyz = chain_xyz(21);
+    cfg.species_id = "bench-chain";
+    cfg.request_id = "limit-req";
+    CHECK(!validate_xtb_config(cfg).empty());  // default limit 20
+    cfg.max_atoms = kMaxXyzAtomsDrawn;
+    CHECK(validate_xtb_config(cfg).empty());
+    cfg.max_atoms = kMaxXyzAtomsDrawn + 1;
+    CHECK(!validate_xtb_config(cfg).empty());
+}
+
+TEST_CASE(drawn_molecules_over_20_atoms_are_accepted_for_xtb) {
+    // Cycloheptane: 7 C + 14 H = 21 atoms (refused before OSP-ENGINE-05).
+    std::vector<std::tuple<int, int, BondOrder>> seven;
+    for (int i = 0; i < 7; ++i) seven.push_back({i, (i + 1) % 7, BondOrder::Single});
+    const auto prep = prepare_xtb_input(heavy_chain({"C", "C", "C", "C", "C", "C", "C"}, seven));
+    CHECK(prep.ok);
+    CHECK_EQ(prep.molecule.atoms.size(), 21u);
+    // Hexadecane C16H34 (50 atoms) is fine; a C340 chain with H (1022) is
+    // refused by the cheap size check before any start geometry is built.
+    std::vector<std::string> c16(16, "C"), c340(340, "C");
+    std::vector<std::tuple<int, int, BondOrder>> b16, b340;
+    for (int i = 0; i + 1 < 16; ++i) b16.push_back({i, i + 1, BondOrder::Single});
+    for (int i = 0; i + 1 < 340; ++i) b340.push_back({i, i + 1, BondOrder::Single});
+    CHECK(prepare_xtb_input(heavy_chain(c16, b16)).ok);
+    const auto huge = prepare_xtb_input(heavy_chain(c340, b340));
+    CHECK(!huge.ok);
+    CHECK(huge.detail.find("[1, 1000]") != std::string::npos);
+    CHECK(huge.detail.find("1022") != std::string::npos);
+}

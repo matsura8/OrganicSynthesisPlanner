@@ -784,6 +784,23 @@ XtbPrepared prepare_xtb_input(const Molecule& drawn, std::string method) {
             return out;
         }
     out.molecule = with_explicit_hydrogens(drawn, check);
+    // Cheap checks first: size and elements decide before the (O(N^2))
+    // force-field start geometry is built.
+    if (out.molecule.atoms.size() > static_cast<std::size_t>(kMaxXyzAtomsDrawn)) {
+        out.detail = "xtb cannot take this molecule: xyz.count: atom count must be an integer "
+                     "within [1, " + std::to_string(kMaxXyzAtomsDrawn) + "] (this molecule has " +
+                     std::to_string(out.molecule.atoms.size()) + " including hydrogens)";
+        return out;
+    }
+    for (const auto& a : out.molecule.atoms) {
+        std::string e = a.element;
+        if (!e.empty() && e[0] >= 'a' && e[0] <= 'z') e[0] = static_cast<char>(e[0] - 32);
+        if (!is_allowlisted_xyz_element(e)) {
+            out.detail = "xtb cannot take this molecule: element '" + a.element + "' at a" +
+                         std::to_string(a.index) + " is outside the xtb input allowlist (H, C, N, O)";
+            return out;
+        }
+    }
     int electrons = 0;
     for (const auto& a : out.molecule.atoms) {
         out.charge += a.formal_charge;
@@ -806,6 +823,7 @@ XtbPrepared prepare_xtb_input(const Molecule& drawn, std::string method) {
     cfg.xyz = geometry_to_xyz(out.start, "osp start geometry");
     cfg.species_id = out.id;
     cfg.request_id = "xtb-opt-" + out.id;
+    cfg.max_atoms = kMaxXyzAtomsDrawn;  // user's own drawn molecule
     if (const auto issues = validate_xtb_config(cfg); !issues.empty()) {
         out.detail = "xtb cannot take this molecule: " + issues.front().field + ": " +
                      issues.front().message;
@@ -838,6 +856,7 @@ XtbOptResult run_xtb_optimisation(const XtbPrepared& prep, const std::string& st
     cfg.xyz = start_xyz;
     cfg.species_id = prep.id;
     cfg.request_id = "xtb-opt-" + prep.id;
+    cfg.max_atoms = kMaxXyzAtomsDrawn;  // user's own drawn molecule
     cfg.timeout_ms = opt.timeout_ms;
     cfg.scratch_root = opt.scratch_root;
     if (const auto issues = validate_xtb_config(cfg); !issues.empty()) {

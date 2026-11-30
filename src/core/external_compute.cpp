@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "core/osp/external_compute.hpp"
 
+#include <algorithm>
+
 #include <cmath>
 #include <sstream>
 
@@ -603,7 +605,7 @@ bool is_allowlisted_xyz_element(std::string_view element) noexcept {
            element == "O";
 }
 
-std::vector<ExternalIssue> validate_xyz(std::string_view xyz) {
+std::vector<ExternalIssue> validate_xyz(std::string_view xyz, int max_atoms) {
     std::vector<ExternalIssue> issues;
     if (xyz.empty()) {
         issues.push_back({"xyz", "XYZ document must be non-empty"});
@@ -628,9 +630,14 @@ std::vector<ExternalIssue> validate_xyz(std::string_view xyz) {
     } catch (...) {
         natoms = -1;
     }
-    if (natoms < 1 || natoms > 20) {
+    if (max_atoms < 1) max_atoms = kMaxXyzAtomsDefault;
+    if (natoms < 1 || natoms > max_atoms) {
         issues.push_back({"xyz.count",
-                          "atom count must be an integer within [1, 20]"});
+                          "atom count must be an integer within [1, " +
+                              std::to_string(max_atoms) + "] (this molecule has " +
+                              (natoms < 0 ? std::string("an invalid count")
+                                          : std::to_string(natoms)) +
+                              ")"});
         return issues;
     }
     // Atom lines follow the comment line; a single trailing empty line is
@@ -811,7 +818,11 @@ std::vector<ExternalIssue> validate_xtb_config(const XtbConfig& cfg) {
                           "xtb solvent '" + cfg.solvent + "' not allowlisted "
                           "(allowed: " + join_allowed(xtb_allowed_solvents()) +
                               ")"});
-    for (const auto& e : validate_xyz(cfg.xyz)) issues.push_back(e);
+    if (cfg.max_atoms < 1 || cfg.max_atoms > kMaxXyzAtomsDrawn)
+        issues.push_back({"max_atoms", "max_atoms must be within [1, " +
+                                           std::to_string(kMaxXyzAtomsDrawn) + "]"});
+    for (const auto& e : validate_xyz(cfg.xyz, std::clamp(cfg.max_atoms, 1, kMaxXyzAtomsDrawn)))
+        issues.push_back(e);
     check_ids(issues, cfg.species_id, cfg.request_id);
     if (cfg.timeout_ms < 0 || cfg.timeout_ms > kMaxRunnerTimeoutMs)
         issues.push_back({"timeout_ms",

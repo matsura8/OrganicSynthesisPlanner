@@ -151,7 +151,8 @@ struct XtbOptResult {
 
 // Optimise a drawn molecule with xtb: structure check (errors refuse),
 // implicit H made explicit, a deterministic force-field start geometry,
-// the core XYZ allowlist (H/C/N/O, <= 20 atoms), total charge from formal
+// the core XYZ allowlist (H/C/N/O, <= 1000 atoms incl. H for drawn molecules;
+// worker/benchmark inputs keep the 20-atom default), total charge from formal
 // charges and multiplicity from electron parity, then `xtb --opt` in an
 // isolated scratch directory with a hard timeout. Only a converged run is
 // returned as ok; the final geometry comes from xtbopt.xyz.

@@ -137,9 +137,9 @@ graph into a 3D geometry with realistic bond lengths and angles:
   used by the canvas. Strained rings report their deviation honestly
   (cyclopropane stays at 60 deg); cyclohexane relaxes to a 109.5 deg chair.
 
-The Drawing tab re-optimises after every edit when "Auto-optimise
-geometry" is on (default) and lists all bond lengths and angles; the CLI
-prints the same report with `osp_cli --geometry <SMILES|starters>`.
+In the Drawing tab this estimate is used only when xtb is unavailable or
+fails after "Done" (see OSP-ENGINE-05 below); the CLI prints the same report
+with `osp_cli --geometry <SMILES|starters>`.
 Heavy atoms are used as drawn (no implicit hydrogens). This is an estimate
 for display and teaching, not a quantum-chemical optimisation.
 
@@ -173,14 +173,15 @@ summary and errors/warnings appear in workbench validation. CLI:
 
 ## xtb geometry optimisation of drawn molecules (OSP-ENGINE-02)
 
-The Drawing tab's "Optimise with xtb" button (and `osp_cli --xtb-opt
+The Drawing tab's "Done" button (and `osp_cli --xtb-opt
 <SMILES|starter-id> [gfn1|gfn2]`) runs a real xtb geometry optimisation
 (`engines/osp/xtb_runner.hpp`, `optimize_with_xtb`):
 
 1. The structure check must pass (errors are reported instead of running).
 2. Implicit hydrogens become explicit atoms (`with_explicit_hydrogens`).
 3. The built-in force field supplies a deterministic start geometry.
-4. The core XYZ allowlist applies (H, C, N, O; at most 20 atoms incl. H);
+4. The core XYZ allowlist applies (H, C, N, O; at most 1000 atoms incl. H
+   for drawn molecules, see OSP-ENGINE-05);
    total charge comes from formal charges and the multiplicity from the
    electron count (odd -> doublet).
 5. `xtb input.xyz --gfn 2 --opt` runs in an isolated scratch directory with
@@ -202,7 +203,7 @@ executable once and remembers it.
 ## Conformer search with xtb (OSP-ENGINE-03)
 
 A single xtb optimisation finds the minimum nearest its start. With
-"Search conformers" ticked (default) the Drawing tab's "Optimise with xtb"
+"Search conformers" ticked (default) the Drawing tab's "Done"
 (and `osp_cli --xtb-conformers <SMILES|starter-id> [gfn1|gfn2] [--max N]`)
 looks for the lowest-energy shape instead (`search_conformers_xtb`):
 
@@ -256,5 +257,32 @@ reported ("N rearranged (discarded)" plus the first reasons).
 Checks on Windows (xtb 6.8.0, GFN2): cyclohexane chair lowest, twist-boat
 +22.5 kJ/mol (literature about 23); cyclohexanol 5 minima with the two
 ring-opened results discarded; THF pseudorotation minima within 0.2 kJ/mol.
-Ring sizes above the core XYZ limit (20 atoms including H, e.g. cycloheptane
-C7H14 or methylcyclohexane) are refused before xtb runs.
+Since OSP-ENGINE-05 larger rings work too: cycloheptane (21 atoms) chair
+lowest with a second minimum +14.6 kJ/mol; methylcyclohexane (21 atoms)
+searched in 1.8 s.
+
+## Done button, calculated geometry and atom limit (OSP-ENGINE-05)
+
+Nothing is recalculated while drawing: the canvas shows the plain drawing
+layout until "Done - optimise geometry" is pressed. Done then
+
+1. refuses with the first structure error if the check finds one;
+2. optimises the drawing with xtb in the background (with "Search
+   conformers" ticked: the rotor + ring-pucker search; otherwise a single
+   optimisation), hydrogens added automatically;
+3. shows the calculated geometry - the table column reads "Calculated
+   (xtb)" with the reference value beside it for comparison;
+4. falls back to the reference-data estimate (column "Estimate") only when
+   xtb is not found or fails, and says why. "Locate xtb..." appears when xtb
+   is not on PATH/OSP_XTB.
+
+Editing the molecule afterwards returns to the drawing layout with "Edited
+since the last optimisation - press Done to optimise again".
+
+Atom limit: drawn molecules may have up to 1000 atoms including hydrogens
+(`kMaxXyzAtomsDrawn`, per-run `XtbConfig::max_atoms`); worker, benchmark and
+recipe inputs keep the 20-atom default. Size and elements (H, C, N, O) are
+checked before any start geometry is built. The xtb time limit scales with
+size (5 min + 3 s per atom). Large molecules are slow: a single GFN2
+optimisation of hexadecane (50 atoms) needed 97 cycles, and conformer
+searches multiply that by the number of starts.

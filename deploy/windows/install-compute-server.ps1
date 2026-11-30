@@ -8,8 +8,9 @@
 #
 # What it does:
 #  * creates a random join token in %ProgramData%\OrganicSynthesisPlanner\compute\
-#    worker-token (only Administrators and SYSTEM can read it) unless one
-#    exists - the token never appears on a command line or in this repo;
+#    worker-token (only Administrators and SYSTEM can read it, plus any
+#    -AllowUser accounts - e.g. yours, so the app can load it to connect)
+#    unless one exists - the token never appears on a command line or in this repo;
 #  * registers the scheduled task "OSP Compute Server" (SYSTEM, at startup,
 #    restarts on failure) running
 #      osp_cli --worker-serve 0.0.0.0 <Port> --payload-transfer --announce
@@ -21,6 +22,7 @@ param(
     [int]$Port = 7411,
     [string]$Name = $env:COMPUTERNAME.ToLower(),
     [string]$OspCli = "$env:ProgramFiles\OrganicSynthesisPlanner\bin\osp_cli.exe",
+    [string[]]$AllowUser = @(),
     [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
@@ -59,6 +61,10 @@ $acl = New-Object Security.AccessControl.FileSecurity
 $acl.SetAccessRuleProtection($true, $false)
 foreach ($who in 'BUILTIN\Administrators', 'NT AUTHORITY\SYSTEM') {
     $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($who, 'FullControl', 'Allow')))
+}
+foreach ($who in $AllowUser) {
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($who, 'Read', 'Allow')))
+    Write-Output "token readable by $who (the app loads it automatically for that account)"
 }
 Set-Acl -Path $tokenFile -AclObject $acl
 

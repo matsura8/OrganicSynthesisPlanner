@@ -1201,7 +1201,15 @@ int main(int argc, char** argv) {
     aiForm->addRow(QStringLiteral("Status:"), aiState);
     auto* aiModel = make_status();
     aiForm->addRow(QStringLiteral("Server model:"), aiModel);
-    serversLayout->addWidget(aiBox);
+    // OSP-COMPUTE-05: AI and computation servers on separate sub-tabs so the
+    // computation roster and discovery tables get the full height.
+    auto* serverModes = new QTabWidget();
+    serversLayout->addWidget(serverModes, 1);
+    auto* aiPage = new QWidget();
+    auto* aiPageLayout = new QVBoxLayout(aiPage);
+    aiPageLayout->addWidget(aiBox);
+    aiPageLayout->addStretch();
+    serverModes->addTab(aiPage, QStringLiteral("AI server"));
 
     // ---- Computation server (worker coordinator) ----
     auto* compBox = new QGroupBox(QStringLiteral("Computation server (distributed tasks)"));
@@ -1212,7 +1220,17 @@ int main(int argc, char** argv) {
             .toString());
     auto* compPort = new QSpinBox();
     compPort->setRange(1, 65535);
-    compPort->setValue(settings.value(QStringLiteral("compute/port"), 47000).toInt());
+    {
+        int port = settings.value(QStringLiteral("compute/port"), 7411).toInt();
+        if (port == 47000) port = 7411;  // old default before OSP-COMPUTE-05
+        compPort->setValue(port);
+    }
+    // OSP-COMPUTE-05: coordinators heard on the local network (always listening).
+    auto* compServers = new QComboBox();
+    compServers->setPlaceholderText(QStringLiteral("listening for computation servers..."));
+    compServers->setToolTip(QStringLiteral("Coordinators announcing themselves on UDP 47811; choose one to "
+                                           "fill in the host and port"));
+    compForm->addRow(QStringLiteral("On this network:"), compServers);
     auto* compAddrRow = new QHBoxLayout();
     compAddrRow->addWidget(compHost, 1);
     compAddrRow->addWidget(new QLabel(QStringLiteral("Port:")));
@@ -1220,8 +1238,16 @@ int main(int argc, char** argv) {
     compForm->addRow(QStringLiteral("Host:"), compAddrRow);
     auto* compToken = new QLineEdit();
     compToken->setEchoMode(QLineEdit::Password);
-    compToken->setPlaceholderText(QStringLiteral("shared OSP_WORKER_TOKEN"));
-    compForm->addRow(QStringLiteral("Token:"), compToken);
+    compToken->setPlaceholderText(QStringLiteral("join token (loaded automatically when this computer can read it)"));
+    auto* compTokenBtn = new QPushButton(QStringLiteral("Token file..."));
+    compTokenBtn->setToolTip(QStringLiteral("Read the join token from a file (e.g. the coordinator's "
+                                            "worker-token); it is never saved by the app"));
+    auto* compTokenRow = new QHBoxLayout();
+    compTokenRow->addWidget(compToken, 1);
+    compTokenRow->addWidget(compTokenBtn);
+    compForm->addRow(QStringLiteral("Token:"), compTokenRow);
+    auto* compTokenNote = make_note();
+    compForm->addRow(QString(), compTokenNote);
     auto* compId = new QLineEdit(
         settings.value(QStringLiteral("compute/client_id"),
                        QStringLiteral("osp-gui@") + QSysInfo::machineHostName())
@@ -1305,12 +1331,13 @@ int main(int argc, char** argv) {
     jobsLayout->addWidget(jobsTable, 1);
     compLayout->addWidget(jobsBox, 1);
     compLayout->addWidget(make_note(QStringLiteral(
-        "Start a coordinator: osp_cli --worker-serve 0.0.0.0 47000 "
-        "--payload-transfer (set OSP_WORKER_TOKEN first). Each worker machine "
-        "runs jobs with: osp_cli --worker-join <host> 47000 <name> --run xtb "
-        "(real xtb; set OSP_XTB or put xtb on PATH) or --run synthetic. No "
-        "TLS - use a trusted network or an SSH tunnel.")));
-    serversLayout->addWidget(compBox, 1);
+        "Coordinator: deploy\\windows\\install-compute-server.ps1 (or osp_cli --worker-serve 0.0.0.0 7411 "
+        "--payload-transfer --announce --token-file <file>). Runners: osp_cli --runner --token-file <file>, "
+        "the Docker image in docker/runner, or deploy\\windows\\install-runner.ps1 - they find the coordinator "
+        "on the local network. No TLS - use a trusted network or a tunnel. See docs/RUNNER-DOCKER.md.")));
+    serverModes->addTab(compBox, QStringLiteral("Computation server"));
+    clientsTable->setMinimumHeight(110);
+    discTable->setMinimumHeight(110);
     tabs->addTab(serversTab, QStringLiteral("Servers"));
 
     // =====================================================================
@@ -2727,6 +2754,47 @@ int main(int argc, char** argv) {
         else
             compTimer->stop();
     };
+    auto fill_disc = [&](const std::vector<osp::DiscoveredRunner>& found, bool from_coordinator) {
+        discTable->setRowCount(static_cast<int>(found.size()));
+        int dr = 0;
+        for (const auto& d : found) {
+            const auto caps = osp::parse_capabilities(d.capabilities);
+            auto cap = [&](const char* k) {
+                const auto it = caps.find(k);
+                return it == caps.end() ? QString() : QString::fromStdString(it->second);
+            };
+            const bool has_cuda = cap("cuda") == QStringLiteral("1");
+            auto* cuda = new QTableWidgetItem(QString::fromStdString(osp::describe_cuda(caps)));
+            if (has_cuda) cuda->setBackground(QColor(0xd8, 0xf5, 0xd0));
+            const QString system = cap("os") + (cap("container") == QStringLiteral("1")
+                                                    ? QStringLiteral(" (container)")
+                                                    : QString());
+            discTable->setItem(dr, 0, new QTableWidgetItem(QString::fromStdString(d.runner_id)));
+            discTable->setItem(dr, 1, new QTableWidgetItem(QString::fromStdString(d.address)));
+            discTable->setItem(dr, 2, cuda);
+            discTable->setItem(dr, 3, new QTableWidgetItem(cap("cpus")));
+            discTable->setItem(dr, 4, new QTableWidgetItem(cap("engines")));
+            discTable->setItem(dr, 5, new QTableWidgetItem(system));
+            discTable->setItem(dr, 6, new QTableWidgetItem(
+                d.joined.empty() ? QStringLiteral("not joined")
+                                 : QStringLiteral("working for %1").arg(QString::fromStdString(d.joined))));
+            discTable->setItem(dr, 7, new QTableWidgetItem(
+                d.seconds_since_seen <= 1 ? QStringLiteral("just now")
+                                          : QStringLiteral("%1 s ago").arg(d.seconds_since_seen)));
+            ++dr;
+        }
+        fit_columns(discTable);
+        const auto with_cuda = std::count_if(found.begin(), found.end(), [](const auto& d) {
+            const auto c = osp::parse_capabilities(d.capabilities);
+            return c.count("cuda") && c.at("cuda") == "1";
+        });
+        discBox->setTitle(QStringLiteral("Discovered on this network - %1 runner(s), %2 with CUDA%3")
+                              .arg(found.size())
+                              .arg(with_cuda)
+                              .arg(from_coordinator ? QString()
+                                                    : QStringLiteral(" (heard by this app; connect for the "
+                                                                     "coordinator's full list)")));
+    };
     auto refresh_compute = [&] {
         osp::WorkerTcpTransport::Config tc;
         tc.host = compHost->text().trimmed().toStdString();
@@ -2792,44 +2860,7 @@ int main(int argc, char** argv) {
             ++row;
         }
         fit_columns(clientsTable);
-        {
-            const auto found = osp::decode_discovered_reply(reply);
-            discTable->setRowCount(static_cast<int>(found.size()));
-            int dr = 0;
-            for (const auto& d : found) {
-                const auto caps = osp::parse_capabilities(d.capabilities);
-                auto cap = [&](const char* k) {
-                    const auto it = caps.find(k);
-                    return it == caps.end() ? QString() : QString::fromStdString(it->second);
-                };
-                const bool has_cuda = cap("cuda") == QStringLiteral("1");
-                auto* cuda = new QTableWidgetItem(QString::fromStdString(osp::describe_cuda(caps)));
-                if (has_cuda) cuda->setBackground(QColor(0xd8, 0xf5, 0xd0));
-                const QString system = cap("os") + (cap("container") == QStringLiteral("1")
-                                                        ? QStringLiteral(" (container)")
-                                                        : QString());
-                discTable->setItem(dr, 0, new QTableWidgetItem(QString::fromStdString(d.runner_id)));
-                discTable->setItem(dr, 1, new QTableWidgetItem(QString::fromStdString(d.address)));
-                discTable->setItem(dr, 2, cuda);
-                discTable->setItem(dr, 3, new QTableWidgetItem(cap("cpus")));
-                discTable->setItem(dr, 4, new QTableWidgetItem(cap("engines")));
-                discTable->setItem(dr, 5, new QTableWidgetItem(system));
-                discTable->setItem(dr, 6, new QTableWidgetItem(
-                    d.joined.empty() ? QStringLiteral("not joined")
-                                     : QStringLiteral("working for %1").arg(QString::fromStdString(d.joined))));
-                discTable->setItem(dr, 7, new QTableWidgetItem(
-                    d.seconds_since_seen <= 1 ? QStringLiteral("just now")
-                                              : QStringLiteral("%1 s ago").arg(d.seconds_since_seen)));
-                ++dr;
-            }
-            fit_columns(discTable);
-            discBox->setTitle(QStringLiteral("Discovered on this network - %1 runner(s), %2 with CUDA")
-                                  .arg(found.size())
-                                  .arg(std::count_if(found.begin(), found.end(), [](const auto& d) {
-                                      const auto c = osp::parse_capabilities(d.capabilities);
-                                      return c.count("cuda") && c.at("cuda") == "1";
-                                  })));
-        }
+        fill_disc(osp::decode_discovered_reply(reply), true);
         const auto jobs = osp::decode_jobs_reply(reply);
         jobsTable->setRowCount(static_cast<int>(jobs.size()));
         int jr = 0;
@@ -2881,63 +2912,168 @@ int main(int argc, char** argv) {
         refresh_compute();
         QApplication::restoreOverrideCursor();
     });
-    // Find servers: listen for coordinator beacons for a few seconds.
-    auto beacons = std::make_shared<std::vector<std::pair<std::string, int>>>();
-    auto beacons_mu = std::make_shared<std::mutex>();
-    auto beacon_listener = std::make_shared<std::unique_ptr<osp::DiscoveryListener>>();
-    auto beacon_clock = std::make_shared<QElapsedTimer>();
-    auto beaconTimer = new QTimer(&window);
-    beaconTimer->setInterval(300);
-    QObject::connect(findServersBtn, &QPushButton::clicked, [&] {
+    // OSP-COMPUTE-05: always-on discovery listener. Coordinators fill the
+    // "On this network" list (best LAN address first); runners fill the
+    // Discovered table while not connected.
+    struct HeardPeer {
+        std::string address, caps, joined;
+        int port{0};
+        std::chrono::steady_clock::time_point seen{};
+    };
+    auto heard_mu = std::make_shared<std::mutex>();
+    auto heard_servers = std::make_shared<std::map<std::string, HeardPeer>>();
+    auto heard_runners = std::make_shared<std::map<std::string, HeardPeer>>();
+    auto addr_rank = [](const std::string& ip) {
+        if (ip.rfind("192.168.", 0) == 0) return 0;
+        if (ip.rfind("10.", 0) == 0) return 1;
+        if (ip.rfind("127.", 0) == 0) return 4;
+        if (ip.rfind("172.", 0) == 0) {
+            const int second = std::atoi(ip.c_str() + 4);
+            if (second >= 16 && second <= 31) return 3;  // Hyper-V, WSL, Docker networks
+        }
+        return 2;
+    };
+    auto gui_listener = std::make_shared<osp::DiscoveryListener>(
+        osp::DiscoveryListener::Config{},
+        [heard_mu, heard_servers, heard_runners, addr_rank](const osp::DiscoveryAnnouncement& a,
+                                                            const std::string& from) {
+            std::lock_guard<std::mutex> l(*heard_mu);
+            const auto now = std::chrono::steady_clock::now();
+            if (a.kind == "server") {
+                HeardPeer& p = (*heard_servers)[a.id];
+                const bool stale = now - p.seen > std::chrono::seconds(20);
+                if (p.address.empty() || stale || addr_rank(from) <= addr_rank(p.address)) p.address = from;
+                p.port = a.port;
+                p.seen = now;
+            } else {
+                HeardPeer& p = (*heard_runners)[a.id];
+                p.address = from;
+                p.caps = a.caps;
+                p.joined = a.joined;
+                p.seen = now;
+            }
+        });
+    const bool listening = gui_listener->start();
+    auto auto_filled = std::make_shared<bool>(false);
+    auto auto_connect_tried = std::make_shared<bool>(false);
+    auto refresh_heard = [&] {
+        std::vector<std::pair<std::string, HeardPeer>> servers;
+        std::vector<osp::DiscoveredRunner> runners;
         {
-            std::lock_guard<std::mutex> l(*beacons_mu);
-            beacons->clear();
+            std::lock_guard<std::mutex> l(*heard_mu);
+            const auto now = std::chrono::steady_clock::now();
+            for (const auto& [id, p] : *heard_servers)
+                if (now - p.seen < std::chrono::seconds(30)) servers.emplace_back(id, p);
+            for (const auto& [id, p] : *heard_runners) {
+                const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - p.seen).count();
+                if (age < 60) runners.push_back({id, p.address, p.caps, p.joined, age});
+            }
         }
-        *beacon_listener = std::make_unique<osp::DiscoveryListener>(
-            osp::DiscoveryListener::Config{},
-            [beacons, beacons_mu](const osp::DiscoveryAnnouncement& a, const std::string& from) {
-                if (a.kind != "server") return;
-                std::lock_guard<std::mutex> l(*beacons_mu);
-                for (const auto& b : *beacons)
-                    if (b.first == from && b.second == a.port) return;
-                beacons->emplace_back(from, a.port);
-            });
-        if (!(*beacon_listener)->start()) {
-            report(compState, QStringLiteral("Cannot listen for servers: %1")
-                                  .arg(QString::fromStdString((*beacon_listener)->last_error())));
-            beacon_listener->reset();
-            return;
+        const QString keep = compServers->currentData().toString();
+        compServers->blockSignals(true);
+        compServers->clear();
+        for (const auto& [id, p] : servers)
+            compServers->addItem(QStringLiteral("%1 - %2:%3")
+                                     .arg(QString::fromStdString(id), QString::fromStdString(p.address))
+                                     .arg(p.port),
+                                 QStringLiteral("%1:%2").arg(QString::fromStdString(p.address)).arg(p.port));
+        // With a placeholder set, Qt 6 does not select the first item added.
+        if (const int k = compServers->findData(keep); k >= 0) compServers->setCurrentIndex(k);
+        else if (compServers->count() > 0) compServers->setCurrentIndex(0);
+        compServers->blockSignals(false);
+        if (!listening)
+            compServers->setPlaceholderText(QStringLiteral("cannot listen on UDP 47811 (in use or blocked)"));
+        else if (servers.empty())
+            compServers->setPlaceholderText(QStringLiteral("no computation server heard yet"));
+        // Fill host/port from the first coordinator heard, once, unless the
+        // user already chose an address that is not the old default.
+        if (!*auto_filled && !servers.empty() && !*comp_connected) {
+            *auto_filled = true;
+            const QString host = compHost->text().trimmed();
+            if (host.isEmpty() || host == QStringLiteral("127.0.0.1") || host == QStringLiteral("localhost")) {
+                compHost->setText(QString::fromStdString(servers.front().second.address));
+                compPort->setValue(servers.front().second.port);
+            }
         }
-        findServersBtn->setEnabled(false);
-        report(compState, QStringLiteral("Listening for computation servers on the local network..."));
-        beacon_clock->start();
-        beaconTimer->start();
+        if (!*comp_connected) fill_disc(runners, false);
+        // Connect automatically once when a server is known and the token was
+        // loaded from this computer.
+        if (!*auto_connect_tried && !*comp_connected && !servers.empty() && !compToken->text().isEmpty()) {
+            *auto_connect_tried = true;
+            refresh_compute();
+        }
+    };
+    auto heardTimer = new QTimer(&window);
+    heardTimer->setInterval(2000);
+    QObject::connect(heardTimer, &QTimer::timeout, [&] { refresh_heard(); });
+    heardTimer->start();
+    QObject::connect(compServers, &QComboBox::activated, [&](int index) {
+        const QString v = compServers->itemData(index).toString();
+        const int colon = v.lastIndexOf(QLatin1Char(':'));
+        if (colon <= 0) return;
+        compHost->setText(v.left(colon));
+        compPort->setValue(v.mid(colon + 1).toInt());
     });
-    QObject::connect(beaconTimer, &QTimer::timeout, [&] {
-        std::vector<std::pair<std::string, int>> got;
-        {
-            std::lock_guard<std::mutex> l(*beacons_mu);
-            got = *beacons;
+    QObject::connect(findServersBtn, &QPushButton::clicked, [&] {
+        refresh_heard();
+        report(compState, compServers->count() > 0
+                              ? QStringLiteral("%1 computation server(s) on this network - choose one, then Connect.")
+                                    .arg(compServers->count())
+                              : QStringLiteral("No computation server announced itself yet (it must run with "
+                                               "--announce, and UDP 47811 must be allowed)."));
+    });
+    // Token: load it from this computer when readable (never saved by the app).
+    auto load_token_file = [&](const QString& path, bool quiet) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) {
+            if (!quiet)
+                compTokenNote->setText(QStringLiteral("Cannot read %1 (only administrators can read the "
+                                                      "coordinator's token).").arg(path));
+            return false;
         }
-        if (got.empty() && beacon_clock->elapsed() < 7000) return;
-        beaconTimer->stop();
-        if (*beacon_listener) (*beacon_listener)->stop();
-        beacon_listener->reset();
-        findServersBtn->setEnabled(true);
-        if (got.empty()) {
-            report(compState, QStringLiteral("No computation server announced itself (start it with "
-                                             "--announce, and allow UDP 47811 through the firewall)."));
-            return;
+        const QString token = QString::fromUtf8(f.readLine()).trimmed();
+        if (token.isEmpty()) return false;
+        compToken->setText(token);
+        compTokenNote->setText(QStringLiteral("Token loaded from %1.").arg(QDir::toNativeSeparators(path)));
+        return true;
+    };
+    {
+        QStringList candidates;
+        const QString env_file = qEnvironmentVariable("OSP_WORKER_TOKEN_FILE");
+        if (!env_file.isEmpty()) candidates << env_file;
+#ifdef _WIN32
+        const QString pd = qEnvironmentVariable("ProgramData", QStringLiteral("C:\\ProgramData"));
+        candidates << pd + QStringLiteral("\\OrganicSynthesisPlanner\\compute\\worker-token")
+                   << pd + QStringLiteral("\\OrganicSynthesisPlanner\\runner\\worker-token");
+#endif
+        candidates << QDir::homePath() + QStringLiteral("/.config/osp/worker-token");
+        bool loaded = false;
+        if (const QString env_token = qEnvironmentVariable("OSP_WORKER_TOKEN"); !env_token.isEmpty()) {
+            compToken->setText(env_token);
+            compTokenNote->setText(QStringLiteral("Token taken from OSP_WORKER_TOKEN."));
+            loaded = true;
         }
-        compHost->setText(QString::fromStdString(got.front().first));
-        compPort->setValue(got.front().second);
-        QStringList all;
-        for (const auto& [h, p] : got) all << QStringLiteral("%1:%2").arg(QString::fromStdString(h)).arg(p);
-        report(compState, QStringLiteral("Found %1 - enter the token and Connect.").arg(all.join(QStringLiteral(", "))));
+        for (const QString& c : candidates) {
+            if (loaded) break;
+            if (QFileInfo::exists(c)) {
+                loaded = load_token_file(c, true);
+                if (!loaded)
+                    compTokenNote->setText(
+                        QStringLiteral("This computer runs a coordinator, but its token (%1) is readable by "
+                                       "administrators only. Use Token file... with a copy, or rerun "
+                                       "install-compute-server.ps1 with -AllowUser <your account>.")
+                            .arg(QDir::toNativeSeparators(c)));
+            }
+        }
+    }
+    QObject::connect(compTokenBtn, &QPushButton::clicked, [&] {
+        const QString f = QFileDialog::getOpenFileName(&window, QStringLiteral("Join token file"));
+        if (!f.isEmpty()) load_token_file(f, false);
     });
     QObject::connect(compDisconnectBtn, &QPushButton::clicked, [&] {
         set_comp_connected(false);
         discTable->setRowCount(0);
+        *auto_connect_tried = true;  // no automatic reconnect after an explicit Disconnect
         clientsTable->setRowCount(0);
         jobsTable->setRowCount(0);
         report(compState, QStringLiteral("Disconnected."));

@@ -170,8 +170,10 @@ std::vector<GpuInfo> query_nvidia_gpus(const std::string& scratch_root) {
 CapabilityMap detect_runner_capabilities(const RunnerProbeOptions& opt) {
     CapabilityMap caps;
     caps["host"] = hostname();
-#ifdef _WIN32
+#if defined(_WIN32)
     caps["os"] = "windows";
+#elif defined(__APPLE__)
+    caps["os"] = "macos";
 #else
     caps["os"] = "linux";
 #endif

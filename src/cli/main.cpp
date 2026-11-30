@@ -1249,8 +1249,9 @@ int run_discover(int seconds) {
                 << osp::parse_capabilities(a.caps)["engines"]
                 << (a.joined.empty() ? "  (idle)" : "  joined " + a.joined);
         std::lock_guard<std::mutex> l(mu);
-        if (seen[a.kind + a.id] != os.str()) {
-            seen[a.kind + a.id] = os.str();
+        const std::string key = a.kind + "|" + a.id + "|" + from;
+        if (seen[key] != os.str()) {
+            seen[key] = os.str();
             std::cout << os.str() << "\n" << std::flush;
         }
     });

@@ -1279,6 +1279,22 @@ int main(int argc, char** argv) {
          QStringLiteral("Messages"), QStringLiteral("CUDA"), QStringLiteral("Engines")});
     clientsTable->setMinimumHeight(130);
     compLayout->addWidget(clientsTable, 1);
+    // OSP-COMPUTE-07: the runner pool - share of divided work per runner,
+    // from measured speed (or the startup benchmark until measured).
+    auto* poolBox = new QGroupBox(QStringLiteral("Runner pool"));
+    poolBox->setToolTip(QStringLiteral(
+        "Active runners. Divided jobs are split in proportion to each runner's speed: measured items "
+        "per minute once it has finished work, else its startup benchmark. Idle runners take over "
+        "queued parts of slower ones."));
+    auto* poolLayout = new QVBoxLayout(poolBox);
+    auto* poolTable = make_table({QStringLiteral("Runner"), QStringLiteral("Share"),
+                                  QStringLiteral("Speed"), QStringLiteral("Based on"),
+                                  QStringLiteral("Slots"), QStringLiteral("Per item"),
+                                  QStringLiteral("Done"), QStringLiteral("Queued"),
+                                  QStringLiteral("Running")});
+    poolTable->setMinimumHeight(110);
+    poolLayout->addWidget(poolTable);
+    compLayout->addWidget(poolBox, 1);
     // OSP-COMPUTE-05: runners heard on the local network (the coordinator
     // listens for their announcements), joined or not, with CUDA marked.
     auto* discBox = new QGroupBox(QStringLiteral("Discovered on this network"));
@@ -1363,6 +1379,11 @@ int main(int argc, char** argv) {
     submitRow->addWidget(jobMethod);
     submitRow->addWidget(new QLabel(QStringLiteral("Species:")));
     submitRow->addWidget(jobSpecies, 1);
+    auto* jobDivide = new QCheckBox(QStringLiteral("Divide across pool"));
+    jobDivide->setChecked(true);
+    jobDivide->setToolTip(QStringLiteral("Split the species list across the runner pool in proportion to "
+                                         "each runner's speed (up to 64 species; parts of at most 8)"));
+    submitRow->addWidget(jobDivide);
     submitRow->addWidget(jobSubmitBtn);
     jobsLayout->addLayout(submitRow);
     auto* jobStatus = make_status();
@@ -1379,11 +1400,12 @@ int main(int argc, char** argv) {
     // The page scrolls rather than squeezing its tables on small screens.
     clientsTable->setMinimumHeight(120);
     discTable->setMinimumHeight(120);
+    poolTable->setMinimumHeight(110);
     auto* compScroll = new QScrollArea();
     compScroll->setWidgetResizable(true);
     compScroll->setFrameShape(QFrame::NoFrame);
     compScroll->setWidget(compBox);
-    compBox->setMinimumHeight(780);
+    compBox->setMinimumHeight(960);
     serverModes->addTab(compScroll, QStringLiteral("Computation server"));
     tabs->addTab(serversTab, QStringLiteral("Servers"));
 
@@ -2909,6 +2931,49 @@ int main(int argc, char** argv) {
         fit_columns(clientsTable);
         fill_disc(osp::decode_discovered_reply(reply), true);
         {
+            const auto pool = osp::decode_pool_reply(reply);
+            poolTable->setRowCount(static_cast<int>(pool.size()));
+            int pr = 0;
+            double total_ipm = 0.0;
+            bool measured_units = false;
+            for (const auto& m : pool) {
+                if (m.weight_source == "measured") measured_units = true;
+                total_ipm += m.weight;
+            }
+            for (const auto& m : pool) {
+                auto* share = new QTableWidgetItem(QStringLiteral("%1 %").arg(m.share_pct, 0, 'f', 1));
+                share->setBackground(QColor(0xd8, 0xe8, 0xf8));
+                poolTable->setItem(pr, 0, new QTableWidgetItem(QString::fromStdString(m.runner_id)));
+                poolTable->setItem(pr, 1, share);
+                poolTable->setItem(pr, 2, new QTableWidgetItem(
+                    m.weight_source == "measured" || measured_units
+                        ? QStringLiteral("%1 items/min").arg(m.weight, 0, 'f', 1)
+                        : QStringLiteral("%1 (benchmark)").arg(m.weight, 0, 'f', 0)));
+                poolTable->setItem(pr, 3, new QTableWidgetItem(
+                    m.weight_source == "measured" ? QStringLiteral("measured jobs") : QStringLiteral("benchmark")));
+                poolTable->setItem(pr, 4, new QTableWidgetItem(QString::number(m.slots)));
+                poolTable->setItem(pr, 5, new QTableWidgetItem(
+                    m.seconds_per_item > 0 ? QStringLiteral("%1 s").arg(m.seconds_per_item, 0, 'f', 2) : QString()));
+                poolTable->setItem(pr, 6, new QTableWidgetItem(QString::number(m.items_done)));
+                poolTable->setItem(pr, 7, new QTableWidgetItem(QString::number(m.queued)));
+                poolTable->setItem(pr, 8, new QTableWidgetItem(QString::number(m.running)));
+                ++pr;
+            }
+            fit_columns(poolTable);
+            const auto batches = osp::decode_batches_reply(reply);
+            QString btext;
+            if (!batches.empty()) {
+                const auto& b = batches.back();
+                btext = QStringLiteral(" - last divided job %1: %2/%3 parts done (%4)")
+                            .arg(QString::fromStdString(b.batch_id))
+                            .arg(b.done)
+                            .arg(b.parts)
+                            .arg(QString::fromStdString(b.plan));
+            }
+            poolBox->setTitle(QStringLiteral("Runner pool - %1 runner(s)%2").arg(pool.size()).arg(btext));
+            (void)total_ipm;
+        }
+        {
             const auto pending = osp::decode_pending_reply(reply);
             const QString keep_code = pendingTable->currentRow() >= 0 && pendingTable->item(pendingTable->currentRow(), 0)
                                           ? pendingTable->item(pendingTable->currentRow(), 0)->text()
@@ -3233,6 +3298,7 @@ int main(int argc, char** argv) {
     QObject::connect(compDisconnectBtn, &QPushButton::clicked, [&] {
         set_comp_connected(false);
         discTable->setRowCount(0);
+        poolTable->setRowCount(0);
         pendingTable->setRowCount(0);
         pairedTable->setRowCount(0);
         *auto_connect_tried = true;  // no automatic reconnect after an explicit Disconnect
@@ -3264,7 +3330,10 @@ int main(int argc, char** argv) {
             "gui-" + QDateTime::currentDateTime().toString(QStringLiteral("HHmmss")).toStdString() +
             "-" + std::to_string(++*job_counter);
         req.request_id = job_id + "-req";
-        const auto issues = osp::validate_worker_calc(req);
+        osp::CalcRequest check = req;
+        if (jobDivide->isChecked() && !check.species_ids.empty())
+            check.species_ids = {check.species_ids.front()};  // per-species limit applies per part
+        const auto issues = osp::validate_worker_calc(check);
         if (!issues.empty()) {
             report(jobStatus, QStringLiteral("Not allowlisted: %1: %2")
                                   .arg(QString::fromStdString(issues.front().field),
@@ -3280,10 +3349,17 @@ int main(int argc, char** argv) {
         osp::WorkerClient client(
             [&transport](const osp::WorkerMessage& m) { return transport.send(m); },
             compToken->text().toStdString(), compId->text().trimmed().toStdString());
-        const auto r = client.submit_inline(job_id, req, 0);
+        const bool divide = jobDivide->isChecked();
+        const auto r = divide ? client.submit_divided(job_id, req, 0) : client.submit_inline(job_id, req, 0);
         if (r.type == osp::MessageType::Ack) {
-            report(jobStatus, QStringLiteral("Submitted %1 - a joined worker will "
-                                             "claim it.").arg(QString::fromStdString(job_id)));
+            if (divide)
+                report(jobStatus, QStringLiteral("Submitted %1 divided into %2 part(s) by runner speed: %3")
+                                      .arg(QString::fromStdString(job_id),
+                                           QString::fromStdString(r.fields.count("parts") ? r.fields.at("parts") : "?"),
+                                           QString::fromStdString(r.fields.count("plan") ? r.fields.at("plan") : "")));
+            else
+                report(jobStatus, QStringLiteral("Submitted %1 - a joined worker will "
+                                                 "claim it.").arg(QString::fromStdString(job_id)));
             refresh_compute();
         } else {
             auto it = r.fields.find("Detail");

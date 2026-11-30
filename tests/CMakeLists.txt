@@ -37,6 +37,7 @@ add_executable(osp_tests
   test_research_engines.cpp
   test_discovery.cpp
   test_pairing.cpp
+  test_pool.cpp
   test_ai_providers.cpp
   test_reaction_db.cpp
 )

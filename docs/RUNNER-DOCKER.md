@@ -30,6 +30,47 @@ CUDA.
   through a VPN or SSH tunnel. The Windows installers open the ports only
   to the local subnet, on the Domain and Private firewall profiles.
 
+## Runner pool and work divided by speed (OSP-COMPUTE-07)
+
+Active runners (joined, seen in the last 30 s) form the **pool**, which is
+shown in **Servers → Computation server → Runner pool** and by
+`osp_cli --worker-clients`.
+
+**Speed of each runner**
+- **At startup** each runner benchmarks the CPU threads it will use, and
+  reports that score together with its number of **parallel slots**
+  (default: CPUs / 4, from 1 to 8; set with `--slots N`). Each slot runs
+  one job, and the threads are shared between slots.
+- **After its first jobs** the coordinator measures the runner's real
+  throughput: claim to result time per species, an exponential moving
+  average, times its slots. This measured value replaces the benchmark.
+  Runners that have no measurement yet are estimated from their benchmark,
+  scaled by the pool's measured-to-benchmark ratio.
+
+**Divided jobs**
+- **How to submit:** tick *Divide across pool* in the Jobs panel, or run
+  `osp_cli --worker-submit <host> 7411 <id> xtb gfn2 sp1,sp2,... --split`.
+- **How it is split:** the species list (up to 64) is shared among the
+  runners that have the engine, in proportion to their speed, using
+  largest-remainder rounding. Each share is cut into parts of at most 8
+  species, two per slot, so every slot works in parallel.
+- **Claiming:** a runner takes its own parts first, then unassigned jobs.
+  It takes over another runner's queued part only after that part has
+  waited 15 s, or at once if its runner went quiet. This rebalances
+  stragglers without overriding the plan.
+- **Progress:** `--worker-status <host> 7411 <id>` reports the plan, which
+  runner ran how many species, and all the energies.
+
+Example run on 2026-11-30 (Windows coordinator; runner-a with 6 slots and
+gpu-node with 1 slot):
+- **First batch:** the benchmarks (1520 vs 1000) gave a 24 : 16 plan, and
+  each runner ran exactly its share.
+- **Measured speed:** about 11,700 vs 240 items/min.
+- **Next 64-species batch:** split 63 : 1.
+
+The coordinator lease is 15 minutes. A part is requeued only if its runner
+disappears.
+
 ## Adding runners without copying tokens (pairing, OSP-COMPUTE-06)
 
 A runner started **without a token** pairs with the coordinator it finds,

@@ -163,6 +163,10 @@ struct WorkerMessage {
 // Decode returns nullopt on malformed input (never a partial guess).
 [[nodiscard]] std::string encode_message(const WorkerMessage& msg);
 [[nodiscard]] std::optional<WorkerMessage> decode_message(std::string_view line);
+// Replies (roster, pool, jobs) carry many fields; requests stay capped at
+// kWorkerMaxFields. Both are bounded by kWorkerMaxMessageBytes.
+inline constexpr std::size_t kWorkerMaxReplyFields = 4096u;
+[[nodiscard]] std::optional<WorkerMessage> decode_message(std::string_view line, std::size_t max_fields);
 
 // ---------- connected-client roster (OSP-UI-01) ----------
 
@@ -221,6 +225,44 @@ struct PairedRunner {
 [[nodiscard]] std::vector<PairedRunner> decode_paired_reply(const WorkerMessage& reply);
 // Random token / nonce (alphanumeric, OS random source).
 [[nodiscard]] std::string random_token(std::size_t length = 32);
+
+// ---------- runner pool and proportional division (OSP-COMPUTE-07) ----------
+//
+// Active runners (role worker, seen in the last 30 s) form the pool. Each has
+// a weight in items per minute: measured throughput (EWMA of claim->result
+// seconds per species, times its parallel slots) once it has finished work,
+// else its startup benchmark ("bench" capability) scaled by the pool's
+// observed items-per-minute / bench ratio (or the raw benchmark when nothing
+// has been measured yet). A Submit with fields["split"]="pool" divides the
+// request's species across the runners that have the engine, proportional to
+// weight (largest remainder), cuts each share into chunks (two per slot) and
+// assigns them. Runners claim their own chunks first, then unassigned jobs,
+// then other runners' queued chunks that have waited longer than
+// Config::steal_after or whose runner went quiet (work stealing rebalances
+// stragglers without overriding the proportional plan).
+struct PoolMember {
+    std::string runner_id;
+    double weight{0.0};              // items/min (or benchmark units)
+    std::string weight_source;       // "measured" | "benchmark"
+    int slots{1};
+    double bench{0.0};
+    double seconds_per_item{0.0};    // measured, 0 = none yet
+    long long items_done{0};
+    int queued{0};                   // assigned chunks waiting
+    int running{0};                  // leased chunks
+    double share_pct{0.0};           // weight / pool total
+};
+struct BatchSummary {
+    std::string batch_id;
+    int parts{0};
+    int done{0};
+    int items{0};
+    std::string plan;                // "gpu-node:12, runner-b:8, ..."
+};
+// Largest-remainder division of n items by weight (non-negative weights).
+[[nodiscard]] std::vector<int> proportional_split(int n, const std::vector<double>& weights);
+[[nodiscard]] std::vector<PoolMember> decode_pool_reply(const WorkerMessage& reply);
+[[nodiscard]] std::vector<BatchSummary> decode_batches_reply(const WorkerMessage& reply);
 
 // Decode the "discovered.N" entries of a Clients Ack (empty when absent).
 [[nodiscard]] std::vector<DiscoveredRunner> decode_discovered_reply(const WorkerMessage& reply);
@@ -358,6 +400,9 @@ class WorkerService {
         std::chrono::seconds pin_ttl{std::chrono::minutes(10)};
         int pin_max_attempts{5};
         std::chrono::seconds pair_request_ttl{std::chrono::minutes(15)};
+        // OSP-COMPUTE-07: another runner's queued part may be taken over once
+        // it has waited this long (or at once when its runner went quiet).
+        std::chrono::milliseconds steal_after{std::chrono::seconds(15)};
     };
 
     WorkerService(Config cfg, PayloadVault& vault);
@@ -398,6 +443,9 @@ class WorkerService {
     [[nodiscard]] std::vector<DiscoveredRunner> discovered_runners(
         std::chrono::seconds window = std::chrono::seconds(60)) const;
 
+    // OSP-COMPUTE-07: the runner pool with weights (engine "" = all).
+    [[nodiscard]] std::vector<PoolMember> pool(const std::string& engine = {}) const;
+
     // OSP-COMPUTE-06: pairing state (also reported with the Clients roster).
     [[nodiscard]] std::vector<PendingPairing> pending_pairings() const;
     [[nodiscard]] std::vector<PairedRunner> paired_runners() const;
@@ -428,6 +476,11 @@ class WorkerService {
         std::chrono::steady_clock::time_point deadline{};
         bool has_deadline{false};
         std::string last_worker;             // last lease holder (OSP-UI-02)
+        // OSP-COMPUTE-07: pool division.
+        std::string assigned_worker;         // planned runner ("" = anyone)
+        std::string batch_id;
+        int item_count{1};
+        std::chrono::steady_clock::time_point claimed_at{};
     };
 
     WorkerMessage ack(std::string_view client_id) const;
@@ -471,6 +524,18 @@ class WorkerService {
         std::chrono::steady_clock::time_point expires{};
         int attempts{0};
     };
+    struct PoolStat {
+        double ewma_seconds_per_item{0.0};   // 0 = no measurement yet
+        long long items_done{0};
+    };
+    struct Batch {
+        std::vector<std::string> parts;
+        std::string plan;
+        int items{0};
+    };
+    std::map<std::string, PoolStat> pool_stats_;
+    std::map<std::string, Batch> batches_;
+    [[nodiscard]] std::vector<PoolMember> pool_locked(const std::string& engine) const;
     std::vector<Credential> credentials_;
     std::map<std::string, PairRequest> pair_requests_;  // keyed by nonce
     std::optional<Pin> pin_;
@@ -544,6 +609,9 @@ class WorkerClient {
     // coordinator with payload_transfer enabled).
     WorkerMessage submit_inline(std::string job_id, const CalcRequest& request,
                                 long long deadline_ms);
+    // OSP-COMPUTE-07: divide the request's species across the runner pool.
+    [[nodiscard]] WorkerMessage submit_divided(std::string batch_id, const CalcRequest& request,
+                                               long long deadline_ms);
 
     // Claim one queued job (worker side). On ack, fields carry job_id,
     // payload_ref and lease_id.

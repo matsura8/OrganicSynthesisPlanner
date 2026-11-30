@@ -316,7 +316,7 @@ WorkerMessage WorkerTcpTransport::send(const WorkerMessage& msg) const {
         return transport_rejection(msg.client_id,
                                    "recv() failed or timed out");
     }
-    auto decoded = decode_message(reply.line);
+    auto decoded = decode_message(reply.line, kWorkerMaxReplyFields);
     if (!decoded) {
         return transport_rejection(msg.client_id,
                                    "reply line did not decode");

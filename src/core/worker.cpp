@@ -14,6 +14,7 @@
 #include <sstream>
 #include <utility>
 
+#include "core/osp/discovery.hpp"
 #include "core/osp/sha256.hpp"
 
 namespace osp {
@@ -319,6 +320,10 @@ std::string encode_message(const WorkerMessage& msg) {
 }
 
 std::optional<WorkerMessage> decode_message(std::string_view line) {
+    return decode_message(line, kWorkerMaxFields);
+}
+
+std::optional<WorkerMessage> decode_message(std::string_view line, std::size_t max_fields) {
     // OSP-COMPUTE-02 bounds: oversize lines are rejected, never truncated.
     if (line.size() > kWorkerMaxMessageBytes) return std::nullopt;
     // Split into exactly 5 '|'-separated sections.
@@ -378,7 +383,7 @@ std::optional<WorkerMessage> decode_message(std::string_view line) {
     if (!fields.empty()) {
         std::size_t pos = 0;
         while (pos <= fields.size()) {
-            if (msg.fields.size() >= kWorkerMaxFields) return std::nullopt;
+            if (msg.fields.size() >= max_fields) return std::nullopt;
             const auto amp = fields.find('&', pos);
             const std::string_view pair = fields.substr(
                 pos, amp == std::string_view::npos
@@ -774,7 +779,21 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                 if (!inline_request)
                     return reject(msg.client_id, RejectReason::MalformedMessage,
                                   "inline payload did not decode");
-                const auto policy = validate_worker_calc(*inline_request);
+                // OSP-COMPUTE-07: a pool batch may carry up to 64 species (each
+                // chunk stays within the 8-species job limit); check each one.
+                const auto it_sp = msg.fields.find("split");
+                std::vector<WorkerPolicyIssue> policy;
+                if (it_sp != msg.fields.end() && it_sp->second == "pool") {
+                    CalcRequest one = *inline_request;
+                    for (const auto& sp : inline_request->species_ids) {
+                        one.species_ids = {sp};
+                        policy = validate_worker_calc(one);
+                        if (!policy.empty()) break;
+                    }
+                    if (inline_request->species_ids.empty()) policy = validate_worker_calc(*inline_request);
+                } else {
+                    policy = validate_worker_calc(*inline_request);
+                }
                 if (!policy.empty())
                     return reject(msg.client_id, RejectReason::PolicyDenied,
                                   "inline payload is not allowlisted: " +
@@ -810,6 +829,76 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                               RejectReason::ResourceExhausted,
                               "tracked-job cap reached - coordinator not "
                               "accepting new jobs");
+            // OSP-COMPUTE-07: divide across the runner pool by speed.
+            const auto it_split = msg.fields.find("split");
+            if (it_split != msg.fields.end() && it_split->second == "pool") {
+                if (!inline_request)
+                    return reject(msg.client_id, RejectReason::MalformedMessage,
+                                  "split=pool needs an inline payload");
+                if (batches_.count(it_id->second))
+                    return reject(msg.client_id, RejectReason::DuplicateJobId,
+                                  "batch id already known: " + it_id->second);
+                const std::vector<PoolMember> members =
+                    pool_locked(std::string(to_string(inline_request->engine)));
+                const auto& species = inline_request->species_ids;
+                const int n = static_cast<int>(species.size());
+                if (members.empty() || n == 0)
+                    return reject(msg.client_id, RejectReason::PolicyDenied,
+                                  members.empty() ? "no active runner in the pool has " +
+                                                        std::string(to_string(inline_request->engine))
+                                                  : "the request names no species to divide");
+                std::vector<double> weights;
+                for (const auto& m : members) weights.push_back(m.weight);
+                const std::vector<int> share = proportional_split(n, weights);
+                int planned_parts = 0;
+                for (std::size_t i = 0; i < members.size(); ++i)
+                    if (share[i] > 0)
+                        planned_parts += std::max(std::min(share[i], std::max(1, members[i].slots * 2)),
+                                                  (share[i] + 7) / 8);
+                if (jobs_.size() + static_cast<std::size_t>(planned_parts) > max_jobs)
+                    return reject(msg.client_id, RejectReason::ResourceExhausted,
+                                  "tracked-job cap reached - batch not accepted");
+                Batch batch;
+                batch.items = n;
+                int next = 0;
+                const auto now = std::chrono::steady_clock::now();
+                for (std::size_t i = 0; i < members.size(); ++i) {
+                    if (share[i] == 0) continue;
+                    const PoolMember& m = members[i];
+                    if (!batch.plan.empty()) batch.plan += ", ";
+                    batch.plan += m.runner_id + ":" + std::to_string(share[i]);
+                    std::string tag;
+                    for (char ch : m.runner_id)
+                        tag.push_back(std::isalnum(static_cast<unsigned char>(ch)) || ch == '-' ? ch : '_');
+                    const int chunks = std::max(std::min(share[i], std::max(1, m.slots * 2)), (share[i] + 7) / 8);
+                    for (int c = 0; c < chunks; ++c) {
+                        const int count = share[i] / chunks + (c < share[i] % chunks ? 1 : 0);
+                        CalcRequest sub = *inline_request;
+                        sub.species_ids.assign(species.begin() + next, species.begin() + next + count);
+                        next += count;
+                        TrackedJob job;
+                        job.job_id = it_id->second + "." + tag.substr(0, 40) + "." + std::to_string(c + 1);
+                        sub.request_id = job.job_id + "-req";
+                        job.payload_ref = vault_.put("inline:" + job.job_id, sub);
+                        job.state = TrackedState::WaitingPayload;
+                        job.submitted = now;
+                        job.deadline = now + std::chrono::milliseconds(deadline_ms);
+                        job.has_deadline = deadline_ms > 0;
+                        job.assigned_worker = m.runner_id;
+                        job.batch_id = it_id->second;
+                        job.item_count = count;
+                        job.detail = "part of batch " + it_id->second + " for " + m.runner_id;
+                        batch.parts.push_back(job.job_id);
+                        jobs_.emplace(job.job_id, std::move(job));
+                    }
+                }
+                WorkerMessage r = ack(msg.client_id);
+                r.fields["batch"] = it_id->second;
+                r.fields["parts"] = std::to_string(batch.parts.size());
+                r.fields["plan"] = batch.plan;
+                batches_.emplace(it_id->second, std::move(batch));
+                return r;
+            }
             TrackedJob job;
             job.job_id = it_id->second;
             job.payload_ref = inline_request
@@ -839,8 +928,25 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
             std::string denied_detail;
             bool saw_payload_missing = false;
             std::string missing_id;
+            // OSP-COMPUTE-07: own assigned chunks first, then unassigned jobs,
+            // then other runners' queued chunks (work stealing).
+            for (int pass = 0; pass < 3; ++pass) {
+            if (targeted && pass > 0) break;
             for (auto& [id, job] : jobs_) {
                 if (targeted && id != want->second) continue;
+                if (!targeted) {
+                    const std::string& as = job.assigned_worker;
+                    if (pass == 0 && as != msg.client_id) continue;
+                    if (pass == 1 && !as.empty()) continue;
+                    if (pass == 2) {
+                        if (as.empty() || as == msg.client_id) continue;
+                        const auto now_c = std::chrono::steady_clock::now();
+                        const auto owner = clients_.find(as);
+                        const bool owner_quiet = owner == clients_.end() ||
+                                                 now_c - owner->second.last_seen > std::chrono::seconds(30);
+                        if (!owner_quiet && now_c - job.submitted < cfg_.steal_after) continue;
+                    }
+                }
                 if (job.state == TrackedState::WaitingPayload) {
                     job.request = vault_.get(job.payload_ref);
                     if (!job.request) {
@@ -885,6 +991,9 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                 job.lease = lease;
                 job.last_worker = msg.client_id;
                 job.state = TrackedState::Leased;
+                job.claimed_at = std::chrono::steady_clock::now();
+                if (pass == 2)
+                    job.detail = "rebalanced: " + msg.client_id + " took it over from " + job.assigned_worker;
                 ++job.claim_count;
                 WorkerMessage r = ack(msg.client_id);
                 r.fields["job_id"] = job.job_id;
@@ -897,6 +1006,7 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                 if (cfg_.payload_transfer && job.request)
                     r.fields["payload"] = encode_calc_request(*job.request);
                 return r;
+            }
             }
             if (targeted)
                 return reject(msg.client_id, RejectReason::UnknownJob,
@@ -963,9 +1073,51 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                 return reject(msg.client_id, RejectReason::MalformedMessage,
                               "status requires job_id");
             TrackedJob* job = find_locked(it_id->second);
-            if (!job)
-                return reject(msg.client_id, RejectReason::UnknownJob,
-                              "no such job: " + it_id->second);
+            if (!job) {
+                // OSP-COMPUTE-07: a divided batch reports its parts together.
+                const auto bt = batches_.find(it_id->second);
+                if (bt == batches_.end())
+                    return reject(msg.client_id, RejectReason::UnknownJob,
+                                  "no such job: " + it_id->second);
+                WorkerMessage r = ack(msg.client_id);
+                int done = 0, running = 0, failed = 0;
+                std::string energies;
+                std::map<std::string, int> by_runner;
+                for (const auto& pid : bt->second.parts) {
+                    const TrackedJob* p = find_locked(pid);
+                    if (!p) continue;
+                    if (p->state == TrackedState::Leased) ++running;
+                    if (p->state != TrackedState::Done) continue;
+                    ++done;
+                    by_runner[p->last_worker] += p->item_count;
+                    if (!p->result || p->result->status != CalcStatus::Completed) {
+                        ++failed;
+                        continue;
+                    }
+                    for (const auto& en : p->result->energies) {
+                        if (!energies.empty()) energies += ", ";
+                        std::ostringstream os;
+                        os.setf(std::ios::fixed);
+                        os.precision(2);
+                        if (en.energy_kj_per_mol.known()) os << *en.energy_kj_per_mol.value << " kJ/mol";
+                        else os << "unknown";
+                        energies += en.species_id + "=" + os.str();
+                    }
+                }
+                const int parts = static_cast<int>(bt->second.parts.size());
+                r.fields["state"] = done == parts ? "done" : running > 0 || done > 0 ? "running" : "queued";
+                r.fields["batch_parts"] = std::to_string(parts);
+                r.fields["batch_done"] = std::to_string(done);
+                r.fields["batch_failed"] = std::to_string(failed);
+                r.fields["batch_items"] = std::to_string(bt->second.items);
+                r.fields["batch_plan"] = bt->second.plan;
+                std::string ran;
+                for (const auto& [w, k] : by_runner) ran += (ran.empty() ? "" : ", ") + w + ":" + std::to_string(k);
+                r.fields["batch_ran"] = ran;
+                if (!energies.empty()) r.fields["result_energies"] = energies;
+                r.fields["detail"] = "batch of " + std::to_string(parts) + " parts, " + std::to_string(done) + " done";
+                return r;
+            }
             WorkerMessage r = ack(msg.client_id);
             switch (job->state) {
                 case TrackedState::WaitingPayload: r.fields["state"] = "waiting-payload"; break;
@@ -1063,6 +1215,20 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
             job->state = TrackedState::Done;
             job->detail = "result accepted after lease + validation checks";
             job->lease.reset();
+            // OSP-COMPUTE-07: measured speed (claim -> result, per species).
+            if (res.status == CalcStatus::Completed &&
+                job->claimed_at != std::chrono::steady_clock::time_point{}) {
+                const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                                                  job->claimed_at)
+                                        .count();
+                const int items = std::max(1, job->request ? static_cast<int>(job->request->species_ids.size())
+                                                            : job->item_count);
+                PoolStat& ps = pool_stats_[msg.client_id];
+                const double per_item = std::max(1e-3, secs / items);
+                ps.ewma_seconds_per_item =
+                    ps.ewma_seconds_per_item == 0.0 ? per_item : 0.7 * ps.ewma_seconds_per_item + 0.3 * per_item;
+                ps.items_done += items;
+            }
             return ack(msg.client_id);
         }
         case MessageType::Clients: {
@@ -1139,6 +1305,32 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                 for (std::size_t i = 0; i < credentials_.size(); ++i)
                     r.fields["paired." + std::to_string(i)] =
                         credentials_[i].runner_id + '\t' + std::to_string(credentials_[i].created_epoch);
+            }
+            {
+                const auto members = pool_locked({});
+                r.fields["pool"] = std::to_string(members.size());
+                for (std::size_t i = 0; i < members.size(); ++i) {
+                    const PoolMember& m = members[i];
+                    std::ostringstream os;
+                    os.setf(std::ios::fixed);
+                    os.precision(3);
+                    os << m.runner_id << '\t' << m.weight << '\t' << m.weight_source << '\t' << m.slots << '\t'
+                       << m.bench << '\t' << m.seconds_per_item << '\t' << m.items_done << '\t' << m.queued
+                       << '\t' << m.running << '\t' << m.share_pct;
+                    r.fields["pool." + std::to_string(i)] = os.str();
+                }
+                std::size_t bn = 0;
+                for (const auto& [bid, b] : batches_) {
+                    int done = 0;
+                    for (const auto& pid : b.parts) {
+                        const auto it = jobs_.find(pid);
+                        if (it != jobs_.end() && it->second.state == TrackedState::Done) ++done;
+                    }
+                    r.fields["batch." + std::to_string(bn++)] = bid + '\t' + std::to_string(b.parts.size()) + '\t' +
+                                                                std::to_string(done) + '\t' +
+                                                                std::to_string(b.items) + '\t' + b.plan;
+                }
+                r.fields["batches"] = std::to_string(bn);
             }
             const std::vector<DiscoveredRunner> found = discovered_locked(window);
             r.fields["discovered"] = std::to_string(found.size());
@@ -1307,6 +1499,167 @@ std::vector<DiscoveredRunner> WorkerService::discovered_locked(std::chrono::seco
 std::vector<DiscoveredRunner> WorkerService::discovered_runners(std::chrono::seconds window) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return discovered_locked(window);
+}
+
+// ---------- runner pool (OSP-COMPUTE-07) ----------
+
+std::vector<int> proportional_split(int n, const std::vector<double>& weights) {
+    std::vector<int> out(weights.size(), 0);
+    if (n <= 0 || weights.empty()) return out;
+    double total = 0.0;
+    for (double w : weights) total += std::max(0.0, w);
+    if (total <= 0.0) {
+        for (int i = 0; i < n; ++i) ++out[static_cast<std::size_t>(i) % out.size()];
+        return out;
+    }
+    std::vector<std::pair<double, std::size_t>> rest;
+    int given = 0;
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        const double q = n * std::max(0.0, weights[i]) / total;
+        out[i] = static_cast<int>(std::floor(q));
+        given += out[i];
+        rest.emplace_back(q - out[i], i);
+    }
+    std::stable_sort(rest.begin(), rest.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (std::size_t k = 0; given < n; ++k, ++given) ++out[rest[k % rest.size()].second];
+    return out;
+}
+
+std::vector<PoolMember> WorkerService::pool_locked(const std::string& engine) const {
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<PoolMember> out;
+    for (const auto& [id, rec] : clients_) {
+        if (rec.role != "worker" || now - rec.last_seen > std::chrono::seconds(30)) continue;
+        const CapabilityMap caps = parse_capabilities(rec.caps);
+        if (!engine.empty()) {
+            const auto it = caps.find("engines");
+            if (it != caps.end() && ("," + it->second + ",").find("," + engine + ",") == std::string::npos)
+                continue;
+        }
+        PoolMember m;
+        m.runner_id = id;
+        try {
+            if (caps.count("bench")) m.bench = std::stod(caps.at("bench"));
+            if (caps.count("slots")) m.slots = std::max(1, std::stoi(caps.at("slots")));
+        } catch (const std::exception&) {
+        }
+        if (m.bench <= 0.0) m.bench = 1000.0;
+        if (const auto ps = pool_stats_.find(id); ps != pool_stats_.end()) {
+            m.seconds_per_item = ps->second.ewma_seconds_per_item;
+            m.items_done = ps->second.items_done;
+        }
+        for (const auto& [jid, job] : jobs_) {
+            if (job.assigned_worker == id && (job.state == TrackedState::Queued ||
+                                              job.state == TrackedState::WaitingPayload))
+                ++m.queued;
+            if (job.state == TrackedState::Leased && job.lease && job.lease->worker_id == id) ++m.running;
+        }
+        out.push_back(m);
+    }
+    // Measured items/min where available; the rest scaled from their
+    // benchmark by the median measured/benchmark ratio.
+    std::vector<double> ratios;
+    for (auto& m : out)
+        if (m.seconds_per_item > 0.0) ratios.push_back(m.slots * 60.0 / m.seconds_per_item / m.bench);
+    double k = 0.0;
+    if (!ratios.empty()) {
+        std::sort(ratios.begin(), ratios.end());
+        k = ratios[ratios.size() / 2];
+    }
+    double total = 0.0;
+    for (auto& m : out) {
+        if (m.seconds_per_item > 0.0) {
+            m.weight = m.slots * 60.0 / m.seconds_per_item;
+            m.weight_source = "measured";
+        } else {
+            m.weight = k > 0.0 ? m.bench * k : m.bench;
+            m.weight_source = "benchmark";
+        }
+        total += m.weight;
+    }
+    for (auto& m : out) m.share_pct = total > 0.0 ? 100.0 * m.weight / total : 0.0;
+    std::sort(out.begin(), out.end(), [](const PoolMember& a, const PoolMember& b) {
+        return a.weight != b.weight ? a.weight > b.weight : a.runner_id < b.runner_id;
+    });
+    return out;
+}
+
+std::vector<PoolMember> WorkerService::pool(const std::string& engine) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return pool_locked(engine);
+}
+
+std::vector<PoolMember> decode_pool_reply(const WorkerMessage& reply) {
+    std::vector<PoolMember> out;
+    const auto it = reply.fields.find("pool");
+    if (reply.type != MessageType::Ack || it == reply.fields.end()) return out;
+    long long n = 0;
+    try {
+        n = std::stoll(it->second);
+    } catch (const std::exception&) {
+        return out;
+    }
+    for (long long i = 0; i < n && i < 1024; ++i) {
+        const auto e = reply.fields.find("pool." + std::to_string(i));
+        if (e == reply.fields.end()) break;
+        std::vector<std::string> p(1);
+        for (char ch : e->second) {
+            if (ch == '\t') p.emplace_back();
+            else p.back().push_back(ch);
+        }
+        if (p.size() != 10) continue;
+        PoolMember m;
+        m.runner_id = p[0];
+        m.weight_source = p[2];
+        try {
+            m.weight = std::stod(p[1]);
+            m.slots = std::stoi(p[3]);
+            m.bench = std::stod(p[4]);
+            m.seconds_per_item = std::stod(p[5]);
+            m.items_done = std::stoll(p[6]);
+            m.queued = std::stoi(p[7]);
+            m.running = std::stoi(p[8]);
+            m.share_pct = std::stod(p[9]);
+        } catch (const std::exception&) {
+            continue;
+        }
+        out.push_back(m);
+    }
+    return out;
+}
+
+std::vector<BatchSummary> decode_batches_reply(const WorkerMessage& reply) {
+    std::vector<BatchSummary> out;
+    const auto it = reply.fields.find("batches");
+    if (reply.type != MessageType::Ack || it == reply.fields.end()) return out;
+    long long n = 0;
+    try {
+        n = std::stoll(it->second);
+    } catch (const std::exception&) {
+        return out;
+    }
+    for (long long i = 0; i < n && i < 1024; ++i) {
+        const auto e = reply.fields.find("batch." + std::to_string(i));
+        if (e == reply.fields.end()) break;
+        std::vector<std::string> p(1);
+        for (char ch : e->second) {
+            if (ch == '\t') p.emplace_back();
+            else p.back().push_back(ch);
+        }
+        if (p.size() != 5) continue;
+        BatchSummary b;
+        b.batch_id = p[0];
+        b.plan = p[4];
+        try {
+            b.parts = std::stoi(p[1]);
+            b.done = std::stoi(p[2]);
+            b.items = std::stoi(p[3]);
+        } catch (const std::exception&) {
+            continue;
+        }
+        out.push_back(b);
+    }
+    return out;
 }
 
 // ---------- runner pairing (OSP-COMPUTE-06) ----------
@@ -1714,7 +2067,7 @@ std::optional<JobLease> WorkerService::lease_for(std::string_view job_id) const 
 WorkerMessage LoopbackTransport::send(const WorkerMessage& msg) {
     const std::string wire = encode_message(msg);
     const std::string reply_wire = send_line(wire);
-    auto reply = decode_message(reply_wire);
+    auto reply = decode_message(reply_wire, kWorkerMaxReplyFields);
     if (!reply) {
         WorkerMessage bad;
         bad.type = MessageType::Rejected;
@@ -1810,6 +2163,16 @@ WorkerMessage WorkerClient::submit_inline(std::string job_id,
     m.fields["job_id"] = std::move(job_id);
     m.fields["payload"] = encode_calc_request(request);
     m.fields["deadline_ms"] = std::to_string(deadline_ms);
+    return transact(std::move(m));
+}
+
+WorkerMessage WorkerClient::submit_divided(std::string batch_id, const CalcRequest& request,
+                                           long long deadline_ms) {
+    WorkerMessage m = base(MessageType::Submit);
+    m.fields["job_id"] = std::move(batch_id);
+    m.fields["payload"] = encode_calc_request(request);
+    m.fields["deadline_ms"] = std::to_string(deadline_ms);
+    m.fields["split"] = "pool";
     return transact(std::move(m));
 }
 

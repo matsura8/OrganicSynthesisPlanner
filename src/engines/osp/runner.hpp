@@ -89,7 +89,15 @@ struct RunnerConfig {
     // and waiting for the admin's Accept. The issued token is saved here.
     std::string pair_pin;
     std::string token_file;            // "" = default_runner_token_path()
+    // OSP-COMPUTE-07: jobs run in parallel (0 = auto: CPUs / 4, 1..8); the
+    // startup benchmark gives the coordinator a speed estimate.
+    int slots{0};
+    bool benchmark{true};
 };
+
+// All-core CPU benchmark (about 0.4 s): millions of floating-point kernel
+// iterations per second summed over threads. Relative speed only.
+[[nodiscard]] double cpu_benchmark_score(unsigned threads = 0);
 
 // Where a paired runner keeps its token: %ProgramData%\OrganicSynthesisPlanner\
 // runner\worker-token on Windows, ~/.config/osp/worker-token elsewhere.

@@ -116,10 +116,12 @@ void print_usage() {
         "                 add --payload-transfer to ship jobs to remote workers,\n"
         "                 --announce for LAN discovery, --token-file F, --name N\n"
         "       osp_cli --runner [--server host:port] [--id NAME] [--token-file F] [--pair PIN]\n"
-        "                 [--announce-to ip,...] [--no-announce] [--threads N]\n"
+        "                 [--announce-to ip,...] [--no-announce] [--threads N] [--slots N]\n"
         "                 (compute runner: finds the coordinator by discovery when no\n"
         "                 --server is given; reports CPUs, CUDA GPUs and engines)\n"
         "       osp_cli --discover [seconds]  (list coordinators and runners on the LAN)\n"
+        "       osp_cli --worker-submit <host> <port> <job> <engine> <method> <sp1,sp2,...> [--split]\n"
+        "                 (--split divides the species across the runner pool by speed)\n"
         "       osp_cli --worker-pair <host> <port> list|approve CODE|reject CODE|pin|revoke ID\n"
         "                 [--token-file F]  (runner pairing: join requests, one-time PINs)\n"
         "       osp_cli --worker-clients <host> <port> [--token-file F]  (roster + discovered\n"
@@ -1158,6 +1160,9 @@ int run_worker_serve(const std::string& bind, const std::string& port_text,
     cfg.auth_token = token;
     cfg.service_name = "osp-coordinator";
     cfg.payload_transfer = payload_transfer;
+    // OSP-COMPUTE-07: divided chunks can run for minutes; a lease expires
+    // (and the chunk is requeued) only when a runner disappears.
+    cfg.lease_duration = std::chrono::minutes(15);
     // OSP-COMPUTE-06: paired runners' token hashes live next to the token file.
     cfg.credentials_path = g_credentials_file.empty() && !g_token_file.empty()
                                ? g_token_file + ".runners"
@@ -1289,7 +1294,7 @@ osp::XtbRunnerOptions xtb_options(const std::string& xtb_path, const std::string
 // OSP-COMPUTE-05: long-running runner (see engines/osp/runner.hpp).
 int run_runner_cli(int argc, char** argv, int& i, const char* exe0) {
     osp::RunnerConfig cfg;
-    std::string threads = "0", cycles = "0", announce_to, server, dport, pin;
+    std::string threads = "0", cycles = "0", announce_to, server, dport, pin, slots = "0";
     bool no_announce = false;
     while (i + 1 < argc) {
         const std::string_view o = argv[i + 1];
@@ -1301,6 +1306,7 @@ int run_runner_cli(int argc, char** argv, int& i, const char* exe0) {
                             : o == "--cycles"         ? &cycles
                             : o == "--discovery-port" ? &dport
                             : o == "--pair"           ? &pin
+                            : o == "--slots"          ? &slots
                                                       : nullptr;
         if (o == "--no-announce") {
             no_announce = true;
@@ -1348,6 +1354,10 @@ int run_runner_cli(int argc, char** argv, int& i, const char* exe0) {
     if (cfg.token.empty()) cfg.token = osp::read_worker_token(cfg.token_file);
     int nthreads = std::atoi(threads.c_str());
     if (nthreads <= 0) nthreads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+    // OSP-COMPUTE-07: parallel slots share the threads.
+    cfg.slots = std::atoi(slots.c_str());
+    const int eff_slots = cfg.slots > 0 ? cfg.slots : std::clamp(nthreads / 4, 1, 8);
+    nthreads = std::max(1, nthreads / eff_slots);
     cfg.xtb = xtb_options("", "", nthreads);
     cfg.tblite.program = osp::locate_tblite({}, cfg.xtb.xtb_path).value_or("");
     cfg.tblite.scratch_root = cfg.xtb.scratch_root;
@@ -1393,7 +1403,7 @@ std::string reply_detail(const osp::WorkerMessage& r) {
 // transfer on). Species ids are comma-separated.
 int run_worker_submit(const std::string& host, int port, const std::string& job_id,
                       const std::string& engine, const std::string& method,
-                      const std::string& species) {
+                      const std::string& species, bool split = false) {
     osp::CalcRequest req;
     if (engine == "xtb") req.engine = osp::EngineKind::Xtb;
     else if (engine == "tblite") req.engine = osp::EngineKind::Tblite;
@@ -1418,9 +1428,12 @@ int run_worker_submit(const std::string& host, int port, const std::string& job_
     }
     osp::WorkerTcpTransport transport(remote_cfg(host, port));
     auto client = remote_client(transport, "cli-submitter");
-    const auto r = client.submit_inline(job_id, req, 0);
+    const auto r = split ? client.submit_divided(job_id, req, 0) : client.submit_inline(job_id, req, 0);
     if (r.type == osp::MessageType::Ack) {
-        std::cout << "submitted " << job_id << "\n";
+        std::cout << "submitted " << job_id;
+        if (split)
+            std::cout << " divided into " << r.fields.at("parts") << " part(s): " << r.fields.at("plan");
+        std::cout << "\n";
         return 0;
     }
     std::cout << "submit rejected: " << reply_detail(r) << "\n";
@@ -1488,6 +1501,21 @@ int run_worker_clients(const std::string& host, int port) {
         return 1;
     }
     print_roster(*roster);
+    const auto pool = osp::decode_pool_reply(r);
+    std::cout << "runner pool: " << pool.size() << "\n";
+    for (const auto& m : pool) {
+        char line[256];
+        std::snprintf(line, sizeof line,
+                      "  %-14s share %5.1f%%  weight %9.1f (%s)  slots %d  %s  done %lld  queued %d  running %d\n",
+                      m.runner_id.c_str(), m.share_pct, m.weight, m.weight_source.c_str(), m.slots,
+                      m.seconds_per_item > 0 ? ("~" + std::to_string(m.seconds_per_item).substr(0, 5) + " s/item").c_str()
+                                             : "not measured",
+                      m.items_done, m.queued, m.running);
+        std::cout << line;
+    }
+    for (const auto& b : osp::decode_batches_reply(r))
+        std::cout << "  batch " << b.batch_id << ": " << b.done << "/" << b.parts << " parts done, " << b.items
+                  << " items, plan " << b.plan << "\n";
     const auto found = osp::decode_discovered_reply(r);
     std::cout << "discovered on the network: " << found.size() << "\n";
     for (const auto& d : found) {
@@ -2439,7 +2467,12 @@ int main(int argc, char** argv) {
             if (a == "--worker-status") return run_worker_status(host, p, job);
             std::string engine, method, species;
             if (!next(engine) || !next(method) || !next(species)) return 2;
-            return run_worker_submit(host, p, job, engine, method, species);
+            bool split = false;
+            if (i + 1 < argc && std::string_view(argv[i + 1]) == "--split") {
+                split = true;
+                ++i;
+            }
+            return run_worker_submit(host, p, job, engine, method, species, split);
         }
         if (a == "--worker-net-demo") {
             print_worker_net_demo();

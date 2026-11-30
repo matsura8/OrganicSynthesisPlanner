@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -213,6 +214,40 @@ CapabilityMap detect_runner_capabilities(const RunnerProbeOptions& opt) {
     return caps;
 }
 
+// ---------- benchmark ----------
+
+double cpu_benchmark_score(unsigned threads) {
+    if (threads == 0) threads = std::max(1u, std::thread::hardware_concurrency());
+    std::vector<double> rate(threads, 0.0);
+    std::vector<std::thread> pool;
+    for (unsigned t = 0; t < threads; ++t)
+        pool.emplace_back([&rate, t] {
+            // Mixed multiply-add / sqrt kernel, data-dependent so it cannot be
+            // folded away; timed for ~0.4 s.
+            volatile double sink = 0.0;
+            double x = 1.0 + t * 1e-3, y = 0.5;
+            long long iters = 0;
+            const auto t0 = std::chrono::steady_clock::now();
+            double elapsed = 0.0;
+            while (elapsed < 0.4) {
+                for (int k = 0; k < 20000; ++k) {
+                    x = x * 1.0000001 + y;
+                    y = std::sqrt(x) * 0.5;
+                    if (x > 1e6) x = 1.0;
+                }
+                iters += 20000;
+                elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            }
+            sink = x + y;
+            (void)sink;
+            rate[t] = iters / elapsed / 1e6;
+        });
+    for (auto& th : pool) th.join();
+    double total = 0.0;
+    for (double r : rate) total += r;
+    return total;
+}
+
 // ---------- engines for worker jobs ----------
 
 EngineRun make_tblite_engine_run(const ResearchRunOptions& opt) {
@@ -339,9 +374,22 @@ bool save_token(const std::string& path, const std::string& token, std::string& 
 int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& log) {
     if (cfg.id.empty()) cfg.id = hostname();
     if (cfg.token_file.empty()) cfg.token_file = default_runner_token_path();
-    const CapabilityMap caps = detect_runner_capabilities(cfg.probe);
+    CapabilityMap caps = detect_runner_capabilities(cfg.probe);
+    // OSP-COMPUTE-07: parallel slots and a speed estimate for the pool.
+    const int cpus = std::max(1, std::atoi(caps["cpus"].c_str()));
+    if (cfg.slots <= 0) cfg.slots = std::clamp(cpus / 4, 1, 8);
+    caps["slots"] = std::to_string(cfg.slots);
+    if (cfg.benchmark) {
+        char buf[32];
+        // Only the threads this runner will use (slots x threads per job).
+        const int used = std::clamp(cfg.slots * std::max(1, cfg.xtb.threads), 1, cpus);
+        std::snprintf(buf, sizeof buf, "%.0f", cpu_benchmark_score(static_cast<unsigned>(used)));
+        caps["bench"] = buf;
+    }
     const std::string caps_text = encode_capabilities(caps);
-    log << "runner " << cfg.id << ": " << caps.at("cpus") << " CPUs, " << describe_cuda(caps)
+    log << "runner " << cfg.id << ": " << caps.at("cpus") << " CPUs, " << cfg.slots << " parallel slot"
+        << (cfg.slots == 1 ? "" : "s") << (caps.count("bench") ? ", speed " + caps.at("bench") : std::string())
+        << ", " << describe_cuda(caps)
         << ", engines: " << (caps.at("engines").empty() ? "none" : caps.at("engines"))
         << (caps.at("container") == "1" ? ", in a container" : "") << "\n"
         << std::flush;
@@ -492,6 +540,26 @@ int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& lo
         PayloadVault vault;
         WorkerAgent agent([&transport](const WorkerMessage& m) { return transport.send(m); },
                           cfg.token, cfg.id, vault, run);
+        // OSP-COMPUTE-07: extra slots claim and run jobs in parallel.
+        std::atomic<bool> session_stop{false};
+        std::vector<std::thread> slot_threads;
+        std::mutex log_mu;
+        for (int sl = 1; sl < cfg.slots; ++sl)
+            slot_threads.emplace_back([&, sl] {
+                PayloadVault slot_vault;
+                WorkerAgent slot_agent([&transport](const WorkerMessage& m) { return transport.send(m); },
+                                       cfg.token, cfg.id, slot_vault, run);
+                while (!stop && !session_stop) {
+                    const auto out = slot_agent.poll_once();
+                    if (out.had_work) {
+                        std::lock_guard<std::mutex> l(log_mu);
+                        log << "[slot " << sl + 1 << "] " << out.detail << "\n" << std::flush;
+                    } else {
+                        for (int t = 0; t < cfg.idle_sleep_ms && !stop && !session_stop; t += 100)
+                            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    }
+                }
+            });
         auto last_hello = std::chrono::steady_clock::time_point{};
         while (more()) {
             ++cycles;
@@ -517,9 +585,14 @@ int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& lo
                 }
             }
             const auto out = agent.poll_once();
-            if (out.had_work) log << out.detail << "\n" << std::flush;
+            if (out.had_work) {
+                std::lock_guard<std::mutex> l(log_mu);
+                log << (cfg.slots > 1 ? "[slot 1] " : "") << out.detail << "\n" << std::flush;
+            }
             if (!out.had_work) nap(cfg.idle_sleep_ms);
         }
+        session_stop = true;
+        for (auto& th : slot_threads) th.join();
         {
             std::lock_guard<std::mutex> l(mu);
             joined.clear();

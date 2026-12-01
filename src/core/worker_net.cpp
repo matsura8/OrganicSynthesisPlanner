@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "core/osp/worker_net.hpp"
 
+#include <chrono>
+#include <thread>
 #include <utility>
 
 #ifdef _WIN32
@@ -416,7 +418,9 @@ bool WorkerTcpServer::start() {
         close_native(listen_sock);
         return false;
     }
-    if (::listen(listen_sock, 8) != 0) {
+    // Many runner slots connect per message; a short backlog drops their
+    // connections under load (connect() then times out on the runner).
+    if (::listen(listen_sock, 128) != 0) {
         last_error_ = "listen() failed, error=" +
                       std::to_string(last_net_error());
         close_native(listen_sock);
@@ -700,6 +704,16 @@ WorkerAgent::Outcome WorkerAgent::poll_once() {
     res.fields["lease_id"] = lease_id;
     res.result = raw;
     WorkerMessage ack = send_fn_(res);
+    // A transport failure (coordinator busy, connect timed out) must not
+    // lose a finished result: retry with backoff. A result the coordinator
+    // did receive is rejected harmlessly on retry (lease already released).
+    for (int attempt = 0; attempt < 6 && ack.type == MessageType::Rejected &&
+                          lookup_detail(ack).rfind("transport:", 0) == 0 &&
+                          lookup_detail(ack).find("refusing") == std::string::npos;
+         ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500) * (1 << attempt));
+        ack = send_fn_(res);
+    }
     out.executed = true;
     if (ack.type == MessageType::Ack) {
         out.result_accepted = true;

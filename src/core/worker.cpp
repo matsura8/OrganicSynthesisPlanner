@@ -1048,7 +1048,18 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                                                   : "the request names no species to divide");
                 std::vector<double> weights;
                 for (const auto& m : members) weights.push_back(m.weight);
-                const std::vector<int> share = proportional_split(n, weights);
+                std::vector<int> share = proportional_split(n, weights);
+                // Every runner gets at least one item when there are enough,
+                // so a runner whose measured speed is stale or pessimistic
+                // keeps being measured instead of being left out for good.
+                if (n >= 2 * static_cast<int>(members.size()))
+                    for (auto& sh : share)
+                        if (sh == 0) {
+                            auto big = std::max_element(share.begin(), share.end());
+                            if (*big <= 1) break;
+                            --*big;
+                            sh = 1;
+                        }
                 int planned_parts = 0;
                 for (std::size_t i = 0; i < members.size(); ++i)
                     if (share[i] > 0)
@@ -1697,6 +1708,10 @@ void WorkerService::note_client_locked(const WorkerMessage& msg) {
             if (caps.size() >= 768) break;
             if (static_cast<unsigned char>(ch) >= 0x20) caps.push_back(ch);
         }
+        // A runner that restarted with other capabilities (new slots,
+        // threads or build) gets measured afresh: its old speed no longer
+        // applies, and a stale slow figure would starve it of parts forever.
+        if (!rec.caps.empty() && rec.caps != caps) pool_stats_.erase(msg.client_id);
         rec.caps = std::move(caps);
     }
     rec.last_seen = std::chrono::steady_clock::now();

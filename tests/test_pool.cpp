@@ -520,3 +520,36 @@ TEST_CASE(pool_failed_parts_retry_elsewhere_and_quarantine) {
     CHECK_EQ(s.fields.at("state"), std::string("done"));
     CHECK_EQ(s.fields.at("batch_failed"), std::string("0"));
 }
+
+TEST_CASE(pool_every_runner_keeps_a_share_and_restart_resets_speed) {
+    PayloadVault vault;
+    WorkerService::Config cfg;
+    cfg.auth_token = kTok;
+    cfg.payload_transfer = true;
+    WorkerService service(cfg, vault);
+    LoopbackTransport t(service);
+    join(t, "big", "bench=100000;slots=1;engines=xtb");
+    join(t, "tiny", "bench=100;slots=1;engines=xtb");
+    WorkerClient client([&t](const WorkerMessage& m) { return t.send(m); }, kTok, "gui");
+    // tiny's proportional share of 8 rounds to 0; it still gets one item.
+    const auto r = client.submit_divided("floor1", batch_request(8), 0);
+    CHECK(r.type == MessageType::Ack);
+    CHECK_EQ(r.fields.at("plan"), std::string("big:7, tiny:1"));
+    // tiny's item is measured (slowly) ...
+    const auto c = claim(t, "tiny");
+    CHECK(c.fields.at("job_id").find("floor1.tiny.") == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    CHECK(result(t, "tiny", c).type == MessageType::Ack);
+    auto source = [&](const std::string& id) {
+        for (const auto& m : service.pool("xtb"))
+            if (m.runner_id == id) return m.weight_source;
+        return std::string();
+    };
+    CHECK_EQ(source("tiny"), std::string("measured"));
+    // ... the same heartbeat keeps the measurement ...
+    join(t, "tiny", "bench=100;slots=1;engines=xtb");
+    CHECK_EQ(source("tiny"), std::string("measured"));
+    // ... and a restart with other capabilities starts it afresh.
+    join(t, "tiny", "bench=120;slots=2;engines=xtb");
+    CHECK_EQ(source("tiny"), std::string("benchmark"));
+}

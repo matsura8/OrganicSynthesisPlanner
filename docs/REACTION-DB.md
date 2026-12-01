@@ -164,3 +164,6 @@ The ORD data is CC BY-SA 4.0. The derived database is a share-alike adaptation:
 keep the attribution (shown in the GUI tab and in `meta`) and license any
 redistributed copy of the file under CC BY-SA 4.0. The SQLite amalgamation in
 `third_party/sqlite3` is public domain.
+
+The yield-labelled reactions also train OSP's computed-descriptor yield
+models; see [REACTION-COMPUTE-MODEL.md](REACTION-COMPUTE-MODEL.md).

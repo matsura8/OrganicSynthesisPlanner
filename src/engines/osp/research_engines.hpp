@@ -173,6 +173,11 @@ struct ResearchResult {
 // Only a usable PySCF counts: check with probe_pyscf().
 [[nodiscard]] std::optional<std::string> locate_pyscf_python(std::string_view explicit_value = {});
 // OSP_PYSCF_RUNNER, else the first existing candidate.
+// OSP-RXN-02: a Python with RDKit, NumPy, SciPy and scikit-learn for the
+// reaction assessment: OSP_RXNMODEL_PYTHON, else python3/python on PATH.
+[[nodiscard]] std::optional<std::string> locate_rxnmodel_python();
+// OSP_RXNMODEL_SCRIPT, else the first existing candidate (assess.py).
+[[nodiscard]] std::optional<std::string> locate_rxnmodel_script(const std::vector<std::string>& candidates);
 [[nodiscard]] std::optional<std::string> locate_pyscf_runner(
     const std::vector<std::string>& candidates);
 // "tblite 0.8.0 at ..." / "PySCF 2.15.1 (Python 3.12 at ...)" or the reason

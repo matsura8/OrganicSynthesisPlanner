@@ -124,6 +124,13 @@ elseif(OSP_BUNDLE_REACTION_DB AND EXISTS "${OSP_REACTION_DB_ARCHIVE}")
     install(FILES "${_osp_rxn_db}" DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/osp)
   endif()
 endif()
+# OSP-RXN-02: computed-descriptor reaction assessment (Python + RDKit + xtb).
+install(FILES tools/rxnmodel/assess.py tools/rxnmodel/classes.py tools/rxnmodel/compute.py
+              tools/rxnmodel/features.py tools/rxnmodel/iterate.py
+              data/rxnmodel/training.json.gz
+        DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/osp/rxnmodel)
+install(DIRECTORY tools/rxnmodel/models/ DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/osp/rxnmodel/models
+        FILES_MATCHING PATTERN "*.py")
 install(FILES LICENSE NOTICE
   DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/licenses/OrganicSynthesisPlanner
 )

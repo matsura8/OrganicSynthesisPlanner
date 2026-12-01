@@ -139,6 +139,9 @@ void print_usage() {
         "       osp_cli --research <pyscf|tblite> <file.xyz|SMILES> [key=value ...]\n"
         "               [--params preset.json] [--charge N] [--mult N] [--keep-scratch]\n"
         "       osp_cli --research-params <pyscf|tblite>  (every editable parameter)\n"
+        "       osp_cli --rxn-assess \"<reactant>.<reactant>[>>product]\" [--json]\n"
+        "                 (which reactions the molecules can undergo, ranked by computed\n"
+        "                 chance of >= 80 % yield; OSP_RXNMODEL_PYTHON = Python with RDKit)\n"
         "                 (multi-step routes from ORD precedents + retro-templates)\n"
         "       osp_cli --xtb-conformers <SMILES|starter-id> [gfn1|gfn2] [--max N]\n"
         "                 (conformer search: lowest-energy shape and other minima)\n"
@@ -2246,6 +2249,57 @@ int main(int argc, char** argv) {
                 if (t.median_yield) std::cout << ", median yield " << *t.median_yield << "%";
                 std::cout << ")\n";
                 print_rows(db->examples_for(t, tgt->mask, 2).hits);
+            }
+            return 0;
+        }
+        if (a == "--rxn-assess") {
+            // OSP-RXN-02: rank the reactions of the given molecules by their
+            // computed chance of a high yield (tools/rxnmodel/assess.py).
+            std::string rxn;
+            if (!next(rxn)) return 2;
+            bool as_json = false;
+            if (i + 1 < argc && std::string_view(argv[i + 1]) == "--json") {
+                as_json = true;
+                ++i;
+            }
+            const auto py = osp::locate_rxnmodel_python();
+            std::error_code ec;
+            const auto exe_dir = std::filesystem::weakly_canonical(argv[0], ec).parent_path();
+            const auto script = osp::locate_rxnmodel_script(
+                {(exe_dir / ".." / "share" / "osp" / "rxnmodel" / "assess.py").string(), OSP_RXNMODEL_SOURCE});
+            if (!py || !script) {
+                std::cerr << (py ? "assess.py not found (set OSP_RXNMODEL_SCRIPT)"
+                                 : "no Python found (set OSP_RXNMODEL_PYTHON to a Python with RDKit "
+                                   "and scikit-learn)")
+                          << "\n";
+                return 2;
+            }
+            const std::string xtb = xtb_options("", "", 1).xtb_path;
+            if (xtb.empty()) {
+                std::cerr << "xtb not found (set OSP_XTB)\n";
+                return 2;
+            }
+            const auto scratch = std::filesystem::temp_directory_path(ec) / "osp-rxn-assess";
+            std::filesystem::create_directories(scratch, ec);
+            osp::ProcessSpec spec;
+            spec.executable = *py;
+            spec.argv = {*py, *script, rxn, "--xtb", xtb};
+            if (as_json) spec.argv.push_back("--json");
+            spec.working_dir = scratch.string();
+            spec.stdout_path = (scratch / "assess.out").string();
+            spec.stderr_path = (scratch / "assess.err").string();
+            spec.timeout_ms = 1800000;
+            spec.env = {{"PYTHONNOUSERSITE", "1"}};
+            const auto outcome = osp::run_process(spec);
+            auto dump = [](const std::string& path, std::ostream& os) {
+                std::ifstream f(path);
+                os << f.rdbuf();
+            };
+            dump(spec.stdout_path, std::cout);
+            if (!outcome.started || outcome.exit_code != 0) {
+                dump(spec.stderr_path, std::cerr);
+                if (!outcome.started) std::cerr << outcome.error << "\n";
+                return 1;
             }
             return 0;
         }

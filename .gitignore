@@ -58,3 +58,7 @@ docker/runner/secrets/
 **/worker-token
 *.token
 .env
+
+# Python bytecode
+__pycache__/
+*.pyc

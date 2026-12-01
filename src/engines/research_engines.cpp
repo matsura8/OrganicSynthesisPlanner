@@ -1008,6 +1008,26 @@ std::optional<std::string> locate_pyscf_python(std::string_view explicit_value) 
 #endif
 }
 
+std::optional<std::string> locate_rxnmodel_python() {
+    std::error_code ec;
+    if (const std::string e = env_value("OSP_RXNMODEL_PYTHON"); !e.empty() && fs::is_regular_file(e, ec))
+        return e;
+#ifdef _WIN32
+    return on_path({"python.exe"});
+#else
+    return on_path({"python3", "python"});
+#endif
+}
+
+std::optional<std::string> locate_rxnmodel_script(const std::vector<std::string>& candidates) {
+    std::error_code ec;
+    if (const std::string e = env_value("OSP_RXNMODEL_SCRIPT"); !e.empty() && fs::is_regular_file(e, ec))
+        return e;
+    for (const auto& c : candidates)
+        if (fs::is_regular_file(c, ec)) return fs::weakly_canonical(c, ec).string();
+    return std::nullopt;
+}
+
 std::optional<std::string> locate_pyscf_runner(const std::vector<std::string>& candidates) {
     std::error_code ec;
     if (const std::string e = env_value("OSP_PYSCF_RUNNER"); !e.empty() && fs::is_regular_file(e, ec))

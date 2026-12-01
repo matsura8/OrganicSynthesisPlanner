@@ -17,8 +17,9 @@ import sys
 import time
 
 HARTREE_EV = 27.211386245988
-# GPU4PySCF kernels need Pascal (sm_60) or newer.
-MIN_GPU4PYSCF_CC = 60
+# The GPU4PySCF wheels ship kernels for Volta (sm_70) and newer only: on a
+# Pascal GPU (sm_60/61) they fail with "no kernel image is available".
+MIN_GPU4PYSCF_CC = 70
 
 
 def version_info():

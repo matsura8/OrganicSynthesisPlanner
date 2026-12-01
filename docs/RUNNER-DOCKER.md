@@ -229,9 +229,11 @@ the NVIDIA Container Toolkit; on Windows, Docker Desktop with the WSL 2
 backend passes GPUs through. The runner reports each GPU's name, compute
 capability, memory and free memory (via `nvidia-smi`). It lists
 `gpu4pyscf` as an engine only when CuPy can use a device. PySCF
-calculations use the GPU with the parameter `device=gpu`. GPU4PySCF needs compute
-capability 6.0 or newer (Pascal or later): older CUDA GPUs are reported with
-CUDA, but without `gpu4pyscf`.
+calculations use the GPU with the parameter `device=gpu`. The GPU4PySCF
+wheels need compute capability 7.0 or newer (Volta or later). On a Pascal
+GPU such as a Quadro P4000 (sm_61) they stop with "no kernel image is
+available for execution on the device". Older GPUs are therefore reported
+with CUDA, but without `gpu4pyscf`, and PySCF runs on the CPU there.
 
 ## Native runners (no Docker)
 
@@ -270,10 +272,11 @@ coordinator's policy):
 osp_cli --worker-submit <host> 7411 dft1 pyscf B3LYP/def2-SVP bench-h2o,bench-nh3,bench-ch4 --split
 ```
 
-**GPU:** on a runner with a usable GPU (GPU4PySCF, compute capability 6.0 or
+**GPU:** on a runner with a usable GPU (GPU4PySCF, compute capability 7.0 or
 newer), one slot at a time runs on the GPU and the other slots run on the
 CPU. A GPU run that fails, for example when it runs out of memory, is
-repeated on the CPU. Each species starts a new Python process, so for very
+repeated on the CPU. After two GPU failures in a row whose CPU repeat
+succeeded, the runner stops using the GPU until it is restarted. Each species starts a new Python process, so for very
 small molecules the CUDA start-up can make the GPU slower than the CPU.
 The part's `result_detail` says how many species ran on the GPU.
 
@@ -308,7 +311,7 @@ parameter editable (see [RESEARCH-ENGINES.md](RESEARCH-ENGINES.md)).
     `engines=xtb,tblite,pyscf`, and appears under *Discovered*.
   - Submitted xtb and tblite jobs ran in the container and their verified
     results were accepted.
-  - The GTX 970M is Maxwell (sm_52). GPU4PySCF needs sm_60 or newer, so the
+  - The GTX 970M is Maxwell (sm_52). GPU4PySCF needs sm_70 or newer, so the
     runner reports CUDA but not `gpu4pyscf`, and `device=gpu` explains why.
 - **Tests:** `tests/test_discovery.cpp` covers the codec, capabilities,
   loopback beacon to listener, roster and discovered runners, and a runner

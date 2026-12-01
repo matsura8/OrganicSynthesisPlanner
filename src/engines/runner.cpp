@@ -3,6 +3,7 @@
 #include "engines/osp/runner.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -335,7 +336,10 @@ EngineRun make_pyscf_engine_run(const ResearchRunOptions& opt, bool gpu_usable) 
     // One GPU per runner: the first slot to find it free runs on the GPU,
     // the others run on the CPU at the same time.
     auto gpu_lock = std::make_shared<std::mutex>();
-    return [opt, gpu_usable, gpu_lock](const CalcRequest& req) -> CalcResult {
+    // GPU failures in a row whose CPU repeat worked: after two the GPU is
+    // treated as unusable (e.g. no kernels for its architecture).
+    auto gpu_failures = std::make_shared<std::atomic<int>>(0);
+    return [opt, gpu_usable, gpu_lock, gpu_failures](const CalcRequest& req) -> CalcResult {
         CalcResult out;
         out.request_id = req.request_id;
         out.engine = req.engine;
@@ -359,16 +363,18 @@ EngineRun make_pyscf_engine_run(const ResearchRunOptions& opt, bool gpu_usable) 
             if (!xyz) return refuse("no reference geometry for species '" + sp + "' on this runner");
             const ResearchInput in{*xyz, charge, mult, sp};
             std::unique_lock<std::mutex> gpu(*gpu_lock, std::defer_lock);
-            const bool use_gpu = gpu_usable && gpu.try_lock();
+            const bool use_gpu = gpu_usable && gpu_failures->load() < 2 && gpu.try_lock();
             ResearchResult r = run_pyscf(in, *pyscf_params_for_job(req, use_gpu, opt.threads, why), opt);
             if (use_gpu && !r.ok) {
-                // GPU busy elsewhere or too small: same job on the CPU.
+                // GPU busy elsewhere, too small or unsupported: same job on the CPU.
                 gpu.unlock();
                 const double gpu_wall = r.wall_seconds;
                 r = run_pyscf(in, *pyscf_params_for_job(req, false, opt.threads, why), opt);
                 r.wall_seconds += gpu_wall;
+                if (r.ok) ++*gpu_failures;
             } else if (use_gpu) {
                 ++on_gpu;
+                gpu_failures->store(0);
             }
             wall += r.wall_seconds;
             if (!r.ok || !r.energy_eh) {

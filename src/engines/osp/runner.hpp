@@ -72,7 +72,8 @@ struct RunnerProbeOptions {
                                                            std::string& why);
 // Worker jobs for engine pyscf: single points at the built-in reference
 // geometries. With `gpu_usable`, one slot at a time runs on the GPU
-// (GPU4PySCF) and the rest on the CPU; a failed GPU run is retried on the CPU.
+// (GPU4PySCF) and the rest on the CPU; a failed GPU run is retried on the CPU,
+// and after two such failures in a row the GPU is no longer used.
 [[nodiscard]] EngineRun make_pyscf_engine_run(const ResearchRunOptions& opt, bool gpu_usable);
 
 // Dispatch by engine: xtb, tblite and PySCF when available, explicit

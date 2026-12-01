@@ -22,7 +22,9 @@ HARTREE_EV = 27.211386245988
 MIN_GPU4PYSCF_CC = 70
 
 
-def version_info():
+def version_info(geometric_=True, dispersion=True, gpu=True, solvents=True):
+    """Versions of PySCF and its optional parts. A run asks only for the parts
+    it used: importing CuPy/GPU4PySCF alone takes over a second."""
     info = {"python": sys.version.split()[0]}
     try:
         import pyscf
@@ -31,15 +33,21 @@ def version_info():
         info["error"] = f"PySCF not importable: {type(e).__name__}: {e}"
         return info
     try:
+        if not geometric_:
+            raise LookupError
         import geometric
         info["geometric"] = geometric.__version__
     except Exception:
         info["geometric"] = None
     try:
+        if not dispersion:
+            raise LookupError
         import pyscf.dispersion  # noqa: F401
         info["dispersion"] = True
     except Exception:
         info["dispersion"] = False
+    if not gpu:
+        return info if not solvents else _with_solvents(info)
     try:
         import gpu4pyscf
         info["gpu4pyscf"] = gpu4pyscf.__version__
@@ -56,6 +64,10 @@ def version_info():
         info["gpu4pyscf"] = None
         info["gpu4pyscf_usable"] = False
         info["gpu_note"] = f"{type(e).__name__}: {e}"[:200]
+    return _with_solvents(info) if solvents else info
+
+
+def _with_solvents(info):
     from pyscf import dft, gto
     probe = dft.RKS(gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g", verbose=0))
     info["solvents"] = [n for n in ("PCM", "ddCOSMO", "SMD") if hasattr(probe, n)]
@@ -254,7 +266,9 @@ def run(job):
     except Exception:  # noqa: BLE001 - optional properties
         pass
     out.update(info)
-    out["versions"] = version_info()
+    out["versions"] = version_info(geometric_=p.get("task") == "optimize",
+                                   dispersion=p.get("dispersion", "none") != "none",
+                                   gpu=gpu, solvents=False)
     out["wall_seconds"] = time.time() - t0
     out["ok"] = converged
     if not converged:

@@ -23,6 +23,10 @@ WORKDIR /src
 COPY CMakeLists.txt LICENSE NOTICE README.md PLAN.md READY_TO_CONNECT.md ./
 COPY docs docs
 COPY tools/export_routes.cpp tools/
+# OSP-RXN-02: the reaction-assessment scripts and their training table are
+# installed by CMake, so the build needs them.
+COPY tools/rxnmodel tools/rxnmodel
+COPY data/rxnmodel data/rxnmodel
 COPY src src
 COPY third_party third_party
 RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOSP_BUILD_GUI=OFF -DOSP_WITH_RDKIT=OFF \

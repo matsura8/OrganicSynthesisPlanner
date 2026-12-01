@@ -4,6 +4,7 @@ build
 build-*
 out
 data
+!data/rxnmodel
 tools/ord
 tests
 **/__pycache__

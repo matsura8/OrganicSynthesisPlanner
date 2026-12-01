@@ -357,9 +357,13 @@ const ResearchEngineInfo& pyscf_engine_info() {
                    "geomeTRIC convergence set"),
             number("opt_max_steps", "Max optimiser steps", "Optimisation", I, "100", 1, 1000,
                    "geometry optimisation step limit"),
-            choice("device", "Device", "Resources", "cpu", {"cpu", "gpu"},
+            choice("device", "Device", "Resources", "cpu", {"cpu", "gpu", "auto"},
                    "gpu runs the SCF and gradients on an NVIDIA GPU with GPU4PySCF (CUDA); "
-                   "properties and MP2/CC run on the CPU"),
+                   "properties and MP2/CC run on the CPU. auto uses the GPU only from "
+                   "'GPU from basis size' basis functions up (smaller jobs are faster on "
+                   "the CPU)"),
+            number("gpu_min_basis", "GPU from basis size", "Resources", I, "150", 1, 100000,
+                   "device=auto: the smallest number of basis functions run on the GPU"),
             number("threads", "Threads", "Resources", I, "4", 1, 256, "OpenMP threads"),
             number("memory_mb", "Memory (MB)", "Resources", I, "4000", 256, 1000000,
                    "PySCF max_memory"),
@@ -891,6 +895,8 @@ ResearchResult parse_pyscf_output(std::string_view result_json, std::string_view
     r.optimised_xyz = j->str("optimised_xyz");
     if (const JsonValue* v = j->get("versions"))
         r.program_version = v->str("pyscf");
+    r.device = j->str("device");
+    r.device_reason = j->str("device_reason");
     const JsonValue* ok = j->get("ok");
     r.ok = exit_code == 0 && ok && ok->is(JsonValue::Kind::Bool) && ok->boolean && r.energy_eh;
     if (r.ok) {

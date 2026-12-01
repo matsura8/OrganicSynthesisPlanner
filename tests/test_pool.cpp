@@ -287,9 +287,11 @@ TEST_CASE(pool_pyscf_job_parameters) {
     CHECK_EQ(p->at("basis"), std::string("def2-tzvp"));
     CHECK_EQ(p->at("dispersion"), std::string("d3bj"));
     CHECK_EQ(p->at("solvent_model"), std::string("C-PCM"));
-    CHECK_EQ(p->at("device"), std::string("gpu"));
+    CHECK_EQ(p->at("device"), std::string("auto"));
     CHECK_EQ(p->at("threads"), std::string("6"));
-    // Complete parameter sets pass the PySCF schema.
+    // device=auto (the script picks the GPU only for larger jobs) and its
+    // threshold are part of the PySCF schema.
+    CHECK(complete_params(pyscf_engine_info(), {}).at("gpu_min_basis") == "150");
     CHECK(validate_params(pyscf_engine_info(), *p).empty());
     req.method = "CCSD/cc-pVDZ";
     req.solvent_model = "gas";

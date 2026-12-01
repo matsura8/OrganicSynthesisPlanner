@@ -308,6 +308,7 @@ EngineRun make_tblite_engine_run(const ResearchRunOptions& opt) {
 // ---------- PySCF worker jobs (OSP-COMPUTE-08) ----------
 
 std::optional<ParamSet> pyscf_params_for_job(const CalcRequest& req, bool gpu, int threads, std::string& why) {
+    // gpu: device=auto, so the script runs only larger jobs on the GPU.
     const auto m = parse_pyscf_worker_method(req.method);
     if (!m) {
         why = "method '" + req.method + "' is not an allowlisted PySCF worker method";
@@ -327,7 +328,7 @@ std::optional<ParamSet> pyscf_params_for_job(const CalcRequest& req, bool gpu, i
         why = "solvent '" + req.solvent_model + "' is not supported for PySCF worker jobs (gas, CPCM(water))";
         return std::nullopt;
     }
-    p["device"] = gpu ? "gpu" : "cpu";
+    p["device"] = gpu ? "auto" : "cpu";
     p["threads"] = std::to_string(std::clamp(threads, 1, 256));
     return p;
 }
@@ -365,14 +366,14 @@ EngineRun make_pyscf_engine_run(const ResearchRunOptions& opt, bool gpu_usable) 
             std::unique_lock<std::mutex> gpu(*gpu_lock, std::defer_lock);
             const bool use_gpu = gpu_usable && gpu_failures->load() < 2 && gpu.try_lock();
             ResearchResult r = run_pyscf(in, *pyscf_params_for_job(req, use_gpu, opt.threads, why), opt);
-            if (use_gpu && !r.ok) {
+            if (use_gpu && !r.ok && r.device != "cpu") {
                 // GPU busy elsewhere, too small or unsupported: same job on the CPU.
                 gpu.unlock();
                 const double gpu_wall = r.wall_seconds;
                 r = run_pyscf(in, *pyscf_params_for_job(req, false, opt.threads, why), opt);
                 r.wall_seconds += gpu_wall;
                 if (r.ok) ++*gpu_failures;
-            } else if (use_gpu) {
+            } else if (use_gpu && r.device == "gpu") {
                 ++on_gpu;
                 gpu_failures->store(0);
             }

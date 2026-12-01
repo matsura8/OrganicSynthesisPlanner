@@ -191,14 +191,26 @@ def run(job):
     info = {}
     out = {"ok": False, "method": method, "nao": int(mol.nao), "nelectron": int(mol.nelectron)}
 
-    gpu = p.get("device", "cpu") == "gpu"
-    info["device"] = "gpu" if gpu else "cpu"
-    if gpu:
-        v = version_info()
+    device = p.get("device", "cpu")
+    gpu = device == "gpu"
+    if device == "auto":
+        # The GPU pays off only for larger jobs: below a few hundred basis
+        # functions CUDA start-up costs more than the SCF itself.
+        threshold = num(p, "gpu_min_basis", int, 150)
+        if mol.nao < threshold:
+            info["device_reason"] = f"{mol.nao} basis functions < {threshold}: CPU"
+        else:
+            v = version_info(geometric_=False, dispersion=False, solvents=False)
+            gpu = bool(v.get("gpu4pyscf_usable"))
+            info["device_reason"] = (f"{mol.nao} basis functions >= {threshold}: " +
+                                     ("GPU" if gpu else "CPU, " + v.get("gpu_note", "no usable GPU")))
+    elif gpu:
+        v = version_info(geometric_=False, dispersion=False, solvents=False)
         if not v.get("gpu4pyscf_usable"):
             raise RuntimeError("device=gpu is not available here: " +
                                v.get("gpu_note", "GPU4PySCF/CuPy found no usable CUDA GPU") +
                                " (use device=cpu)")
+    info["device"] = "gpu" if gpu else "cpu"
 
     def on_device(m):
         # GPU4PySCF runs the SCF (and its gradients) on CUDA.

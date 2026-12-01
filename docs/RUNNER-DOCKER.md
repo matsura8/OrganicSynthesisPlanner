@@ -273,12 +273,26 @@ osp_cli --worker-submit <host> 7411 dft1 pyscf B3LYP/def2-SVP bench-h2o,bench-nh
 ```
 
 **GPU:** on a runner with a usable GPU (GPU4PySCF, compute capability 7.0 or
-newer), one slot at a time runs on the GPU and the other slots run on the
-CPU. A GPU run that fails, for example when it runs out of memory, is
-repeated on the CPU. After two GPU failures in a row whose CPU repeat
-succeeded, the runner stops using the GPU until it is restarted. Each species starts a new Python process, so for very
-small molecules the CUDA start-up can make the GPU slower than the CPU.
-The part's `result_detail` says how many species ran on the GPU.
+newer), one slot at a time may use the GPU, and the other slots run on the
+CPU. That slot runs with `device=auto`, which uses the GPU only for jobs of
+at least 150 basis functions (the `gpu_min_basis` parameter). Below that,
+CUDA start-up costs more than the whole calculation.
+
+Measured on an RTX A4000 against 2 CPU threads (one runner slot), B3LYP,
+time for the whole run:
+
+| Job | Basis functions | CPU | GPU |
+|---|---|---|---|
+| water, def2-SVP | 24 | 1.2 s | 6.8 s |
+| 4 waters, def2-SVP | 96 | 6.9 s | 8.8 s |
+| 4 waters, def2-TZVP | 172 | 16.9 s | 22.6 s |
+| 8 waters, def2-SVP | 192 | 34.9 s | 14.2 s |
+| 16 waters, def2-SVP | 384 | 403 s | 41 s |
+
+A GPU run that fails, for example when it runs out of memory, is repeated on
+the CPU. After two GPU failures in a row whose CPU repeat succeeded, the
+runner stops using the GPU until it is restarted. The part's `result_detail`
+says how many species ran on the GPU.
 
 **Older runners** (built before OSP-COMPUTE-08) report no `jobs` capability.
 They are only given xtb and tblite work, even if they list PySCF among their

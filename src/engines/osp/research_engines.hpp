@@ -142,6 +142,8 @@ struct ResearchResult {
     std::string optimised_xyz;     // PySCF task=optimize
     std::vector<double> charges;   // Mulliken (PySCF)
     std::string program_version;
+    std::string device;            // PySCF: "cpu" | "gpu" as run (device=auto decides)
+    std::string device_reason;     // PySCF device=auto: why
     double wall_seconds{0.0};
     std::string log_tail;          // last lines of the program output
 };

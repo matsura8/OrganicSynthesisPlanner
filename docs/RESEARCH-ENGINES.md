@@ -39,8 +39,10 @@ help line. The GUI builds its form from the same schema
 - *Solvation*: IEF-PCM, C-PCM, COSMO, SS(V)PE, ddCOSMO, SMD; a named
   solvent or a custom dielectric constant.
 - *Optimisation*: geomeTRIC convergence set and step limit (HF, DFT, MP2).
-- *Resources*: device (`cpu`, or `gpu` = GPU4PySCF on CUDA for the SCF and
-  gradients), threads and memory.
+- *Resources*: device (`cpu`; `gpu` = GPU4PySCF on CUDA for the SCF and
+  gradients; `auto` = the GPU only from `gpu_min_basis` basis functions up,
+  default 150, since smaller jobs finish faster on the CPU), threads and
+  memory. GPU4PySCF needs compute capability 7.0 or newer.
 
 **tblite**
 - *General*: method, plus a custom parametrization file (`--param`,

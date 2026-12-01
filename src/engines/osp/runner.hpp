@@ -112,8 +112,9 @@ struct RunnerConfig {
 // iterations per second summed over threads. Relative speed only.
 [[nodiscard]] double cpu_benchmark_score(unsigned threads = 0);
 
-// Where a paired runner keeps its token: %ProgramData%\OrganicSynthesisPlanner\
-// runner\worker-token on Windows, ~/.config/osp/worker-token elsewhere.
+// Where a paired runner keeps its token: the file worker-token in
+// %ProgramData%\OrganicSynthesisPlanner\runner on Windows,
+// ~/.config/osp/worker-token elsewhere.
 [[nodiscard]] std::string default_runner_token_path();
 
 // Token from OSP_WORKER_TOKEN, else the file named by `file` or

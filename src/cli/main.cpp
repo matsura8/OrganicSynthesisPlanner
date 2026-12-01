@@ -198,7 +198,6 @@ std::string fmt_energy(const osp::TriValue<double>& v) {
     return os.str();
 }
 
-std::string num(int n) { std::ostringstream os; os << n; return os.str(); }
 
 void print_route(const osp::RankedRoute& r, const osp::Dataset& ds, int rank) {
     std::cout << "#" << rank << " " << r.route_name << " [" << r.route_id

@@ -526,7 +526,7 @@ TEST_CASE(external_captured_parsers_nonconverged_explicit) {
 }
 
 TEST_CASE(external_captured_parsers_invalid_output) {
-    for (const std::string bad : {std::string(""), std::string("garbage\n")}) {
+    for (const std::string& bad : {std::string(""), std::string("garbage\n")}) {
         CHECK(parse_xtb_output(bad, "i").status ==
               RunnerStatus::InvalidOutput);
         CHECK(parse_tblite_output(bad, "i").status ==

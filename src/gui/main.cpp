@@ -1360,8 +1360,19 @@ int main(int argc, char** argv) {
     auto* jobsLayout = new QVBoxLayout(jobsBox);
     auto* submitRow = new QHBoxLayout();
     auto* jobEngine = new QComboBox();
-    for (auto e : {"xtb", "tblite", "cp2k", "psi4"}) jobEngine->addItem(QString::fromLatin1(e));
+    for (auto e : {"xtb", "tblite", "cp2k", "psi4", "pyscf"}) jobEngine->addItem(QString::fromLatin1(e));
     auto* jobMethod = new QLineEdit(QStringLiteral("gfn2"));
+    // OSP-COMPUTE-08: a sensible method when the engine changes.
+    QObject::connect(jobEngine, &QComboBox::currentTextChanged, jobMethod, [jobMethod](const QString& e) {
+        const QString m = jobMethod->text().trimmed().toLower();
+        if (e == QStringLiteral("pyscf") && (m.isEmpty() || m.startsWith(QStringLiteral("gfn"))))
+            jobMethod->setText(QStringLiteral("B3LYP/def2-SVP"));
+        else if ((e == QStringLiteral("xtb") || e == QStringLiteral("tblite")) && !m.startsWith(QStringLiteral("gfn")))
+            jobMethod->setText(QStringLiteral("gfn2"));
+    });
+    jobMethod->setToolTip(QStringLiteral(
+        "xtb/tblite: gfn1 or gfn2. pyscf: <method>/<basis>[/d3bj|d4], e.g. B3LYP/def2-SVP, "
+        "PBE0/def2-TZVP/d3bj, HF/cc-pVDZ, MP2/cc-pVDZ, CCSD/cc-pVDZ."));
     auto* jobSpecies = new QLineEdit(QStringLiteral("bench-h2o"));
     {
         QString ids;
@@ -3320,6 +3331,7 @@ int main(int argc, char** argv) {
         req.engine = eng == QStringLiteral("tblite") ? osp::EngineKind::Tblite
                      : eng == QStringLiteral("cp2k") ? osp::EngineKind::Cp2k
                      : eng == QStringLiteral("psi4") ? osp::EngineKind::Psi4
+                     : eng == QStringLiteral("pyscf") ? osp::EngineKind::Pyscf
                                                      : osp::EngineKind::Xtb;
         req.method = jobMethod->text().trimmed().toStdString();
         req.charge_spin = "0 / singlet";

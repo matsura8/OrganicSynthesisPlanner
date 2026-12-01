@@ -183,6 +183,7 @@ std::vector<std::string> allowlisted_executables(EngineKind engine) {
             return {"psi4", "psi4.exe"};
         case EngineKind::Tblite:
         case EngineKind::Rdkit:
+        case EngineKind::Pyscf:
             return {};
     }
     return {};
@@ -201,6 +202,7 @@ bool is_allowlisted_executable(
             return executable == "psi4" || executable == "psi4.exe";
         case EngineKind::Tblite:
         case EngineKind::Rdkit:
+        case EngineKind::Pyscf:
             return false;
     }
     return false;

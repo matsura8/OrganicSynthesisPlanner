@@ -176,3 +176,129 @@ TEST_CASE(pool_cpu_benchmark_scales_with_threads) {
     CHECK(one > 0.0);
     if (std::thread::hardware_concurrency() >= 4) CHECK(cpu_benchmark_score(4) > 1.5 * one);
 }
+
+// ---------- OSP-COMPUTE-08: PySCF pool jobs ----------
+
+TEST_CASE(pool_pyscf_method_vocabulary) {
+    auto m = parse_pyscf_worker_method("B3LYP/def2-SVP");
+    CHECK(m.has_value());
+    CHECK_EQ(m->method, std::string("DFT"));
+    CHECK_EQ(m->xc, std::string("b3lyp"));
+    CHECK_EQ(m->basis, std::string("def2-svp"));
+    m = parse_pyscf_worker_method("pbe0/def2-tzvp/d3bj");
+    CHECK(m.has_value() && m->dispersion == "d3bj");
+    m = parse_pyscf_worker_method("MP2/cc-pVDZ");
+    CHECK(m.has_value() && m->method == "MP2" && m->xc.empty());
+    CHECK(parse_pyscf_worker_method("CCSD/6-31G*").has_value());
+    CHECK(!parse_pyscf_worker_method("MP2/cc-pVDZ/d3bj"));    // dispersion needs a functional
+    CHECK(!parse_pyscf_worker_method("CCSD(T)/cc-pVTZ"));     // not allowlisted
+    CHECK(!parse_pyscf_worker_method("B3LYP"));               // basis required
+    CHECK(!parse_pyscf_worker_method("B3LYP/my-basis"));
+    CHECK(!parse_pyscf_worker_method("0.25*HF + 0.75*PBE, PBE/def2-SVP"));
+    CHECK(!parse_pyscf_worker_method("B3LYP/def2-SVP/d4/x"));
+    CHECK(worker_method_allowlisted(EngineKind::Pyscf, "HF/sto-3g"));
+    CHECK(!worker_method_allowlisted(EngineKind::Pyscf, "gfn2"));
+    CHECK(!worker_method_allowlisted(EngineKind::Tblite, "B3LYP/def2-SVP"));
+    CalcRequest wire = batch_request(1);
+    wire.engine = EngineKind::Pyscf;
+    wire.method = "HF/sto-3g";
+    const auto back = decode_calc_request(encode_calc_request(wire));
+    CHECK(back.has_value() && back->engine == EngineKind::Pyscf && back->method == "HF/sto-3g");
+}
+
+TEST_CASE(pool_runner_can_run_engine) {
+    // Current runners say what they execute in "jobs".
+    CHECK(runner_can_run_engine("jobs=tblite,pyscf;engines=tblite,pyscf,gpu4pyscf", "pyscf"));
+    CHECK(!runner_can_run_engine("jobs=tblite;engines=tblite,pyscf", "pyscf"));
+    CHECK(!runner_can_run_engine("jobs=pyscf;engines=xtb,pyscf", "xtb"));
+    // Older runners (no "jobs") only ever executed xtb and tblite.
+    CHECK(!runner_can_run_engine("engines=pyscf,gpu4pyscf", "pyscf"));
+    CHECK(runner_can_run_engine("engines=xtb,tblite", "tblite"));
+    CHECK(!runner_can_run_engine("engines=pyscf", "tblite"));
+    CHECK(runner_can_run_engine("bench=1000", "xtb"));
+    CHECK(!runner_can_run_engine("bench=1000", "pyscf"));
+}
+
+TEST_CASE(pool_pyscf_batch_goes_only_to_pyscf_runners) {
+    PayloadVault vault;
+    WorkerService::Config cfg;
+    cfg.auth_token = kTok;
+    cfg.payload_transfer = true;
+    cfg.steal_after = std::chrono::milliseconds(50);
+    WorkerService service(cfg, vault);
+    LoopbackTransport t(service);
+    join(t, "gpu-a", "bench=2000;slots=2;engines=pyscf,gpu4pyscf;jobs=pyscf");
+    join(t, "cpu-b", "bench=1000;slots=1;engines=xtb,tblite,pyscf;jobs=xtb,tblite,pyscf");
+    join(t, "old-c", "bench=9000;slots=4;engines=xtb,pyscf");   // pre-08 runner
+    join(t, "tb-d", "bench=5000;slots=2;engines=tblite;jobs=tblite");
+    const auto pool = service.pool("pyscf");
+    CHECK_EQ(pool.size(), 2u);
+    CHECK_EQ(pool.front().runner_id, std::string("gpu-a"));
+    CalcRequest req = batch_request(6);
+    req.engine = EngineKind::Pyscf;
+    req.method = "B3LYP/def2-SVP";
+    WorkerClient client([&t](const WorkerMessage& m) { return t.send(m); }, kTok, "gui");
+    const auto r = client.submit_divided("pys1", req, 0);
+    CHECK(r.type == MessageType::Ack);
+    CHECK_EQ(r.fields.at("plan"), std::string("gpu-a:4, cpu-b:2"));
+    // Runners that cannot execute PySCF never take a part, not even by
+    // stealing after the grace period.
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    for (const char* id : {"old-c", "tb-d"}) {
+        const auto none = claim(t, id);
+        CHECK(none.fields.count("job_id") == 1 && none.fields.at("job_id").empty());
+    }
+    // A capable runner does steal after the grace period.
+    const auto own = claim(t, "cpu-b");
+    CHECK(own.fields.at("job_id").find("pys1.cpu-b.") == 0);
+    CHECK(result(t, "cpu-b", own).type == MessageType::Ack);
+    // Speed is measured per engine: the PySCF result does not make cpu-b
+    // look measured for tblite.
+    const auto tb = service.pool("tblite");
+    for (const auto& m : tb)
+        if (m.runner_id == "cpu-b") CHECK_EQ(m.weight_source, std::string("benchmark"));
+    const auto py = service.pool("pyscf");
+    bool measured = false;
+    for (const auto& m : py)
+        if (m.runner_id == "cpu-b") measured = m.weight_source == "measured";
+    CHECK(measured);
+    // A tblite batch skips the PySCF-only runner.
+    const auto rt = client.submit_divided("tb1", [] {
+        CalcRequest q = batch_request(4);
+        q.engine = EngineKind::Tblite;
+        return q;
+    }(), 0);
+    CHECK(rt.type == MessageType::Ack);
+    CHECK(rt.fields.at("plan").find("gpu-a") == std::string::npos);
+}
+
+TEST_CASE(pool_pyscf_job_parameters) {
+    CalcRequest req;
+    req.engine = EngineKind::Pyscf;
+    req.method = "PBE0/def2-TZVP/d3bj";
+    req.charge_spin = "0 / singlet";
+    req.solvent_model = "CPCM(water)";
+    req.species_ids = {"bench-h2o"};
+    std::string why;
+    auto p = pyscf_params_for_job(req, true, 6, why);
+    CHECK(p.has_value());
+    CHECK_EQ(p->at("method"), std::string("DFT"));
+    CHECK_EQ(p->at("xc"), std::string("pbe0"));
+    CHECK_EQ(p->at("basis"), std::string("def2-tzvp"));
+    CHECK_EQ(p->at("dispersion"), std::string("d3bj"));
+    CHECK_EQ(p->at("solvent_model"), std::string("C-PCM"));
+    CHECK_EQ(p->at("device"), std::string("gpu"));
+    CHECK_EQ(p->at("threads"), std::string("6"));
+    // Complete parameter sets pass the PySCF schema.
+    CHECK(validate_params(pyscf_engine_info(), *p).empty());
+    req.method = "CCSD/cc-pVDZ";
+    req.solvent_model = "gas";
+    p = pyscf_params_for_job(req, false, 2, why);
+    CHECK(p.has_value() && p->at("method") == "CCSD" && p->count("xc") == 0 && p->at("device") == "cpu");
+    req.solvent_model = "ALPB(water)";
+    CHECK(!pyscf_params_for_job(req, false, 2, why));
+    CHECK(why.find("not supported") != std::string::npos);
+    req.solvent_model = "gas";
+    req.method = "gfn2";
+    CHECK(!pyscf_params_for_job(req, false, 2, why));
+}

@@ -35,6 +35,9 @@ enum class EngineKind : std::uint8_t {
     Xtb,
     Cp2k,
     Psi4,
+    // OSP-COMPUTE-08: PySCF single points on worker runners (HF, DFT, MP2,
+    // CCSD; GPU4PySCF when the runner has a usable GPU).
+    Pyscf,
 };
 
 [[nodiscard]] constexpr std::string_view to_string(EngineKind e) noexcept {
@@ -44,6 +47,7 @@ enum class EngineKind : std::uint8_t {
         case EngineKind::Xtb:    return "xtb";
         case EngineKind::Cp2k:   return "cp2k";
         case EngineKind::Psi4:   return "psi4";
+        case EngineKind::Pyscf:  return "pyscf";
     }
     return "invalid";
 }

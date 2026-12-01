@@ -238,6 +238,7 @@ std::optional<EngineKind> engine_kind_from_code(std::string_view s) {
     if (s == "xtb") return EngineKind::Xtb;
     if (s == "cp2k") return EngineKind::Cp2k;
     if (s == "psi4") return EngineKind::Psi4;
+    if (s == "pyscf") return EngineKind::Pyscf;
     return std::nullopt;
 }
 std::string calc_status_code(CalcStatus s) { return std::string(to_string(s)); }
@@ -427,12 +428,66 @@ bool is_kebab_tail(std::string_view s) noexcept {
 
 std::vector<EngineKind> worker_allowlisted_engines() {
     return {EngineKind::Tblite, EngineKind::Xtb, EngineKind::Cp2k,
-            EngineKind::Psi4};
+            EngineKind::Psi4, EngineKind::Pyscf};
 }
 
 bool worker_engine_allowlisted(EngineKind engine) noexcept {
     return engine == EngineKind::Tblite || engine == EngineKind::Xtb ||
-           engine == EngineKind::Cp2k || engine == EngineKind::Psi4;
+           engine == EngineKind::Cp2k || engine == EngineKind::Psi4 ||
+           engine == EngineKind::Pyscf;
+}
+
+// ---------- PySCF worker methods (OSP-COMPUTE-08) ----------
+
+namespace {
+std::string ascii_lower(std::string_view s) {
+    std::string out(s);
+    for (char& c : out)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return out;
+}
+constexpr std::string_view kPyscfWavefunction[] = {"hf", "mp2", "ccsd"};
+constexpr std::string_view kPyscfFunctionals[] = {"b3lyp", "pbe",     "pbe0",   "tpss",
+                                                  "m06-2x", "wb97x-v", "r2scan", "b97-d"};
+constexpr std::string_view kPyscfBases[] = {"sto-3g",   "3-21g",    "6-31g*",  "6-31g**", "6-311g**",
+                                            "def2-svp", "def2-tzvp", "cc-pvdz", "cc-pvtz", "aug-cc-pvdz"};
+constexpr std::string_view kPyscfDispersion[] = {"d3bj", "d4"};
+template <std::size_t N>
+bool in_list(const std::string_view (&list)[N], std::string_view v) {
+    for (auto x : list)
+        if (x == v) return true;
+    return false;
+}
+}  // namespace
+
+std::optional<PyscfWorkerMethod> parse_pyscf_worker_method(std::string_view method) {
+    if (method.empty() || method.size() > 64u) return std::nullopt;
+    std::vector<std::string> parts;
+    std::size_t at = 0;
+    while (true) {
+        const auto slash = method.find('/', at);
+        parts.push_back(ascii_lower(method.substr(at, slash == std::string_view::npos ? slash : slash - at)));
+        if (slash == std::string_view::npos) break;
+        at = slash + 1;
+    }
+    if (parts.size() < 2 || parts.size() > 3) return std::nullopt;
+    PyscfWorkerMethod m;
+    if (in_list(kPyscfWavefunction, parts[0])) {
+        m.method = parts[0] == "hf" ? "HF" : parts[0] == "mp2" ? "MP2" : "CCSD";
+    } else if (in_list(kPyscfFunctionals, parts[0])) {
+        m.method = "DFT";
+        m.xc = parts[0];
+    } else {
+        return std::nullopt;
+    }
+    if (!in_list(kPyscfBases, parts[1])) return std::nullopt;
+    m.basis = parts[1];
+    if (parts.size() == 3) {
+        // Dispersion corrections only make sense on a functional.
+        if (m.method != "DFT" || !in_list(kPyscfDispersion, parts[2])) return std::nullopt;
+        m.dispersion = parts[2];
+    }
+    return m;
 }
 
 std::vector<std::string> worker_allowlisted_methods(EngineKind engine) {
@@ -445,6 +500,10 @@ std::vector<std::string> worker_allowlisted_methods(EngineKind engine) {
                     "PBE/def2-SVP", "PBE/DZVP-MOLOPT-SR-GTH"};
         case EngineKind::Psi4:
             return {"scf", "b3lyp", "mp2"};
+        case EngineKind::Pyscf:
+            // Examples; the full vocabulary is parse_pyscf_worker_method.
+            return {"HF/def2-SVP", "B3LYP/def2-SVP", "B3LYP/def2-SVP/d3bj", "PBE0/def2-TZVP",
+                    "MP2/cc-pVDZ", "CCSD/cc-pVDZ"};
         case EngineKind::Rdkit:
             return {};
     }
@@ -502,6 +561,8 @@ bool worker_method_allowlisted(EngineKind engine,
             }
             return false;
         }
+        case EngineKind::Pyscf:
+            return parse_pyscf_worker_method(method).has_value();
         case EngineKind::Rdkit:
             return false;
     }
@@ -574,7 +635,7 @@ std::vector<WorkerPolicyIssue> validate_worker_calc(
         issues.push_back(
             {"engine", "engine '" + std::string(to_string(req.engine)) +
                            "' is not allowlisted for worker execution "
-                           "(allowed: tblite, xtb, cp2k, psi4)"});
+                           "(allowed: tblite, xtb, cp2k, psi4, pyscf)"});
         return issues;  // method checks need an allowlisted engine
     }
     if (!worker_method_allowlisted(req.engine, req.method))
@@ -617,7 +678,7 @@ std::vector<WorkerPolicyIssue> validate_worker_calc(
 }
 
 std::string_view worker_policy_provenance() noexcept {
-    return "worker-policy-v1 (OSP-COMPUTE-02): engines tblite|xtb|cp2k|psi4 "
+    return "worker-policy-v1 (OSP-COMPUTE-02/08): engines tblite|xtb|cp2k|psi4|pyscf "
            "(rdkit denied), reviewed method/solvent vocabularies, charge in "
            "[-5,5] with singlet..quintet, species demo-mol-a/b and bench-<kebab> "
            "educational ids only; every check explicit, never guessed";
@@ -982,6 +1043,15 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                         continue;
                     }
                 }
+                // OSP-COMPUTE-08: an untargeted claim only takes work the
+                // runner can execute, after the policy check (a PySCF part never goes to a runner
+                // that only has tblite, and vice versa).
+                if (!targeted && job.request) {
+                    const auto me = clients_.find(msg.client_id);
+                    if (me != clients_.end() &&
+                        !runner_can_run_engine(me->second.caps, to_string(job.request->engine)))
+                        continue;
+                }
                 JobLease lease;
                 lease.job_id = job.job_id;
                 lease.lease_id = "lsn-" + std::to_string(++lease_counter_);
@@ -1223,7 +1293,9 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                                         .count();
                 const int items = std::max(1, job->request ? static_cast<int>(job->request->species_ids.size())
                                                             : job->item_count);
-                PoolStat& ps = pool_stats_[msg.client_id];
+                const std::string eng =
+                    job->request ? std::string(to_string(job->request->engine)) : std::string("unknown");
+                PoolStat& ps = pool_stats_[msg.client_id][eng];
                 const double per_item = std::max(1e-3, secs / items);
                 ps.ewma_seconds_per_item =
                     ps.ewma_seconds_per_item == 0.0 ? per_item : 0.7 * ps.ewma_seconds_per_item + 0.3 * per_item;
@@ -1503,6 +1575,19 @@ std::vector<DiscoveredRunner> WorkerService::discovered_runners(std::chrono::sec
 
 // ---------- runner pool (OSP-COMPUTE-07) ----------
 
+bool runner_can_run_engine(std::string_view caps_text, std::string_view engine) {
+    const CapabilityMap caps = parse_capabilities(caps_text);
+    auto listed = [](const std::string& list, std::string_view e) {
+        return ("," + list + ",").find("," + std::string(e) + ",") != std::string::npos;
+    };
+    if (const auto it = caps.find("jobs"); it != caps.end()) return listed(it->second, engine);
+    // Runners from before OSP-COMPUTE-08 execute only xtb and tblite, even
+    // when they report PySCF among their engines.
+    if (engine != "xtb" && engine != "tblite") return false;
+    const auto it = caps.find("engines");
+    return it == caps.end() || listed(it->second, engine);
+}
+
 std::vector<int> proportional_split(int n, const std::vector<double>& weights) {
     std::vector<int> out(weights.size(), 0);
     if (n <= 0 || weights.empty()) return out;
@@ -1531,11 +1616,7 @@ std::vector<PoolMember> WorkerService::pool_locked(const std::string& engine) co
     for (const auto& [id, rec] : clients_) {
         if (rec.role != "worker" || now - rec.last_seen > std::chrono::seconds(30)) continue;
         const CapabilityMap caps = parse_capabilities(rec.caps);
-        if (!engine.empty()) {
-            const auto it = caps.find("engines");
-            if (it != caps.end() && ("," + it->second + ",").find("," + engine + ",") == std::string::npos)
-                continue;
-        }
+        if (!engine.empty() && !runner_can_run_engine(rec.caps, engine)) continue;
         PoolMember m;
         m.runner_id = id;
         try {
@@ -1544,9 +1625,21 @@ std::vector<PoolMember> WorkerService::pool_locked(const std::string& engine) co
         } catch (const std::exception&) {
         }
         if (m.bench <= 0.0) m.bench = 1000.0;
+        // OSP-COMPUTE-08: speed is measured per engine (a PySCF item takes
+        // far longer than a tblite one). Without an engine (the roster), the
+        // engine this runner has done most work with.
         if (const auto ps = pool_stats_.find(id); ps != pool_stats_.end()) {
-            m.seconds_per_item = ps->second.ewma_seconds_per_item;
-            m.items_done = ps->second.items_done;
+            const PoolStat* best = nullptr;
+            if (!engine.empty()) {
+                if (const auto pe = ps->second.find(engine); pe != ps->second.end()) best = &pe->second;
+            } else {
+                for (const auto& [eng, st] : ps->second)
+                    if (!best || st.items_done > best->items_done) best = &st;
+            }
+            if (best) {
+                m.seconds_per_item = best->ewma_seconds_per_item;
+                m.items_done = best->items_done;
+            }
         }
         for (const auto& [jid, job] : jobs_) {
             if (job.assigned_worker == id && (job.state == TrackedState::Queued ||

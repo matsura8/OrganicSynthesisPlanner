@@ -259,6 +259,10 @@ struct BatchSummary {
     int items{0};
     std::string plan;                // "gpu-node:12, runner-b:8, ..."
 };
+// OSP-COMPUTE-08: can a runner with this capability string execute jobs for
+// `engine`? Its "jobs" list when present; older runners (no "jobs") run only
+// xtb and tblite, and only when listed in "engines" (or no engines given).
+[[nodiscard]] bool runner_can_run_engine(std::string_view caps_text, std::string_view engine);
 // Largest-remainder division of n items by weight (non-negative weights).
 [[nodiscard]] std::vector<int> proportional_split(int n, const std::vector<double>& weights);
 [[nodiscard]] std::vector<PoolMember> decode_pool_reply(const WorkerMessage& reply);
@@ -364,6 +368,18 @@ struct WorkerPolicyIssue {
     EngineKind engine);
 [[nodiscard]] bool worker_method_allowlisted(
     EngineKind engine, std::string_view method);
+// OSP-COMPUTE-08: PySCF worker methods are "<method>/<basis>[/<dispersion>]",
+// case-insensitive: method HF, MP2, CCSD or a functional (B3LYP, PBE, PBE0,
+// TPSS, M06-2X, wB97X-V, r2SCAN, B97-D); basis STO-3G, 3-21G, 6-31G*,
+// 6-31G**, 6-311G**, def2-SVP, def2-TZVP, cc-pVDZ, cc-pVTZ, aug-cc-pVDZ;
+// dispersion d3bj or d4 (functionals only). Anything else is refused.
+struct PyscfWorkerMethod {
+    std::string method;       // "HF" | "MP2" | "CCSD" | "DFT"
+    std::string xc;           // functional (DFT only), lower case
+    std::string basis;        // lower case
+    std::string dispersion;   // "" | "d3bj" | "d4"
+};
+[[nodiscard]] std::optional<PyscfWorkerMethod> parse_pyscf_worker_method(std::string_view method);
 [[nodiscard]] std::vector<std::string> worker_allowlisted_solvents();
 [[nodiscard]] bool worker_solvent_allowlisted(
     std::string_view solvent) noexcept;
@@ -533,7 +549,7 @@ class WorkerService {
         std::string plan;
         int items{0};
     };
-    std::map<std::string, PoolStat> pool_stats_;
+    std::map<std::string, std::map<std::string, PoolStat>> pool_stats_;   // runner -> engine
     std::map<std::string, Batch> batches_;
     [[nodiscard]] std::vector<PoolMember> pool_locked(const std::string& engine) const;
     std::vector<Credential> credentials_;

@@ -304,12 +304,104 @@ EngineRun make_tblite_engine_run(const ResearchRunOptions& opt) {
     };
 }
 
-EngineRun make_runner_engine_run(const XtbRunnerOptions& xtb, const ResearchRunOptions& tblite) {
+// ---------- PySCF worker jobs (OSP-COMPUTE-08) ----------
+
+std::optional<ParamSet> pyscf_params_for_job(const CalcRequest& req, bool gpu, int threads, std::string& why) {
+    const auto m = parse_pyscf_worker_method(req.method);
+    if (!m) {
+        why = "method '" + req.method + "' is not an allowlisted PySCF worker method";
+        return std::nullopt;
+    }
+    ParamSet p;
+    p["task"] = "energy";
+    p["method"] = m->method;
+    if (m->method == "DFT") p["xc"] = m->xc;
+    p["basis"] = m->basis;
+    if (!m->dispersion.empty()) p["dispersion"] = m->dispersion;
+    const std::string solvent = lower(req.solvent_model);
+    if (solvent == "cpcm(water)") {
+        p["solvent_model"] = "C-PCM";
+        p["solvent"] = "water";
+    } else if (solvent != "gas") {
+        why = "solvent '" + req.solvent_model + "' is not supported for PySCF worker jobs (gas, CPCM(water))";
+        return std::nullopt;
+    }
+    p["device"] = gpu ? "gpu" : "cpu";
+    p["threads"] = std::to_string(std::clamp(threads, 1, 256));
+    return p;
+}
+
+EngineRun make_pyscf_engine_run(const ResearchRunOptions& opt, bool gpu_usable) {
+    // One GPU per runner: the first slot to find it free runs on the GPU,
+    // the others run on the CPU at the same time.
+    auto gpu_lock = std::make_shared<std::mutex>();
+    return [opt, gpu_usable, gpu_lock](const CalcRequest& req) -> CalcResult {
+        CalcResult out;
+        out.request_id = req.request_id;
+        out.engine = req.engine;
+        auto refuse = [&](std::string why) {
+            out.status = CalcStatus::EngineUnavailable;
+            out.detail = std::move(why);
+            return out;
+        };
+        if (req.engine != EngineKind::Pyscf) return refuse("not a pyscf request");
+        if (opt.program.empty() || opt.runner_script.empty())
+            return refuse("PySCF is not installed on this runner");
+        std::string why;
+        if (!pyscf_params_for_job(req, false, opt.threads, why)) return refuse(why);
+        int charge = 0, mult = 1;
+        if (!parse_charge_spin(req.charge_spin, charge, mult))
+            return refuse("charge/spin '" + req.charge_spin + "' not understood");
+        double wall = 0.0;
+        int on_gpu = 0;
+        for (const auto& sp : req.species_ids) {
+            const auto xyz = species_xyz(sp);
+            if (!xyz) return refuse("no reference geometry for species '" + sp + "' on this runner");
+            const ResearchInput in{*xyz, charge, mult, sp};
+            std::unique_lock<std::mutex> gpu(*gpu_lock, std::defer_lock);
+            const bool use_gpu = gpu_usable && gpu.try_lock();
+            ResearchResult r = run_pyscf(in, *pyscf_params_for_job(req, use_gpu, opt.threads, why), opt);
+            if (use_gpu && !r.ok) {
+                // GPU busy elsewhere or too small: same job on the CPU.
+                gpu.unlock();
+                const double gpu_wall = r.wall_seconds;
+                r = run_pyscf(in, *pyscf_params_for_job(req, false, opt.threads, why), opt);
+                r.wall_seconds += gpu_wall;
+            } else if (use_gpu) {
+                ++on_gpu;
+            }
+            wall += r.wall_seconds;
+            if (!r.ok || !r.energy_eh) {
+                out.status = CalcStatus::Failed;
+                out.detail = "PySCF failed for " + sp + ": " + r.detail;
+                out.wall_seconds = wall;
+                return out;
+            }
+            out.engine_version = "pyscf " + r.program_version;
+            CalcEnergy e;
+            e.species_id = sp;
+            e.energy_kj_per_mol.value = *r.energy_eh * kHartreeToKj;
+            e.energy_kj_per_mol.source = "engine:" + out.engine_version;
+            e.convergence = r.converged ? "scf-converged" : "not-converged";
+            out.energies.push_back(std::move(e));
+        }
+        out.status = CalcStatus::Completed;
+        out.wall_seconds = wall;
+        out.detail = out.engine_version + " " + req.method + "/" + lower(req.solvent_model) +
+                     " single point(s) at reference geometries, " + std::to_string(on_gpu) + " of " +
+                     std::to_string(req.species_ids.size()) + " on the GPU";
+        return out;
+    };
+}
+
+EngineRun make_runner_engine_run(const XtbRunnerOptions& xtb, const ResearchRunOptions& tblite,
+                                 const EngineRun& pyscf) {
     EngineRun xtb_run = xtb.xtb_path.empty() ? EngineRun{} : make_xtb_engine_run(xtb);
     EngineRun tblite_run = tblite.program.empty() ? EngineRun{} : make_tblite_engine_run(tblite);
-    return [xtb_run, tblite_run](const CalcRequest& req) -> CalcResult {
+    return [xtb_run, tblite_run, pyscf](const CalcRequest& req) -> CalcResult {
         if (req.engine == EngineKind::Xtb && xtb_run) return xtb_run(req);
         if (req.engine == EngineKind::Tblite && tblite_run) return tblite_run(req);
+        if (req.engine == EngineKind::Pyscf && pyscf) return pyscf(req);
         CalcResult out;
         out.request_id = req.request_id;
         out.engine = req.engine;
@@ -379,6 +471,21 @@ int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& lo
     const int cpus = std::max(1, std::atoi(caps["cpus"].c_str()));
     if (cfg.slots <= 0) cfg.slots = std::clamp(cpus / 4, 1, 8);
     caps["slots"] = std::to_string(cfg.slots);
+    // OSP-COMPUTE-08: the engines this runner executes worker jobs for.
+    auto has_engine = [&](std::string_view e) {
+        return ("," + caps["engines"] + ",").find("," + std::string(e) + ",") != std::string::npos;
+    };
+    EngineRun pyscf_run;
+    if (has_engine("pyscf") && !cfg.pyscf.program.empty() && !cfg.pyscf.runner_script.empty())
+        pyscf_run = make_pyscf_engine_run(cfg.pyscf, has_engine("gpu4pyscf"));
+    {
+        std::string jobs;
+        auto add = [&](const char* e) { jobs += (jobs.empty() ? "" : ",") + std::string(e); };
+        if (!cfg.xtb.xtb_path.empty()) add("xtb");
+        if (!cfg.tblite.program.empty()) add("tblite");
+        if (pyscf_run) add("pyscf");
+        caps["jobs"] = jobs;
+    }
     if (cfg.benchmark) {
         char buf[32];
         // Only the threads this runner will use (slots x threads per job).
@@ -432,7 +539,7 @@ int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& lo
         log << "waiting for a coordinator beacon on UDP " << listener.port() << "...\n" << std::flush;
     }
 
-    const EngineRun run = make_runner_engine_run(cfg.xtb, cfg.tblite);
+    const EngineRun run = make_runner_engine_run(cfg.xtb, cfg.tblite, pyscf_run);
     std::string host = cfg.server_host;
     int port = cfg.server_port;
     int cycles = 0;

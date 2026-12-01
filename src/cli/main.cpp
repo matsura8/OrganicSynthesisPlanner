@@ -121,7 +121,8 @@ void print_usage() {
         "                 --server is given; reports CPUs, CUDA GPUs and engines)\n"
         "       osp_cli --discover [seconds]  (list coordinators and runners on the LAN)\n"
         "       osp_cli --worker-submit <host> <port> <job> <engine> <method> <sp1,sp2,...> [--split]\n"
-        "                 (--split divides the species across the runner pool by speed)\n"
+        "                 (--split divides up to 64 species across the runner pool by speed;\n"
+        "                 engine pyscf takes methods like B3LYP/def2-SVP or MP2/cc-pVDZ)\n"
         "       osp_cli --worker-pair <host> <port> list|approve CODE|reject CODE|pin|revoke ID\n"
         "                 [--token-file F]  (runner pairing: join requests, one-time PINs)\n"
         "       osp_cli --worker-clients <host> <port> [--token-file F]  (roster + discovered\n"
@@ -1372,6 +1373,11 @@ int run_runner_cli(int argc, char** argv, int& i, const char* exe0) {
                                   OSP_PYSCF_RUNNER_SOURCE})
             .value_or("");
     cfg.probe.scratch_root = cfg.xtb.scratch_root;
+    // OSP-COMPUTE-08: PySCF worker jobs use the same interpreter and script.
+    cfg.pyscf.program = cfg.probe.pyscf_python;
+    cfg.pyscf.runner_script = cfg.probe.pyscf_runner;
+    cfg.pyscf.scratch_root = cfg.xtb.scratch_root;
+    cfg.pyscf.threads = nthreads;
     std::signal(SIGINT, osp_on_signal);
     std::signal(SIGTERM, osp_on_signal);
     return osp::run_runner(cfg, g_stop, std::cout);
@@ -1409,8 +1415,9 @@ int run_worker_submit(const std::string& host, int port, const std::string& job_
     else if (engine == "tblite") req.engine = osp::EngineKind::Tblite;
     else if (engine == "cp2k") req.engine = osp::EngineKind::Cp2k;
     else if (engine == "psi4") req.engine = osp::EngineKind::Psi4;
+    else if (engine == "pyscf") req.engine = osp::EngineKind::Pyscf;
     else {
-        std::cerr << "engine must be xtb, tblite, cp2k or psi4\n";
+        std::cerr << "engine must be xtb, tblite, cp2k, psi4 or pyscf\n";
         return 2;
     }
     req.method = method;
@@ -1425,6 +1432,14 @@ int run_worker_submit(const std::string& host, int port, const std::string& job_
         } else {
             cur.push_back(ch);
         }
+    }
+    // The coordinator takes at most 64 species in a divided job, 8 in a
+    // single job; say so here rather than relaying a decode error.
+    const std::size_t cap = split ? 64u : 8u;
+    if (req.species_ids.size() > cap) {
+        std::cerr << "at most " << cap << " species per " << (split ? "divided" : "single")
+                  << " job (got " << req.species_ids.size() << ")\n";
+        return 2;
     }
     osp::WorkerTcpTransport transport(remote_cfg(host, port));
     auto client = remote_client(transport, "cli-submitter");

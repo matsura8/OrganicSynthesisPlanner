@@ -166,6 +166,8 @@ std::vector<EngineStatus> probe_local_engines() {
                            : std::nullopt;
             case EngineKind::Tblite:
                 return std::nullopt;  // library-only: not probed here
+            case EngineKind::Pyscf:
+                return std::nullopt;  // Python package: probed by the runner
         }
         const char* path = std::getenv("PATH");
         if (!path) return std::nullopt;

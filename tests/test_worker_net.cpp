@@ -510,7 +510,8 @@ TEST_CASE(worker_net_allowlist_unit_checks) {
     CHECK(!worker_request_id_wellformed("has space"));
     CHECK(worker_engine_allowlisted(EngineKind::Psi4));
     CHECK(!worker_engine_allowlisted(EngineKind::Rdkit));
-    CHECK_EQ(worker_allowlisted_engines().size(), 4u);
+    CHECK(worker_engine_allowlisted(EngineKind::Pyscf));
+    CHECK_EQ(worker_allowlisted_engines().size(), 5u);
 }
 
 TEST_CASE(worker_net_detail_field_dual_spelling_compat) {

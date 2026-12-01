@@ -57,17 +57,29 @@ struct RunnerProbeOptions {
     std::string version{"osp-runner-1"};
 };
 
-// host, os, cpus, cuda, gpus, driver, engines, container, version.
+// host, os, cpus, cuda, gpus, driver, engines, container, version
+// (run_runner adds slots, bench and jobs).
 [[nodiscard]] CapabilityMap detect_runner_capabilities(const RunnerProbeOptions& opt);
 
 // Worker jobs for engine tblite (allowlisted methods gfn1/gfn2, gas or
 // ALPB(water)) as single points at the built-in reference geometries.
 [[nodiscard]] EngineRun make_tblite_engine_run(const ResearchRunOptions& opt);
 
-// Dispatch by engine: xtb and tblite when installed, explicit
+// OSP-COMPUTE-08: PySCF parameters for a worker job (allowlisted
+// "<method>/<basis>[/<dispersion>]", gas or CPCM(water)); nullopt with the
+// reason in `why` when the request cannot run.
+[[nodiscard]] std::optional<ParamSet> pyscf_params_for_job(const CalcRequest& req, bool gpu, int threads,
+                                                           std::string& why);
+// Worker jobs for engine pyscf: single points at the built-in reference
+// geometries. With `gpu_usable`, one slot at a time runs on the GPU
+// (GPU4PySCF) and the rest on the CPU; a failed GPU run is retried on the CPU.
+[[nodiscard]] EngineRun make_pyscf_engine_run(const ResearchRunOptions& opt, bool gpu_usable);
+
+// Dispatch by engine: xtb, tblite and PySCF when available, explicit
 // EngineUnavailable otherwise.
 [[nodiscard]] EngineRun make_runner_engine_run(const XtbRunnerOptions& xtb,
-                                               const ResearchRunOptions& tblite);
+                                               const ResearchRunOptions& tblite,
+                                               const EngineRun& pyscf = {});
 
 struct RunnerConfig {
     std::string id;                    // runner id (default: hostname)
@@ -82,6 +94,7 @@ struct RunnerConfig {
     RunnerProbeOptions probe;
     XtbRunnerOptions xtb;
     ResearchRunOptions tblite;
+    ResearchRunOptions pyscf;          // program = Python with PySCF, runner_script
     int max_cycles{0};                 // 0 = run until stopped (tests use > 0)
     int idle_sleep_ms{2000};
     // OSP-COMPUTE-06: without a token the runner pairs: with a one-time PIN

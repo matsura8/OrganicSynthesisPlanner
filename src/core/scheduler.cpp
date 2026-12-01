@@ -343,6 +343,9 @@ AccelerationDecision decide_acceleration(EngineKind engine,
         case EngineKind::Psi4:
             d.reason = "no CUDA path defined for psi4 at this milestone";
             return d;
+        case EngineKind::Pyscf:
+            d.reason = "pyscf uses GPU4PySCF on runners that report a usable GPU";
+            return d;
         case EngineKind::Xtb:
             break;
     }

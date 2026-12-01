@@ -46,18 +46,23 @@ shown in **Servers → Computation server → Runner pool** and by
   average, times its slots. This measured value replaces the benchmark.
   Runners that have no measurement yet are estimated from their benchmark,
   scaled by the pool's measured-to-benchmark ratio.
+- **Per engine:** speed is measured separately for each engine, because a
+  PySCF species takes far longer than a tblite one. A PySCF batch is
+  divided by PySCF timings, and a tblite batch by tblite timings.
 
 **Divided jobs**
 - **How to submit:** tick *Divide across pool* in the Jobs panel, or run
   `osp_cli --worker-submit <host> 7411 <id> xtb gfn2 sp1,sp2,... --split`.
 - **How it is split:** the species list (up to 64) is shared among the
-  runners that have the engine, in proportion to their speed, using
+  runners that can execute the engine (their `jobs` capability), in
+  proportion to their speed, using
   largest-remainder rounding. Each share is cut into parts of at most 8
   species, two per slot, so every slot works in parallel.
 - **Claiming:** a runner takes its own parts first, then unassigned jobs.
   It takes over another runner's queued part only after that part has
   waited 15 s, or at once if its runner went quiet. This rebalances
-  stragglers without overriding the plan.
+  stragglers without overriding the plan. A runner never takes a part for
+  an engine it cannot execute.
 - **Progress:** `--worker-status <host> 7411 <id>` reports the plan, which
   runner ran how many species, and all the energies.
 
@@ -242,12 +247,42 @@ CUDA, but without `gpu4pyscf`.
 
 ## What runners execute
 
-Jobs submitted to the coordinator can be xtb or tblite single points
-(GFN1/GFN2, gas or ALPB water) at the built-in reference geometries
-(`osp_cli --worker-submit ...`, or the Servers tab *Jobs* panel). PySCF and
-GPU4PySCF are installed in the image and are listed in the capabilities;
-the Calculations tab runs them locally. Sending PySCF research jobs to
-remote runners is not part of the job protocol yet.
+Jobs are single points at the built-in reference geometries, submitted with
+`osp_cli --worker-submit ...` or the Servers tab *Jobs* panel. Each runner
+reports the engines it executes in its `jobs` capability.
+
+| Engine | Methods | Solvent |
+|---|---|---|
+| xtb, tblite | `gfn1`, `gfn2` | gas, ALPB(water) |
+| pyscf (OSP-COMPUTE-08) | `<method>/<basis>[/<dispersion>]` | gas, CPCM(water) |
+
+**PySCF methods** (case-insensitive; anything else is refused by the
+coordinator's policy):
+- *Method:* HF, MP2, CCSD, or a functional: B3LYP, PBE, PBE0, TPSS, M06-2X,
+  wB97X-V, r2SCAN, B97-D.
+- *Basis:* STO-3G, 3-21G, 6-31G\*, 6-31G\*\*, 6-311G\*\*, def2-SVP,
+  def2-TZVP, cc-pVDZ, cc-pVTZ, aug-cc-pVDZ.
+- *Dispersion* (functionals only): `d3bj` or `d4`. These need the
+  pyscf-dispersion package on the runner.
+- *Examples:* `B3LYP/def2-SVP`, `PBE0/def2-TZVP/d3bj`, `MP2/cc-pVDZ`.
+
+```bash
+osp_cli --worker-submit <host> 7411 dft1 pyscf B3LYP/def2-SVP bench-h2o,bench-nh3,bench-ch4 --split
+```
+
+**GPU:** on a runner with a usable GPU (GPU4PySCF, compute capability 6.0 or
+newer), one slot at a time runs on the GPU and the other slots run on the
+CPU. A GPU run that fails, for example when it runs out of memory, is
+repeated on the CPU. Each species starts a new Python process, so for very
+small molecules the CUDA start-up can make the GPU slower than the CPU.
+The part's `result_detail` says how many species ran on the GPU.
+
+**Older runners** (built before OSP-COMPUTE-08) report no `jobs` capability.
+They are only given xtb and tblite work, even if they list PySCF among their
+engines. Update them to take PySCF parts.
+
+The Calculations tab still runs PySCF and tblite locally with every
+parameter editable (see [RESEARCH-ENGINES.md](RESEARCH-ENGINES.md)).
 
 ## Verified (2026-11-30)
 

@@ -1189,9 +1189,14 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                 // that only has tblite, and vice versa).
                 if (!targeted && job.request) {
                     const auto me = clients_.find(msg.client_id);
-                    if (me != clients_.end() &&
-                        !runner_can_run_engine(me->second.caps, to_string(job.request->engine)))
+                    const std::string eng(to_string(job.request->engine));
+                    if (me != clients_.end() && !runner_can_run_engine(me->second.caps, eng)) continue;
+                    // OSP-COMPUTE-09: not again on a runner that failed it,
+                    // and not on a runner quarantined for this engine.
+                    if (std::find(job.failed_on.begin(), job.failed_on.end(), msg.client_id) !=
+                        job.failed_on.end())
                         continue;
+                    if (quarantined_locked(msg.client_id, eng)) continue;
                 }
                 JobLease lease;
                 lease.job_id = job.job_id;
@@ -1446,6 +1451,41 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                                       RejectReason::ResultValidationFailed,
                                       "completed result carries unknown or "
                                       "non-converged energies - not accepted");
+                    }
+                }
+            }
+            // OSP-COMPUTE-09: per-engine health of this runner, and a failed
+            // job goes to a different runner while attempts remain.
+            {
+                const std::string eng =
+                    job->request ? std::string(to_string(job->request->engine)) : std::string("unknown");
+                PoolStat& hs = pool_stats_[msg.client_id][eng];
+                const bool good = res.status == CalcStatus::Completed;
+                hs.recent.push_back(good);
+                if (hs.recent.size() > 10) hs.recent.erase(hs.recent.begin());
+                if (!good) hs.last_failure = std::chrono::steady_clock::now();
+                if (!good) {
+                    if (std::find(job->failed_on.begin(), job->failed_on.end(), msg.client_id) ==
+                        job->failed_on.end())
+                        job->failed_on.push_back(msg.client_id);
+                    // Only when some other active runner could still take it.
+                    bool other = false;
+                    const auto now_r = std::chrono::steady_clock::now();
+                    for (const auto& [cid, rec] : clients_) {
+                        if (rec.role != "worker" || now_r - rec.last_seen > std::chrono::seconds(30)) continue;
+                        if (std::find(job->failed_on.begin(), job->failed_on.end(), cid) != job->failed_on.end())
+                            continue;
+                        if (!runner_can_run_engine(rec.caps, eng) || quarantined_locked(cid, eng)) continue;
+                        other = true;
+                        break;
+                    }
+                    if (other && static_cast<int>(job->failed_on.size()) < std::max(1, cfg_.max_attempts)) {
+                        job->state = TrackedState::Queued;
+                        job->lease.reset();
+                        job->assigned_worker.clear();
+                        job->detail = "failed on " + msg.client_id + " (" + res.detail.substr(0, 200) +
+                                      "); retrying on another runner";
+                        return ack(msg.client_id);
                     }
                 }
             }
@@ -1742,6 +1782,19 @@ std::vector<DiscoveredRunner> WorkerService::discovered_runners(std::chrono::sec
     return discovered_locked(window);
 }
 
+// ---------- runner health (OSP-COMPUTE-09) ----------
+
+bool WorkerService::quarantined_locked(const std::string& runner, const std::string& engine) const {
+    const auto r = pool_stats_.find(runner);
+    if (r == pool_stats_.end()) return false;
+    const auto e = r->second.find(engine);
+    if (e == r->second.end()) return false;
+    const auto& st = e->second;
+    const int fails = static_cast<int>(std::count(st.recent.begin(), st.recent.end(), false));
+    return fails >= cfg_.quarantine_failures &&
+           std::chrono::steady_clock::now() - st.last_failure < cfg_.quarantine_for;
+}
+
 // ---------- retention of finished jobs (OSP-COMPUTE-09) ----------
 
 void WorkerService::purge_finished_locked(std::size_t need_free) {
@@ -1833,6 +1886,7 @@ std::vector<PoolMember> WorkerService::pool_locked(const std::string& engine) co
         if (rec.role != "worker" || now - rec.last_seen > std::chrono::seconds(30)) continue;
         const CapabilityMap caps = parse_capabilities(rec.caps);
         if (!engine.empty() && !runner_can_run_engine(rec.caps, engine)) continue;
+        if (!engine.empty() && quarantined_locked(id, engine)) continue;   // OSP-COMPUTE-09
         PoolMember m;
         m.runner_id = id;
         try {

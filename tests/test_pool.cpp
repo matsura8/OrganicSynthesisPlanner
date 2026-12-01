@@ -457,3 +457,66 @@ TEST_CASE(pool_xtbprops_output_parser) {
     CHECK(!parse_xtbprops_output(out, "-0.565\n", 3, e, why));   // charges missing
     CHECK(!parse_xtbprops_output("no energy here", "1 2 3", 3, e, why));
 }
+
+TEST_CASE(pool_failed_parts_retry_elsewhere_and_quarantine) {
+    PayloadVault vault;
+    WorkerService::Config cfg;
+    cfg.auth_token = kTok;
+    cfg.payload_transfer = true;
+    cfg.steal_after = std::chrono::milliseconds(0);
+    cfg.quarantine_failures = 2;
+    WorkerService service(cfg, vault);
+    LoopbackTransport t(service);
+    join(t, "flaky", "bench=9000;slots=1;engines=xtb;jobs=xtb,xtbprops");
+    join(t, "solid", "bench=1000;slots=1;engines=xtb;jobs=xtb,xtbprops");
+    WorkerClient client([&t](const WorkerMessage& m) { return t.send(m); }, kTok, "gui");
+    CHECK(client.submit_divided("rt1", batch_request(2), 0).type == MessageType::Ack);
+    auto fail = [&](const std::string& id, const WorkerMessage& c) {
+        const auto req = decode_calc_request(c.fields.at("payload"));
+        CalcResult res;
+        res.request_id = req->request_id;
+        res.engine = req->engine;
+        res.status = CalcStatus::Failed;
+        res.detail = "xtb optimisation failed";
+        WorkerMessage m;
+        m.type = MessageType::Result;
+        m.token = kTok;
+        m.client_id = id;
+        m.fields["job_id"] = c.fields.at("job_id");
+        m.fields["lease_id"] = c.fields.at("lease_id");
+        m.result = res;
+        return t.send(m);
+    };
+    // flaky fails a part: it is requeued, not finished, and flaky never gets it again.
+    const auto c1 = claim(t, "flaky");
+    const std::string part = c1.fields.at("job_id");
+    CHECK(!part.empty());
+    CHECK(fail("flaky", c1).type == MessageType::Ack);
+    WorkerMessage st;
+    st.type = MessageType::Status;
+    st.token = kTok;
+    st.client_id = "gui";
+    st.fields["job_id"] = part;
+    CHECK_EQ(t.send(st).fields.at("state"), std::string("queued"));
+    for (;;) {   // flaky may still take other parts, never the failed one
+        const auto c = claim(t, "flaky");
+        if (c.fields.at("job_id").empty()) break;
+        CHECK(c.fields.at("job_id") != part);
+        CHECK(fail("flaky", c).type == MessageType::Ack);
+    }
+    // After two failures flaky is quarantined for this engine: out of the pool.
+    for (const auto& m : service.pool("xtb")) CHECK(m.runner_id != "flaky");
+    // solid picks the failed part up and finishes it.
+    bool got = false;
+    for (;;) {
+        const auto c = claim(t, "solid");
+        if (c.fields.at("job_id").empty()) break;
+        got = got || c.fields.at("job_id") == part;
+        CHECK(result(t, "solid", c).type == MessageType::Ack);
+    }
+    CHECK(got);
+    st.fields["job_id"] = "rt1";
+    const auto s = t.send(st);
+    CHECK_EQ(s.fields.at("state"), std::string("done"));
+    CHECK_EQ(s.fields.at("batch_failed"), std::string("0"));
+}

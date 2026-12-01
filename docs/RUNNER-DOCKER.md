@@ -320,6 +320,18 @@ osp_cli --worker-result <host> 7411 job1                              # JSON res
 reaction-model calculations across the pool (see
 [REACTION-COMPUTE-MODEL.md](REACTION-COMPUTE-MODEL.md)).
 
+**Failed parts and unreliable runners.** A part that fails goes back into
+the queue for a *different* runner, up to 3 attempts in total, as long as
+another active runner can take it. A runner with 5 failures among its last
+10 results for an engine is quarantined: it gets no work for that engine
+for 10 minutes and is left out of new divisions.
+
+This came up in testing. The Apple Silicon build of xtb 6.8.0 aborts
+optimisations of larger molecules ("mctc_lapack_potrf: Factorisation of
+matrix failed"). Because each failure took only a fraction of a second, the
+Mac kept taking parts from the other runners and failing them, until these
+rules stopped it.
+
 **Limits and retention.** To fit batches of structures, OSP-COMPUTE-09
 raised the limits:
 

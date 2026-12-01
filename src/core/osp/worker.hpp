@@ -431,6 +431,13 @@ class WorkerService {
         // reached (never before min_retention, so results can be fetched).
         std::chrono::milliseconds finished_retention{std::chrono::minutes(60)};
         std::chrono::milliseconds min_retention{std::chrono::seconds(120)};
+        // OSP-COMPUTE-09: a failed job is retried on a different runner,
+        // up to this many attempts in total; a runner with at least
+        // quarantine_failures failures among its last 10 results for an
+        // engine gets no work for that engine for quarantine_for.
+        int max_attempts{3};
+        int quarantine_failures{5};
+        std::chrono::milliseconds quarantine_for{std::chrono::minutes(10)};
         // OSP-UI-02: opt-in payload transfer for remote workers (see
         // encode_calc_request). Off by default: payloads stay in the vault.
         bool payload_transfer{false};
@@ -522,6 +529,7 @@ class WorkerService {
         int item_count{1};
         std::chrono::steady_clock::time_point claimed_at{};
         std::chrono::steady_clock::time_point finished{};   // OSP-COMPUTE-09
+        std::vector<std::string> failed_on;                 // runners that failed it
     };
     // OSP-COMPUTE-09: forget finished jobs (see Config::finished_retention).
     void purge_finished_locked(std::size_t need_free);
@@ -570,7 +578,10 @@ class WorkerService {
     struct PoolStat {
         double ewma_seconds_per_item{0.0};   // 0 = no measurement yet
         long long items_done{0};
+        std::vector<bool> recent;            // OSP-COMPUTE-09: last 10 results ok?
+        std::chrono::steady_clock::time_point last_failure{};
     };
+    [[nodiscard]] bool quarantined_locked(const std::string& runner, const std::string& engine) const;
     struct Batch {
         std::vector<std::string> parts;
         std::string plan;

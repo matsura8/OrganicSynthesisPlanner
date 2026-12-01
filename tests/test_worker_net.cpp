@@ -189,8 +189,9 @@ TEST_CASE(worker_net_auth_rejected_and_never_echoed) {
 TEST_CASE(worker_net_bounds_reject_oversize_line) {
     NetHarness h;
     CHECK(h.client->hello());
-    // 70 KiB line over the 64 KiB bound: rejected, never truncated.
-    const std::string big(70u * 1024u, 'A');
+    // A line over the message bound (1 MiB since OSP-COMPUTE-09): rejected,
+    // never truncated.
+    const std::string big(kWorkerMaxMessageBytes + 6u * 1024u, 'A');
     const std::string reply = h.transport->send_line(big);
     CHECK(!reply.empty());
     auto decoded = decode_message(reply);
@@ -511,7 +512,8 @@ TEST_CASE(worker_net_allowlist_unit_checks) {
     CHECK(worker_engine_allowlisted(EngineKind::Psi4));
     CHECK(!worker_engine_allowlisted(EngineKind::Rdkit));
     CHECK(worker_engine_allowlisted(EngineKind::Pyscf));
-    CHECK_EQ(worker_allowlisted_engines().size(), 5u);
+    CHECK(worker_engine_allowlisted(EngineKind::XtbProps));
+    CHECK_EQ(worker_allowlisted_engines().size(), 6u);
 }
 
 TEST_CASE(worker_net_detail_field_dual_spelling_compat) {

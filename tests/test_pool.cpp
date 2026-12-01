@@ -5,6 +5,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "test_framework.hpp"
 
+#include <cmath>
+#include <cstdio>
 #include <numeric>
 #include <string>
 #include <thread>
@@ -303,4 +305,155 @@ TEST_CASE(pool_pyscf_job_parameters) {
     req.solvent_model = "gas";
     req.method = "gfn2";
     CHECK(!pyscf_params_for_job(req, false, 2, why));
+}
+
+// ---------- OSP-COMPUTE-09: xtbprops structures on the pool ----------
+
+namespace {
+std::string water_xyz() {
+    return "3\nwater\nO 0.000 0.000 0.117\nH 0.000 0.757 -0.469\nH 0.000 -0.757 -0.469\n";
+}
+CalcRequest props_request(int n) {
+    CalcRequest r;
+    r.engine = EngineKind::XtbProps;
+    r.method = "gfn2";
+    r.charge_spin = "0 / singlet";
+    r.solvent_model = "gas";
+    r.request_id = "p-req";
+    for (int i = 0; i < n; ++i) {
+        char id[32];
+        std::snprintf(id, sizeof id, "m-%08x", 0xabc000 + i);
+        r.species_ids.push_back(id);
+        r.structures.push_back(water_xyz());
+    }
+    return r;
+}
+}  // namespace
+
+TEST_CASE(pool_xtbprops_xyz_validation) {
+    CHECK(validate_worker_xyz(water_xyz()).empty());
+    CHECK(!validate_worker_xyz("").empty());
+    CHECK(!validate_worker_xyz("2\nx\nO 0 0 0\n").empty());                 // count mismatch
+    CHECK(!validate_worker_xyz("1\nx\nU 0 0 0\n").empty());                 // element
+    CHECK(!validate_worker_xyz("1\nx\nC 0 0 nan\n").empty());               // not finite
+    CHECK(!validate_worker_xyz("1\nx\nC 0 0 5000\n").empty());              // too far
+    CHECK(!validate_worker_xyz("1\nx\nC 0 0 0 extra\n").empty());           // extra field
+    CHECK(!validate_worker_xyz("1\n$(rm -rf)\nC 0 0 1e400\n").empty());
+    CHECK(!validate_worker_xyz("1\nx\x01\nC 0 0 0\n").empty());             // control char
+    CHECK(!validate_worker_xyz("999\nx\nC 0 0 0\n").empty());
+    CHECK(worker_structure_label_ok("m-0123abcd"));
+    CHECK(!worker_structure_label_ok("m-0123ABCD"));
+    CHECK(!worker_structure_label_ok("bench-h2o"));
+    CHECK(!worker_structure_label_ok("m-12"));
+    // Policy: structures only with xtbprops, one per label.
+    CalcRequest ok = props_request(2);
+    CHECK(validate_worker_calc(ok).empty());
+    CalcRequest bad = ok;
+    bad.structures.pop_back();
+    CHECK(!validate_worker_calc(bad).empty());
+    CalcRequest wrong_engine = ok;
+    wrong_engine.engine = EngineKind::Xtb;
+    CHECK(!validate_worker_calc(wrong_engine).empty());
+    CalcRequest smuggle = batch_request(1);
+    smuggle.structures = {water_xyz()};
+    CHECK(!validate_worker_calc(smuggle).empty());
+    // The wire form round-trips with and without structures.
+    const auto back = decode_calc_request(encode_calc_request(ok));
+    CHECK(back.has_value() && back->structures.size() == 2 && back->structures[1] == water_xyz());
+    const auto plain = decode_calc_request(encode_calc_request(batch_request(2)));
+    CHECK(plain.has_value() && plain->structures.empty());
+}
+
+TEST_CASE(pool_xtbprops_batch_results_and_retention) {
+    PayloadVault vault;
+    WorkerService::Config cfg;
+    cfg.auth_token = kTok;
+    cfg.payload_transfer = true;
+    cfg.max_jobs = 12;
+    cfg.min_retention = std::chrono::milliseconds(0);
+    WorkerService service(cfg, vault);
+    LoopbackTransport t(service);
+    join(t, "props-a", "bench=2000;slots=1;engines=xtb;jobs=xtb,xtbprops");
+    join(t, "old-b", "bench=9000;slots=4;engines=xtb");    // no "jobs": never gets xtbprops
+    WorkerClient client([&t](const WorkerMessage& m) { return t.send(m); }, kTok, "gui");
+    const auto r = client.submit_divided("pb1", props_request(4), 0);
+    CHECK(r.type == MessageType::Ack);
+    CHECK_EQ(r.fields.at("plan"), std::string("props-a:4"));
+    CHECK(claim(t, "old-b").fields.at("job_id").empty());
+    // Run every part on props-a with properties attached.
+    for (;;) {
+        const auto c = claim(t, "props-a");
+        if (c.fields.at("job_id").empty()) break;
+        const auto req = decode_calc_request(c.fields.at("payload"));
+        CHECK(req && req->structures.size() == req->species_ids.size());
+        CalcResult res;
+        res.request_id = req->request_id;
+        res.engine = req->engine;
+        res.status = CalcStatus::Completed;
+        for (const auto& sp : req->species_ids) {
+            CalcEnergy e;
+            e.species_id = sp;
+            e.energy_kj_per_mol.value = -13300.0;
+            e.energy_kj_per_mol.source = "engine:test";
+            e.convergence = "scf-converged";
+            e.properties = "{\"energy_eh\":-5.07,\"charges\":[-0.56,0.28,0.28]}";
+            res.energies.push_back(e);
+        }
+        WorkerMessage m;
+        m.type = MessageType::Result;
+        m.token = kTok;
+        m.client_id = "props-a";
+        m.fields["job_id"] = c.fields.at("job_id");
+        m.fields["lease_id"] = c.fields.at("lease_id");
+        m.result = res;
+        CHECK(t.send(m).type == MessageType::Ack);
+    }
+    WorkerMessage st;
+    st.type = MessageType::Status;
+    st.token = kTok;
+    st.client_id = "gui";
+    st.fields["job_id"] = "pb1";
+    const auto s = t.send(st);
+    CHECK_EQ(s.fields.at("state"), std::string("done"));
+    const std::string first_part = s.fields.at("batch_part_ids").substr(0, s.fields.at("batch_part_ids").find(','));
+    st.fields["job_id"] = first_part;
+    const auto ps = t.send(st);
+    const auto res = decode_calc_result(ps.fields.at("result_codec"));
+    CHECK(res.has_value() && !res->energies.empty() &&
+          res->energies.front().properties.find("charges") != std::string::npos);
+    CHECK_EQ(ps.fields.at("worker"), std::string("props-a"));
+    // Retention: finished batches make room once the tracked-job cap is near.
+    for (int k = 0; k < 4; ++k) {
+        CalcRequest q = batch_request(1);
+        CHECK(client.submit_inline("filler-" + std::to_string(k), q, 0).type == MessageType::Ack);
+    }
+    const auto again = client.submit_divided("pb2", props_request(4), 0);
+    CHECK(again.type == MessageType::Ack);
+    st.fields["job_id"] = "pb1";
+    CHECK(t.send(st).type == MessageType::Rejected);   // forgotten to make room
+}
+
+TEST_CASE(pool_xtbprops_output_parser) {
+    const std::string out =
+        "  molecular dipole:\n"
+        "                 x           y           z       tot (Debye)\n"
+        "   full:        0.000      -0.000      -0.893       2.270\n"
+        "         4        2.0000           -0.4475051             -12.1772 (HOMO)\n"
+        "         5                          0.0908286               2.4716 (LUMO)\n"
+        "Fukui functions:\n"
+        "     #        f(+)     f(-)     f(0)\n"
+        "     1O       0.234    0.598    0.416\n"
+        "     2H       0.383    0.201    0.292\n"
+        "     3H       0.383    0.201    0.292\n"
+        "          | TOTAL ENERGY               -5.070369821863 Eh   |\n";
+    double e = 0.0;
+    std::string why;
+    const auto j = parse_xtbprops_output(out, "-0.565\n0.282\n0.282\n", 3, e, why);
+    CHECK(j.has_value());
+    CHECK(std::fabs(e + 5.070369821863) < 1e-9);
+    CHECK(j->find("\"homo_ev\":-12.1772") != std::string::npos);
+    CHECK(j->find("\"dipole_d\":2.27") != std::string::npos);
+    CHECK(j->find("\"f_minus\":[0.598,0.201,0.201]") != std::string::npos);
+    CHECK(!parse_xtbprops_output(out, "-0.565\n", 3, e, why));   // charges missing
+    CHECK(!parse_xtbprops_output("no energy here", "1 2 3", 3, e, why));
 }

@@ -346,6 +346,9 @@ AccelerationDecision decide_acceleration(EngineKind engine,
         case EngineKind::Pyscf:
             d.reason = "pyscf uses GPU4PySCF on runners that report a usable GPU";
             return d;
+        case EngineKind::XtbProps:
+            d.reason = "xtbprops runs xtb on the CPU of pool runners";
+            return d;
         case EngineKind::Xtb:
             break;
     }

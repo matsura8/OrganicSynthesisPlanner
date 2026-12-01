@@ -38,6 +38,9 @@ enum class EngineKind : std::uint8_t {
     // OSP-COMPUTE-08: PySCF single points on worker runners (HF, DFT, MP2,
     // CCSD; GPU4PySCF when the runner has a usable GPU).
     Pyscf,
+    // OSP-COMPUTE-09: GFN2-xTB optimisation + properties (energy, frontier
+    // orbitals, charges, Fukui indices) for submitted 3D structures.
+    XtbProps,
 };
 
 [[nodiscard]] constexpr std::string_view to_string(EngineKind e) noexcept {
@@ -48,6 +51,7 @@ enum class EngineKind : std::uint8_t {
         case EngineKind::Cp2k:   return "cp2k";
         case EngineKind::Psi4:   return "psi4";
         case EngineKind::Pyscf:  return "pyscf";
+        case EngineKind::XtbProps: return "xtbprops";
     }
     return "invalid";
 }
@@ -99,6 +103,9 @@ struct CalcRequest {
     std::string solvent_model;      // e.g. "gas", "ALPB(water)"
     std::vector<std::string> species_ids;
     std::string request_id;         // caller-assigned, echoed in the result
+    // OSP-COMPUTE-09 (engine xtbprops only): one XYZ block per species id,
+    // validated strictly by the worker policy. Empty for every other engine.
+    std::vector<std::string> structures;
 };
 
 // Explicit outcome states for a calculation. Failure states are distinct so
@@ -128,6 +135,9 @@ struct CalcEnergy {
     std::string species_id;
     TriValue<double> energy_kj_per_mol;  // unknown when the engine omitted it
     std::string convergence;             // e.g. "scf-converged" or "not-converged"
+    // OSP-COMPUTE-09 (xtbprops): JSON object with energy_eh, homo_ev, lumo_ev,
+    // dipole_d and per-atom charges, f_plus, f_minus (input atom order).
+    std::string properties;
 };
 
 struct CalcResult {

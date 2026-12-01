@@ -401,11 +401,215 @@ EngineRun make_pyscf_engine_run(const ResearchRunOptions& opt, bool gpu_usable) 
     };
 }
 
+// ---------- xtb properties for submitted structures (OSP-COMPUTE-09) ----------
+
+namespace {
+std::string json_num(double v) {
+    if (!std::isfinite(v)) return "null";
+    char buf[40];
+    std::snprintf(buf, sizeof buf, "%.10g", v);
+    return buf;
+}
+std::string json_arr(const std::vector<std::optional<double>>& v) {
+    std::string out = "[";
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        if (i) out += ",";
+        out += v[i] ? json_num(*v[i]) : "null";
+    }
+    return out + "]";
+}
+std::optional<double> number_before(const std::string& line, const std::string& marker) {
+    const auto at = line.find(marker);
+    if (at == std::string::npos) return std::nullopt;
+    std::istringstream is(line.substr(0, at));
+    std::string tok, last;
+    while (is >> tok) last = tok;
+    try {
+        return std::stod(last);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+}  // namespace
+
+std::optional<std::string> parse_xtbprops_output(const std::string& out, const std::string& charges_text,
+                                                 std::size_t n_atoms, double& energy_eh, std::string& why) {
+    std::istringstream all(out);
+    std::string line;
+    std::optional<double> e, homo, lumo, dip;
+    bool in_dipole = false;
+    std::vector<std::optional<double>> fp(n_atoms), fm(n_atoms);
+    std::size_t fukui_left = 0;
+    bool fukui_header = false;
+    while (std::getline(all, line)) {
+        if (const auto at = line.find("TOTAL ENERGY"); at != std::string::npos) {
+            std::istringstream is(line.substr(at + 12));
+            double v;
+            if (is >> v) e = v;
+        }
+        if (auto v = number_before(line, "(HOMO)")) homo = v;
+        if (auto v = number_before(line, "(LUMO)")) lumo = v;
+        if (line.find("molecular dipole:") != std::string::npos) in_dipole = true;
+        if (in_dipole && line.find("full:") != std::string::npos) {
+            std::istringstream is(line.substr(line.find("full:") + 5));
+            double a, b, c, d;
+            if (is >> a >> b >> c >> d) dip = d;
+            in_dipole = false;
+        }
+        if (line.find("Fukui functions:") != std::string::npos) {
+            fukui_header = true;
+            fukui_left = n_atoms;
+            continue;
+        }
+        if (fukui_header) {   // the "#  f(+)  f(-)  f(0)" header line
+            fukui_header = false;
+            continue;
+        }
+        if (fukui_left > 0) {
+            std::istringstream is(line);
+            std::string id;
+            double a, b;
+            if (is >> id >> a >> b) {
+                std::size_t k = 0;
+                while (k < id.size() && std::isdigit(static_cast<unsigned char>(id[k]))) ++k;
+                if (k > 0) {
+                    const std::size_t idx = static_cast<std::size_t>(std::stoul(id.substr(0, k))) - 1;
+                    if (idx < n_atoms) {
+                        fp[idx] = a;
+                        fm[idx] = b;
+                    }
+                }
+            }
+            --fukui_left;
+        }
+    }
+    if (!e) {
+        why = "no total energy in the xtb output";
+        return std::nullopt;
+    }
+    std::vector<std::optional<double>> q;
+    std::istringstream cs(charges_text);
+    double v;
+    while (cs >> v && q.size() < n_atoms) q.push_back(v);
+    if (q.size() != n_atoms) {
+        why = "xtb wrote " + std::to_string(q.size()) + " charges for " + std::to_string(n_atoms) + " atoms";
+        return std::nullopt;
+    }
+    energy_eh = *e;
+    std::string j = "{\"energy_eh\":" + json_num(*e);
+    j += ",\"homo_ev\":" + (homo ? json_num(*homo) : std::string("null"));
+    j += ",\"lumo_ev\":" + (lumo ? json_num(*lumo) : std::string("null"));
+    j += ",\"dipole_d\":" + (dip ? json_num(*dip) : std::string("null"));
+    j += ",\"n_atoms\":" + std::to_string(n_atoms);
+    j += ",\"charges\":" + json_arr(q) + ",\"f_plus\":" + json_arr(fp) + ",\"f_minus\":" + json_arr(fm) + "}";
+    return j;
+}
+
+EngineRun make_xtbprops_engine_run(const XtbRunnerOptions& opt) {
+    return [opt](const CalcRequest& req) -> CalcResult {
+        CalcResult out;
+        out.request_id = req.request_id;
+        out.engine = req.engine;
+        auto refuse = [&](std::string why) {
+            out.status = CalcStatus::EngineUnavailable;
+            out.detail = std::move(why);
+            return out;
+        };
+        if (req.engine != EngineKind::XtbProps) return refuse("not an xtbprops request");
+        if (opt.xtb_path.empty()) return refuse("xtb is not installed on this runner");
+        if (req.structures.size() != req.species_ids.size()) return refuse("one structure per species is required");
+        int charge = 0, mult = 1;
+        if (!parse_charge_spin(req.charge_spin, charge, mult))
+            return refuse("charge/spin '" + req.charge_spin + "' not understood");
+        const std::string solvent = lower(req.solvent_model);
+        std::vector<std::string> solv;
+        if (solvent == "alpb(water)") solv = {"--alpb", "water"};
+        else if (solvent != "gas") return refuse("solvent '" + req.solvent_model + "' is not supported for xtbprops");
+        const std::string gfn = lower(req.method) == "gfn1" ? "1" : "2";
+        const fs::path root = opt.scratch_root.empty() ? fs::temp_directory_path() : fs::path(opt.scratch_root);
+        double wall = 0.0;
+        for (std::size_t k = 0; k < req.species_ids.size(); ++k) {
+            const std::string why_v = validate_worker_xyz(req.structures[k]);
+            if (!why_v.empty()) return refuse(req.species_ids[k] + ": " + why_v);
+            std::error_code ec;
+            const fs::path dir = root / ("props-" + random_token(16));
+            fs::create_directories(dir, ec);
+            {
+                std::ofstream f(dir / "input.xyz", std::ios::binary);
+                f << req.structures[k];
+            }
+            const std::size_t n_atoms = static_cast<std::size_t>(std::stoul(trim(req.structures[k].substr(
+                0, req.structures[k].find('\n')))));
+            auto run = [&](std::vector<std::string> args, const std::string& tag) {
+                ProcessSpec spec;
+                spec.executable = opt.xtb_path;
+                spec.argv = {opt.xtb_path};
+                spec.argv.insert(spec.argv.end(), args.begin(), args.end());
+                spec.argv.insert(spec.argv.end(), {"--gfn", gfn, "--chrg", std::to_string(charge),
+                                                   "--uhf", std::to_string(mult - 1)});
+                spec.argv.insert(spec.argv.end(), solv.begin(), solv.end());
+                spec.working_dir = dir.string();
+                spec.stdout_path = (dir / (tag + ".out")).string();
+                spec.stderr_path = (dir / (tag + ".err")).string();
+                spec.timeout_ms = std::max(opt.timeout_ms, 900000LL);
+                spec.env = {{"OMP_NUM_THREADS", std::to_string(std::max(1, opt.threads))},
+                            {"MKL_NUM_THREADS", std::to_string(std::max(1, opt.threads))},
+                            {"OMP_STACKSIZE", "1G"}};
+                const auto o = run_process(spec);
+                wall += o.wall_seconds;
+                return o.started && !o.timed_out && o.exit_code == 0;
+            };
+            auto slurp = [](const fs::path& p) {
+                std::ifstream f(p, std::ios::binary);
+                std::ostringstream os;
+                os << f.rdbuf();
+                return os.str();
+            };
+            std::string geom = "input.xyz";
+            bool ok = true;
+            if (n_atoms > 1) {
+                ok = run({"input.xyz", "--opt", "normal"}, "opt") && fs::exists(dir / "xtbopt.xyz", ec);
+                geom = "xtbopt.xyz";
+            }
+            std::string props, why;
+            double e_eh = 0.0;
+            if (ok && run({geom, "--vfukui"}, "sp")) {
+                if (auto p = parse_xtbprops_output(slurp(dir / "sp.out"), slurp(dir / "charges"), n_atoms, e_eh, why))
+                    props = *p;
+            } else {
+                why = ok ? "xtb single point failed" : "xtb optimisation failed";
+            }
+            if (!opt.keep_scratch) fs::remove_all(dir, ec);
+            if (props.empty()) {
+                out.status = CalcStatus::Failed;
+                out.detail = "xtbprops failed for " + req.species_ids[k] + ": " + why;
+                out.wall_seconds = wall;
+                return out;
+            }
+            CalcEnergy en;
+            en.species_id = req.species_ids[k];
+            en.energy_kj_per_mol.value = e_eh * kHartreeToKj;
+            en.energy_kj_per_mol.source = "engine:xtb";
+            en.convergence = "scf-converged";
+            en.properties = std::move(props);
+            out.energies.push_back(std::move(en));
+        }
+        out.status = CalcStatus::Completed;
+        out.engine_version = "xtb";
+        out.wall_seconds = wall;
+        out.detail = "xtb GFN" + gfn + " optimisation + properties for " + std::to_string(req.species_ids.size()) +
+                     " structure(s), " + (solv.empty() ? std::string("gas") : std::string("ALPB(water)"));
+        return out;
+    };
+}
+
 EngineRun make_runner_engine_run(const XtbRunnerOptions& xtb, const ResearchRunOptions& tblite,
                                  const EngineRun& pyscf) {
     EngineRun xtb_run = xtb.xtb_path.empty() ? EngineRun{} : make_xtb_engine_run(xtb);
     EngineRun tblite_run = tblite.program.empty() ? EngineRun{} : make_tblite_engine_run(tblite);
-    return [xtb_run, tblite_run, pyscf](const CalcRequest& req) -> CalcResult {
+    EngineRun props_run = xtb.xtb_path.empty() ? EngineRun{} : make_xtbprops_engine_run(xtb);
+    return [xtb_run, tblite_run, pyscf, props_run](const CalcRequest& req) -> CalcResult {
+        if (req.engine == EngineKind::XtbProps && props_run) return props_run(req);
         if (req.engine == EngineKind::Xtb && xtb_run) return xtb_run(req);
         if (req.engine == EngineKind::Tblite && tblite_run) return tblite_run(req);
         if (req.engine == EngineKind::Pyscf && pyscf) return pyscf(req);
@@ -488,7 +692,10 @@ int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& lo
     {
         std::string jobs;
         auto add = [&](const char* e) { jobs += (jobs.empty() ? "" : ",") + std::string(e); };
-        if (!cfg.xtb.xtb_path.empty()) add("xtb");
+        if (!cfg.xtb.xtb_path.empty()) {
+            add("xtb");
+            add("xtbprops");   // OSP-COMPUTE-09
+        }
         if (!cfg.tblite.program.empty()) add("tblite");
         if (pyscf_run) add("pyscf");
         caps["jobs"] = jobs;

@@ -78,6 +78,16 @@ struct RunnerProbeOptions {
 // and after two such failures in a row the GPU is no longer used.
 [[nodiscard]] EngineRun make_pyscf_engine_run(const ResearchRunOptions& opt, bool gpu_usable);
 
+// OSP-COMPUTE-09: parse an xtb --vfukui single point (stdout) and its
+// "charges" file into the xtbprops properties JSON; nullopt with `why`.
+[[nodiscard]] std::optional<std::string> parse_xtbprops_output(const std::string& out,
+                                                               const std::string& charges_text,
+                                                               std::size_t n_atoms, double& energy_eh,
+                                                               std::string& why);
+// Worker jobs for engine xtbprops: per submitted XYZ structure, a GFN2-xTB
+// optimisation and a single point with Fukui indices.
+[[nodiscard]] EngineRun make_xtbprops_engine_run(const XtbRunnerOptions& opt);
+
 // Dispatch by engine: xtb, tblite and PySCF when available, explicit
 // EngineUnavailable otherwise.
 [[nodiscard]] EngineRun make_runner_engine_run(const XtbRunnerOptions& xtb,

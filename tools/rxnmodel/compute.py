@@ -2,7 +2,14 @@
 # Organic Synthesis Planner - GFN2-xTB properties for every molecule of the
 # sampled reactions (OSP-RXN-02). SPDX-License-Identifier: Apache-2.0
 """Usage: compute.py --reactions reactions.json --cache DIR [--workers 10]
-                     [--xtb PATH]
+                     [--xtb PATH] [--pool HOST:PORT [--osp-cli PATH]
+                     [--batch 64] [--in-flight 6]]
+
+With --pool, the GFN2-xTB work is divided across the OSP runner pool
+(OSP-COMPUTE-09): structures are built here with RDKit and sent as XYZ in
+divided batches; runners optimise them and return energy, orbitals, charges
+and Fukui indices. Molecules whose pool result failed are computed locally.
+The coordinator token comes from OSP_WORKER_TOKEN_FILE / OSP_WORKER_TOKEN.
 
 For each distinct molecule (electrophile, nucleophile, product, leaving
 fragment): RDKit ETKDG conformers + MMFF, the lowest one optimised with
@@ -141,6 +148,102 @@ def compute(job):
     return smiles, "ok" if rec["ok"] else rec["error"]
 
 
+def _label(smiles):
+    return "m-" + hashlib.sha1(smiles.encode()).hexdigest()
+
+
+def _prepare(smiles):
+    """(smiles, label, xyz, n_heavy) or (smiles, None, error, 0)."""
+    try:
+        mol = embed(smiles)
+        conf = mol.GetConformer()
+        lines = [str(mol.GetNumAtoms()), "osp"]
+        for a in mol.GetAtoms():
+            pnt = conf.GetAtomPosition(a.GetIdx())
+            lines.append(f"{a.GetSymbol()} {pnt.x:.5f} {pnt.y:.5f} {pnt.z:.5f}")
+        return smiles, _label(smiles), "\n".join(lines) + "\n", mol.GetNumHeavyAtoms()
+    except Exception as e:  # noqa: BLE001
+        return smiles, None, f"{type(e).__name__}: {e}", 0
+
+
+def _write_record(cache, smiles, n_heavy, props, seconds, by):
+    rec = {"smiles": smiles, "ok": True, "n_heavy": n_heavy,
+           "energy_eh": props["energy_eh"], "homo_ev": props.get("homo_ev"),
+           "lumo_ev": props.get("lumo_ev"), "dipole_d": props.get("dipole_d"),
+           "charges": props["charges"][:n_heavy], "f_plus": props["f_plus"][:n_heavy],
+           "f_minus": props["f_minus"][:n_heavy], "seconds": seconds, "computed_by": by}
+    path = cache_path(cache, smiles)
+    with open(path + ".tmp", "w") as f:
+        json.dump(rec, f)
+    os.replace(path + ".tmp", path)
+
+
+def run_pool(todo, args):
+    """Divide `todo` (SMILES) across the runner pool; return the SMILES that
+    still need a local calculation."""
+    host, _, port = args.pool.rpartition(":")
+    cli = args.osp_cli
+    with Pool(args.workers) as pool:
+        prepared = pool.map(_prepare, todo, chunksize=8)
+    local = [s for s, lab, _, _ in prepared if lab is None]
+    ready = [(s, lab, xyz, nh) for s, lab, xyz, nh in prepared if lab is not None]
+    batches = [ready[i:i + args.batch] for i in range(0, len(ready), args.batch)]
+    stamp = time.strftime("%H%M%S")
+    work = tempfile.mkdtemp(prefix="osp-rxnpool-")
+    pending = list(enumerate(batches))
+    flying = {}
+    done_n = failed_n = 0
+    t0 = time.time()
+    print(f"pool: {len(ready)} molecules in {len(batches)} batches of up to {args.batch} "
+          f"via {args.pool}", flush=True)
+    try:
+        while pending or flying:
+            while pending and len(flying) < args.in_flight:
+                k, batch = pending.pop(0)
+                job = f"rxp-{stamp}-{k}"
+                fn = os.path.join(work, job + ".json")
+                with open(fn, "w") as f:
+                    json.dump({"molecules": [{"id": lab, "xyz": xyz} for _, lab, xyz, _ in batch]}, f)
+                p = subprocess.run([cli, "--worker-submit-xyz", host, port, job, fn, "--split"],
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace")
+                if p.returncode != 0 or "submitted" not in p.stdout:
+                    msg = (p.stdout + p.stderr).strip()
+                    if "cap reached" in msg:      # coordinator busy: retry later
+                        pending.insert(0, (k, batch))
+                        break
+                    print(f"  batch {k} not accepted ({msg[:160]}); computing it locally", flush=True)
+                    local += [s for s, *_ in batch]
+                    continue
+                flying[job] = (batch, time.time())
+            time.sleep(3)
+            for job in list(flying):
+                batch, started = flying[job]
+                p = subprocess.run([cli, "--worker-result", host, port, job], capture_output=True,
+                                   text=True, encoding="utf-8", errors="replace")
+                try:
+                    res = json.loads(p.stdout)
+                except ValueError:
+                    continue
+                if res.get("state") != "done":
+                    continue
+                del flying[job]
+                got = {r["id"]: r for r in res.get("results", [])}
+                secs = round((time.time() - started) / max(1, len(batch)), 2)
+                for smi, lab, _, nh in batch:
+                    r = got.get(lab)
+                    if r and r.get("properties"):
+                        _write_record(args.cache, smi, nh, r["properties"], secs, "pool:" + res.get("ran", ""))
+                        done_n += 1
+                    else:
+                        local.append(smi)
+                        failed_n += 1
+                print(f"  {job}: {len(got)}/{len(batch)} back ({res.get('ran', '')}); total {done_n} "
+                      f"from the pool, {failed_n} to redo locally, {time.time() - t0:.0f} s", flush=True)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return local
+
+
 def main():
     global XTB
     ap = argparse.ArgumentParser()
@@ -148,6 +251,10 @@ def main():
     ap.add_argument("--cache", required=True)
     ap.add_argument("--workers", type=int, default=10)
     ap.add_argument("--xtb", default=os.environ.get("OSP_XTB", "xtb"))
+    ap.add_argument("--pool", default=None, help="coordinator HOST:PORT: divide the work across runners")
+    ap.add_argument("--osp-cli", default=os.environ.get("OSP_CLI", "osp_cli"))
+    ap.add_argument("--batch", type=int, default=64)
+    ap.add_argument("--in-flight", type=int, default=6)
     args = ap.parse_args()
     XTB = args.xtb
     os.makedirs(args.cache, exist_ok=True)
@@ -158,6 +265,10 @@ def main():
     smiles.update(Chem.MolToSmiles(Chem.MolFromSmiles(c["leaving"])) for c in CLASSES.values())
     todo = sorted(smiles, key=len)
     print(f"{len(todo)} distinct molecules", flush=True)
+    if args.pool:
+        todo = [s for s in todo if not os.path.exists(cache_path(args.cache, s))]
+        todo = run_pool(todo, args)
+        print(f"{len(todo)} molecules left for local calculation", flush=True)
     done = failed = 0
     t0 = time.time()
     with Pool(args.workers) as pool:

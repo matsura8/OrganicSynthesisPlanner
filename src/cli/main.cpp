@@ -25,6 +25,7 @@
 #include <thread>
 #include <vector>
 
+#include "core/osp/json_lite.hpp"
 #include "core/osp/cas.hpp"
 #include "core/osp/cas_cache.hpp"
 #include "core/osp/cas_fixtures.hpp"
@@ -123,6 +124,10 @@ void print_usage() {
         "       osp_cli --worker-submit <host> <port> <job> <engine> <method> <sp1,sp2,...> [--split]\n"
         "                 (--split divides up to 64 species across the runner pool by speed;\n"
         "                 engine pyscf takes methods like B3LYP/def2-SVP or MP2/cc-pVDZ)\n"
+        "       osp_cli --worker-submit-xyz <host> <port> <job> <molecules.json> [--split]\n"
+        "                 [--method gfn2|gfn1] [--solvent gas|alpb(water)]  (xtb optimisation +\n"
+        "                 properties for 3D structures on the runner pool)\n"
+        "       osp_cli --worker-result <host> <port> <job>  (xtbprops results as JSON)\n"
         "       osp_cli --worker-pair <host> <port> list|approve CODE|reject CODE|pin|revoke ID\n"
         "                 [--token-file F]  (runner pairing: join requests, one-time PINs)\n"
         "       osp_cli --worker-clients <host> <port> [--token-file F]  (roster + discovered\n"
@@ -1558,6 +1563,117 @@ int run_worker_status(const std::string& host, int port, const std::string& job_
     return 0;
 }
 
+// OSP-COMPUTE-09: submit 3D structures for xtb properties. The file is JSON:
+// {"molecules": [{"id": "m-<hex>", "xyz": "<XYZ block>"}, ...]} (1..64).
+int run_worker_submit_xyz(const std::string& host, int port, const std::string& job_id,
+                          const std::string& file, bool split, const std::string& method,
+                          const std::string& solvent) {
+    std::ifstream f(file, std::ios::binary);
+    std::ostringstream os;
+    os << f.rdbuf();
+    const auto doc = osp::parse_json(os.str());
+    const osp::JsonValue* mols = doc ? doc->get("molecules") : nullptr;
+    if (!mols || !mols->is(osp::JsonValue::Kind::Array) || mols->items.empty()) {
+        std::cerr << "expected {\"molecules\": [{\"id\": ..., \"xyz\": ...}]} in " << file << "\n";
+        return 2;
+    }
+    osp::CalcRequest req;
+    req.engine = osp::EngineKind::XtbProps;
+    req.method = method;
+    req.charge_spin = "0 / singlet";
+    req.solvent_model = solvent;
+    req.request_id = job_id + "-req";
+    for (const auto& m : mols->items) {
+        req.species_ids.push_back(m.str("id"));
+        req.structures.push_back(m.str("xyz"));
+    }
+    const std::size_t cap = split ? 64u : 8u;
+    if (req.species_ids.size() > cap) {
+        std::cerr << "at most " << cap << " structures per " << (split ? "divided" : "single") << " job\n";
+        return 2;
+    }
+    if (const auto issues = osp::validate_worker_calc([&] {
+            osp::CalcRequest one = req;
+            one.species_ids.resize(1);
+            one.structures.resize(1);
+            return one;
+        }()); !issues.empty()) {
+        std::cerr << issues.front().field << ": " << issues.front().message << "\n";
+        return 2;
+    }
+    auto tc = remote_cfg(host, port);
+    tc.io_timeout = std::chrono::seconds(30);
+    osp::WorkerTcpTransport transport(tc);
+    auto client = remote_client(transport, "cli-submitter");
+    const auto r = split ? client.submit_divided(job_id, req, 0) : client.submit_inline(job_id, req, 0);
+    if (r.type != osp::MessageType::Ack) {
+        std::cout << "submit rejected: " << reply_detail(r) << "\n";
+        return 1;
+    }
+    std::cout << "submitted " << job_id;
+    if (split) std::cout << " divided into " << r.fields.at("parts") << " part(s): " << r.fields.at("plan");
+    std::cout << "\n";
+    return 0;
+}
+
+// OSP-COMPUTE-09: results of an xtbprops job or divided batch as one JSON
+// document: state, counts, per-structure energy and properties, failures.
+int run_worker_result(const std::string& host, int port, const std::string& job_id) {
+    auto tc = remote_cfg(host, port);
+    tc.io_timeout = std::chrono::seconds(30);
+    osp::WorkerTcpTransport transport(tc);
+    auto client = remote_client(transport, "cli-submitter");
+    const auto top = client.status(job_id);
+    if (top.type != osp::MessageType::Ack) {
+        std::cout << "{\"error\":" << osp::json_quote(reply_detail(top)) << "}\n";
+        return 1;
+    }
+    auto field = [](const osp::WorkerMessage& m, const char* k) {
+        const auto it = m.fields.find(k);
+        return it == m.fields.end() ? std::string() : it->second;
+    };
+    std::vector<std::string> parts;
+    const std::string ids = field(top, "batch_part_ids");
+    if (!ids.empty()) {
+        for (std::size_t a = 0; a <= ids.size();) {
+            const auto b = std::min(ids.find(',', a), ids.size());
+            if (b > a) parts.push_back(ids.substr(a, b - a));
+            a = b + 1;
+        }
+    } else {
+        parts.push_back(job_id);
+    }
+    std::string results, failures;
+    int done = 0;
+    for (const auto& pid : parts) {
+        const auto st = pid == job_id ? top : client.status(pid);
+        const std::string state = field(st, "state");
+        if (state != "done") continue;
+        ++done;
+        const auto res = osp::decode_calc_result(field(st, "result_codec"));
+        if (!res || res->status != osp::CalcStatus::Completed) {
+            failures += std::string(failures.empty() ? "" : ",") + "{\"part\":" + osp::json_quote(pid) +
+                        ",\"runner\":" + osp::json_quote(field(st, "worker")) + ",\"detail\":" +
+                        osp::json_quote(res ? res->detail : field(st, "result_detail")) + "}";
+            continue;
+        }
+        for (const auto& en : res->energies) {
+            std::ostringstream e;
+            e.precision(12);
+            e << (en.energy_kj_per_mol.known() ? *en.energy_kj_per_mol.value : 0.0);
+            results += std::string(results.empty() ? "" : ",") + "{\"id\":" + osp::json_quote(en.species_id) +
+                       ",\"part\":" + osp::json_quote(pid) + ",\"energy_kj\":" + e.str() +
+                       ",\"properties\":" + (en.properties.empty() ? std::string("null") : en.properties) + "}";
+        }
+    }
+    const bool all = done == static_cast<int>(parts.size());
+    std::cout << "{\"job\":" << osp::json_quote(job_id) << ",\"state\":\"" << (all ? "done" : "running")
+              << "\",\"parts\":" << parts.size() << ",\"done\":" << done << ",\"plan\":"
+              << osp::json_quote(field(top, "batch_plan")) << ",\"ran\":" << osp::json_quote(field(top, "batch_ran"))
+              << ",\"results\":[" << results << "],\"failures\":[" << failures << "]}\n";
+    return 0;
+}
+
 // Join a coordinator as a standby worker: hello heartbeats every 5 s so
 // the coordinator lists this host. Job execution stays with agents that
 // hold the payloads locally (the payload vault is process-local).
@@ -2522,6 +2638,35 @@ int main(int argc, char** argv) {
                 i += 2;
             }
             return run_worker_clients(host, std::atoi(port.c_str()));
+        }
+        if (a == "--worker-submit-xyz" || a == "--worker-result") {
+            // OSP-COMPUTE-09: xtb properties for submitted structures.
+            std::string host, port, job;
+            if (!next(host) || !next(port) || !next(job)) return 2;
+            int p = 0;
+            try {
+                p = std::stoi(port);
+            } catch (const std::exception&) {
+                return 2;
+            }
+            if (a == "--worker-result") return run_worker_result(host, p, job);
+            std::string file;
+            if (!next(file)) return 2;
+            bool split = false;
+            std::string method = "gfn2", solvent = "gas";
+            while (i + 1 < argc) {
+                const std::string_view o = argv[i + 1];
+                if (o == "--split") {
+                    split = true;
+                    ++i;
+                } else if ((o == "--method" || o == "--solvent") && i + 2 < argc) {
+                    (o == "--method" ? method : solvent) = argv[i + 2];
+                    i += 2;
+                } else {
+                    break;
+                }
+            }
+            return run_worker_submit_xyz(host, p, job, file, split, method, solvent);
         }
         if (a == "--worker-submit" || a == "--worker-status") {
             std::string host, port, job;

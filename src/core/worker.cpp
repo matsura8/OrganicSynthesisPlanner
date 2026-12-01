@@ -11,7 +11,9 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <set>
 #include <sstream>
+#include <tuple>
 #include <utility>
 
 #include "core/osp/discovery.hpp"
@@ -163,6 +165,8 @@ std::string calc_to_str(const CalcResult& r) {
         os << b64_encode(r.energies[i].species_id) << ':'
            << tri_to_str(r.energies[i].energy_kj_per_mol) << ':'
            << b64_encode(r.energies[i].convergence);
+        // OSP-COMPUTE-09: optional fourth token, per-species properties.
+        if (!r.energies[i].properties.empty()) os << ':' << b64_encode(r.energies[i].properties);
     }
     return os.str();
 }
@@ -207,15 +211,26 @@ std::optional<CalcResult> calc_from_str(std::string_view s) {
             const std::string_view item = energies.substr(
                 epos, comma == std::string_view::npos
                            ? std::string_view::npos : comma - epos);
-            // item = species:trivalue:convergence (trivalue has one '|')
-            const auto c1 = item.find(':');
-            const auto c2 = item.rfind(':');
-            if (c1 == std::string_view::npos || c2 == c1) return std::nullopt;
-            auto sp = b64_decode(item.substr(0, c1));
-            auto conv = b64_decode(item.substr(c2 + 1));
-            auto tri = tri_from_str(item.substr(c1 + 1, c2 - c1 - 1));
+            // item = species:trivalue:convergence[:properties]; ':' never
+            // occurs inside a token (base64url and the '|'-joined trivalue).
+            std::vector<std::string_view> tok;
+            for (std::size_t a = 0;;) {
+                const auto b = item.find(':', a);
+                tok.push_back(item.substr(a, b == std::string_view::npos ? b : b - a));
+                if (b == std::string_view::npos) break;
+                a = b + 1;
+            }
+            if (tok.size() != 3 && tok.size() != 4) return std::nullopt;
+            auto sp = b64_decode(tok[0]);
+            auto conv = b64_decode(tok[2]);
+            auto tri = tri_from_str(tok[1]);
             if (!sp || !conv || !tri) return std::nullopt;
             CalcEnergy e;
+            if (tok.size() == 4) {
+                auto props = b64_decode(tok[3]);
+                if (!props || props->size() > kWorkerMaxPropertiesBytes) return std::nullopt;
+                e.properties = std::move(*props);
+            }
             e.species_id = std::move(*sp);
             e.energy_kj_per_mol = std::move(*tri);
             e.convergence = std::move(*conv);
@@ -239,6 +254,7 @@ std::optional<EngineKind> engine_kind_from_code(std::string_view s) {
     if (s == "cp2k") return EngineKind::Cp2k;
     if (s == "psi4") return EngineKind::Psi4;
     if (s == "pyscf") return EngineKind::Pyscf;
+    if (s == "xtbprops") return EngineKind::XtbProps;
     return std::nullopt;
 }
 std::string calc_status_code(CalcStatus s) { return std::string(to_string(s)); }
@@ -259,14 +275,23 @@ std::string encode_calc_request(const CalcRequest& r) {
         if (i) species += ',';
         species += b64_encode(r.species_ids[i]);
     }
-    return std::string(engine_kind_code(r.engine)) + ';' + b64_encode(r.method) +
-           ';' + b64_encode(r.charge_spin) + ';' + b64_encode(r.solvent_model) +
-           ';' + species + ';' + b64_encode(r.request_id);
+    std::string out = std::string(engine_kind_code(r.engine)) + ';' + b64_encode(r.method) +
+                      ';' + b64_encode(r.charge_spin) + ';' + b64_encode(r.solvent_model) +
+                      ';' + species + ';' + b64_encode(r.request_id);
+    // OSP-COMPUTE-09: optional seventh part, the xtbprops structures.
+    if (!r.structures.empty()) {
+        out += ';';
+        for (std::size_t i = 0; i < r.structures.size(); ++i) {
+            if (i) out += ',';
+            out += b64_encode(r.structures[i]);
+        }
+    }
+    return out;
 }
 
 std::optional<CalcRequest> decode_calc_request(std::string_view s) {
     if (s.empty() || s.size() > kWorkerMaxPayloadBytes) return std::nullopt;
-    std::array<std::string_view, 6> parts{};
+    std::array<std::string_view, 7> parts{};
     std::size_t idx = 0, start = 0;
     for (std::size_t i = 0; i <= s.size(); ++i) {
         if (i == s.size() || s[i] == ';') {
@@ -275,8 +300,22 @@ std::optional<CalcRequest> decode_calc_request(std::string_view s) {
             start = i + 1;
         }
     }
-    if (idx != parts.size()) return std::nullopt;
+    if (idx != 6 && idx != 7) return std::nullopt;
     CalcRequest r;
+    if (idx == 7) {
+        std::string_view st = parts[6];
+        if (st.empty()) return std::nullopt;
+        while (!st.empty()) {
+            const auto comma = st.find(',');
+            auto one = b64_decode(st.substr(0, comma));
+            if (!one || one->empty() || one->size() > kWorkerMaxXyzBytes) return std::nullopt;
+            r.structures.push_back(std::move(*one));
+            if (comma == std::string_view::npos) break;
+            st.remove_prefix(comma + 1);
+            if (st.empty()) return std::nullopt;
+        }
+        if (r.structures.size() > 64) return std::nullopt;
+    }
     const auto engine = engine_kind_from_code(parts[0]);
     auto method = b64_decode(parts[1]);
     auto cs = b64_decode(parts[2]);
@@ -428,13 +467,13 @@ bool is_kebab_tail(std::string_view s) noexcept {
 
 std::vector<EngineKind> worker_allowlisted_engines() {
     return {EngineKind::Tblite, EngineKind::Xtb, EngineKind::Cp2k,
-            EngineKind::Psi4, EngineKind::Pyscf};
+            EngineKind::Psi4, EngineKind::Pyscf, EngineKind::XtbProps};
 }
 
 bool worker_engine_allowlisted(EngineKind engine) noexcept {
     return engine == EngineKind::Tblite || engine == EngineKind::Xtb ||
            engine == EngineKind::Cp2k || engine == EngineKind::Psi4 ||
-           engine == EngineKind::Pyscf;
+           engine == EngineKind::Pyscf || engine == EngineKind::XtbProps;
 }
 
 // ---------- PySCF worker methods (OSP-COMPUTE-08) ----------
@@ -494,6 +533,7 @@ std::vector<std::string> worker_allowlisted_methods(EngineKind engine) {
     switch (engine) {
         case EngineKind::Tblite:
         case EngineKind::Xtb:
+        case EngineKind::XtbProps:
             return {"gfn2", "gfn1"};
         case EngineKind::Cp2k:
             return {"B3LYP/def2-SVP", "B3LYP/DZVP-MOLOPT-SR-GTH",
@@ -516,6 +556,7 @@ bool worker_method_allowlisted(EngineKind engine,
     switch (engine) {
         case EngineKind::Tblite:
         case EngineKind::Xtb:
+        case EngineKind::XtbProps:
             return method == "gfn2" || method == "gfn1";
         case EngineKind::Cp2k: {
             // Bare functionals plus functional/basis with optional
@@ -628,6 +669,73 @@ bool worker_request_id_wellformed(std::string_view id) noexcept {
     return true;
 }
 
+bool worker_structure_label_ok(std::string_view label) noexcept {
+    if (label.size() < 10 || label.size() > 66 || label.substr(0, 2) != "m-") return false;
+    for (char c : label.substr(2))
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    return true;
+}
+
+std::string validate_worker_xyz(std::string_view xyz) {
+    if (xyz.empty() || xyz.size() > kWorkerMaxXyzBytes) return "XYZ block missing or larger than 16 KiB";
+    std::vector<std::string_view> lines;
+    for (std::size_t a = 0; a < xyz.size();) {
+        auto b = xyz.find('\n', a);
+        if (b == std::string_view::npos) b = xyz.size();
+        std::string_view ln = xyz.substr(a, b - a);
+        if (!ln.empty() && ln.back() == '\r') ln.remove_suffix(1);
+        lines.push_back(ln);
+        a = b + 1;
+    }
+    while (!lines.empty() && lines.back().empty()) lines.pop_back();
+    if (lines.size() < 3) return "XYZ block too short";
+    std::size_t n = 0;
+    std::string_view first = lines[0];
+    while (!first.empty() && first.front() == ' ') first.remove_prefix(1);
+    while (!first.empty() && first.back() == ' ') first.remove_suffix(1);
+    if (first.empty() || first.size() > 3) return "bad atom count line";
+    for (char c : first) {
+        if (c < '0' || c > '9') return "bad atom count line";
+        n = n * 10 + static_cast<std::size_t>(c - '0');
+    }
+    if (n == 0 || n > kWorkerMaxXyzAtoms) return "atom count must be 1..200";
+    if (lines.size() != n + 2) return "atom count does not match the coordinate lines";
+    if (lines[1].size() > 120) return "comment line longer than 120 characters";
+    for (char c : lines[1])
+        if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7e)
+            return "comment line has non-printable characters";
+    static const std::string_view kElements[] = {"H", "B", "C", "N", "O", "F", "Si", "P",
+                                                 "S", "Cl", "Br", "I"};
+    for (std::size_t k = 2; k < lines.size(); ++k) {
+        std::vector<std::string_view> f;
+        std::string_view ln = lines[k];
+        for (std::size_t a = 0; a < ln.size();) {
+            while (a < ln.size() && (ln[a] == ' ' || ln[a] == '\t')) ++a;
+            if (a >= ln.size()) break;
+            std::size_t b = a;
+            while (b < ln.size() && ln[b] != ' ' && ln[b] != '\t') ++b;
+            f.push_back(ln.substr(a, b - a));
+            a = b;
+        }
+        if (f.size() != 4) return "coordinate line " + std::to_string(k - 1) + " is not 'Element x y z'";
+        bool known = false;
+        for (auto e : kElements) known = known || f[0] == e;
+        if (!known) return "element '" + std::string(f[0].substr(0, 4)) + "' is not allowed";
+        for (int c = 1; c <= 3; ++c) {
+            if (f[static_cast<std::size_t>(c)].size() > 24) return "coordinate too long";
+            for (char ch : f[static_cast<std::size_t>(c)])
+                if (!((ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E'))
+                    return "coordinate is not a number";
+            const auto v = parse_finite_double(f[static_cast<std::size_t>(c)]);
+            if (!v || *v < -1000.0 || *v > 1000.0) return "coordinate is not a finite number within 1000";
+        }
+    }
+    return {};
+}
+
+std::string encode_calc_result(const CalcResult& result) { return calc_to_str(result); }
+std::optional<CalcResult> decode_calc_result(std::string_view text) { return calc_from_str(text); }
+
 std::vector<WorkerPolicyIssue> validate_worker_calc(
     const CalcRequest& req) {
     std::vector<WorkerPolicyIssue> issues;
@@ -635,7 +743,7 @@ std::vector<WorkerPolicyIssue> validate_worker_calc(
         issues.push_back(
             {"engine", "engine '" + std::string(to_string(req.engine)) +
                            "' is not allowlisted for worker execution "
-                           "(allowed: tblite, xtb, cp2k, psi4, pyscf)"});
+                           "(allowed: tblite, xtb, cp2k, psi4, pyscf, xtbprops)"});
         return issues;  // method checks need an allowlisted engine
     }
     if (!worker_method_allowlisted(req.engine, req.method))
@@ -658,7 +766,26 @@ std::vector<WorkerPolicyIssue> validate_worker_calc(
     else if (req.species_ids.size() > 8u)
         issues.push_back(
             {"species_ids", "at most 8 species per worker job"});
-    else {
+    else if (req.engine == EngineKind::XtbProps) {
+        // OSP-COMPUTE-09: submitted structures, one per label, all validated.
+        if (req.structures.size() != req.species_ids.size())
+            issues.push_back({"structures", "xtbprops needs exactly one XYZ structure per species label"});
+        for (std::size_t k = 0; k < req.species_ids.size(); ++k) {
+            if (!worker_structure_label_ok(req.species_ids[k])) {
+                issues.push_back({"species_ids", "xtbprops labels must be m-<8..64 hex digits>"});
+                break;
+            }
+            if (k < req.structures.size()) {
+                const std::string why = validate_worker_xyz(req.structures[k]);
+                if (!why.empty()) {
+                    issues.push_back({"structures", req.species_ids[k] + ": " + why});
+                    break;
+                }
+            }
+        }
+    } else if (!req.structures.empty()) {
+        issues.push_back({"structures", "structures are only accepted for engine xtbprops"});
+    } else {
         for (const auto& s : req.species_ids) {
             if (!worker_species_allowlisted(s)) {
                 issues.push_back(
@@ -678,7 +805,8 @@ std::vector<WorkerPolicyIssue> validate_worker_calc(
 }
 
 std::string_view worker_policy_provenance() noexcept {
-    return "worker-policy-v1 (OSP-COMPUTE-02/08): engines tblite|xtb|cp2k|psi4|pyscf "
+    return "worker-policy-v1 (OSP-COMPUTE-02/08/09): engines tblite|xtb|cp2k|psi4|pyscf|xtbprops "
+           "(xtbprops: validated XYZ structures, H B C N O F Si P S Cl Br I, <= 200 atoms) "
            "(rdkit denied), reviewed method/solvent vocabularies, charge in "
            "[-5,5] with singlet..quintet, species demo-mol-a/b and bench-<kebab> "
            "educational ids only; every check explicit, never guessed";
@@ -706,6 +834,11 @@ std::optional<CalcRequest> PayloadVault::get(std::string_view payload_ref) const
     auto it = by_ref_.find(std::string(payload_ref));
     if (it == by_ref_.end()) return std::nullopt;
     return it->second;
+}
+
+void PayloadVault::erase(std::string_view payload_ref) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    by_ref_.erase(std::string(payload_ref));
 }
 
 std::size_t PayloadVault::size() const {
@@ -846,10 +979,13 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                 std::vector<WorkerPolicyIssue> policy;
                 if (it_sp != msg.fields.end() && it_sp->second == "pool") {
                     CalcRequest one = *inline_request;
-                    for (const auto& sp : inline_request->species_ids) {
-                        one.species_ids = {sp};
+                    const auto& all_st = inline_request->structures;
+                    if (!all_st.empty() && all_st.size() != inline_request->species_ids.size())
+                        policy.push_back({"structures", "one XYZ structure per species label is required"});
+                    for (std::size_t k = 0; policy.empty() && k < inline_request->species_ids.size(); ++k) {
+                        one.species_ids = {inline_request->species_ids[k]};
+                        if (!all_st.empty()) one.structures = {all_st[k]};
                         policy = validate_worker_calc(one);
-                        if (!policy.empty()) break;
                     }
                     if (inline_request->species_ids.empty()) policy = validate_worker_calc(*inline_request);
                 } else {
@@ -885,6 +1021,8 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
             const std::size_t max_jobs = cfg_.max_jobs == 0
                                              ? kWorkerMaxJobsDefault
                                              : cfg_.max_jobs;
+            // OSP-COMPUTE-09: make room by forgetting old finished jobs.
+            purge_finished_locked(64);
             if (jobs_.size() >= max_jobs)
                 return reject(msg.client_id,
                               RejectReason::ResourceExhausted,
@@ -936,6 +1074,9 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                         const int count = share[i] / chunks + (c < share[i] % chunks ? 1 : 0);
                         CalcRequest sub = *inline_request;
                         sub.species_ids.assign(species.begin() + next, species.begin() + next + count);
+                        if (!inline_request->structures.empty())
+                            sub.structures.assign(inline_request->structures.begin() + next,
+                                                  inline_request->structures.begin() + next + count);
                         next += count;
                         TrackedJob job;
                         job.job_id = it_id->second + "." + tag.substr(0, 40) + "." + std::to_string(c + 1);
@@ -1133,6 +1274,7 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                 return reject(msg.client_id, RejectReason::LeaseExpired,
                               "job already hit its per-job deadline");
             job->state = TrackedState::Cancelled;
+            job->finished = std::chrono::steady_clock::now();
             job->lease.reset();
             job->detail = "cancelled by client";
             return ack(msg.client_id);
@@ -1181,6 +1323,11 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                 r.fields["batch_failed"] = std::to_string(failed);
                 r.fields["batch_items"] = std::to_string(bt->second.items);
                 r.fields["batch_plan"] = bt->second.plan;
+                {
+                    std::string ids;
+                    for (const auto& pid : bt->second.parts) ids += (ids.empty() ? "" : ",") + pid;
+                    r.fields["batch_part_ids"] = ids;   // OSP-COMPUTE-09
+                }
                 std::string ran;
                 for (const auto& [w, k] : by_runner) ran += (ran.empty() ? "" : ", ") + w + ":" + std::to_string(k);
                 r.fields["batch_ran"] = ran;
@@ -1200,6 +1347,7 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
             r.fields["Detail"] = job->detail;
             r.fields["detail"] = job->detail;
             r.fields["claim_count"] = std::to_string(job->claim_count);
+            if (!job->last_worker.empty()) r.fields["worker"] = job->last_worker;   // OSP-COMPUTE-09
             if (job->result) {
                 r.fields["result_status"] = to_string(job->result->status);
                 // OSP-ENGINE-01: energies and engine detail for remote callers.
@@ -1223,6 +1371,9 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                                                 " " + job->result->engine_version;
                 if (!job->result->detail.empty())
                     r.fields["result_detail"] = job->result->detail;
+                // OSP-COMPUTE-09: the full result (per-species properties).
+                if (job->result->engine == EngineKind::XtbProps)
+                    r.fields["result_codec"] = calc_to_str(*job->result);
             }
             return r;
         }
@@ -1259,6 +1410,23 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
             // (id + engine) and pass the trust gate (no unknown or
             // non-converged energies in a Completed payload).
             const CalcResult& res = *msg.result;
+            // OSP-COMPUTE-09: an xtbprops result carries properties for
+            // exactly the species it was asked about, each a bounded JSON object.
+            if (job->request && job->request->engine == EngineKind::XtbProps &&
+                res.status == CalcStatus::Completed) {
+                std::set<std::string> want(job->request->species_ids.begin(), job->request->species_ids.end());
+                std::set<std::string> got;
+                for (const auto& en : res.energies) {
+                    if (en.properties.empty() || en.properties.front() != '{' ||
+                        en.properties.size() > kWorkerMaxPropertiesBytes)
+                        return reject(msg.client_id, RejectReason::MalformedMessage,
+                                      "xtbprops result without valid properties - not accepted");
+                    got.insert(en.species_id);
+                }
+                if (got != want)
+                    return reject(msg.client_id, RejectReason::MalformedMessage,
+                                  "xtbprops result does not cover the requested species - not accepted");
+            }
             if (res.energies.size() > kWorkerMaxEnergies)
                 return reject(msg.client_id,
                               RejectReason::ResourceExhausted,
@@ -1283,6 +1451,7 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
             }
             job->result = res;
             job->state = TrackedState::Done;
+            job->finished = std::chrono::steady_clock::now();
             job->detail = "result accepted after lease + validation checks";
             job->lease.reset();
             // OSP-COMPUTE-07: measured speed (claim -> result, per species).
@@ -1571,6 +1740,53 @@ std::vector<DiscoveredRunner> WorkerService::discovered_locked(std::chrono::seco
 std::vector<DiscoveredRunner> WorkerService::discovered_runners(std::chrono::seconds window) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return discovered_locked(window);
+}
+
+// ---------- retention of finished jobs (OSP-COMPUTE-09) ----------
+
+void WorkerService::purge_finished_locked(std::size_t need_free) {
+    const auto now = std::chrono::steady_clock::now();
+    const std::size_t cap = cfg_.max_jobs == 0 ? kWorkerMaxJobsDefault : cfg_.max_jobs;
+    auto finished = [](const TrackedJob& j) {
+        return j.state == TrackedState::Done || j.state == TrackedState::Cancelled;
+    };
+    // A batch goes as a whole, once every part has finished.
+    std::map<std::string, std::chrono::steady_clock::time_point> batch_done;
+    for (const auto& [bid, b] : batches_) {
+        std::chrono::steady_clock::time_point last{};
+        bool all = true;
+        for (const auto& pid : b.parts) {
+            const auto it = jobs_.find(pid);
+            if (it == jobs_.end()) continue;
+            if (!finished(it->second)) { all = false; break; }
+            last = std::max(last, it->second.finished);
+        }
+        if (all) batch_done[bid] = last;
+    }
+    // Candidates: (finished time, job id or batch id, is batch).
+    std::vector<std::tuple<std::chrono::steady_clock::time_point, std::string, bool>> cand;
+    for (const auto& [id, j] : jobs_)
+        if (j.batch_id.empty() && finished(j)) cand.emplace_back(j.finished, id, false);
+    for (const auto& [bid, t] : batch_done) cand.emplace_back(t, bid, true);
+    std::sort(cand.begin(), cand.end());
+    auto drop = [&](const std::string& id, bool batch) {
+        auto drop_job = [&](const std::string& jid) {
+            const auto it = jobs_.find(jid);
+            if (it == jobs_.end()) return;
+            if (it->second.payload_ref.rfind("pay-inline:", 0) == 0) vault_.erase(it->second.payload_ref);
+            jobs_.erase(it);
+        };
+        if (!batch) { drop_job(id); return; }
+        for (const auto& pid : batches_[id].parts) drop_job(pid);
+        batches_.erase(id);
+    };
+    for (const auto& [t, id, batch] : cand) {
+        const auto age = now - t;
+        const bool expired = age > cfg_.finished_retention;
+        const bool crowded = jobs_.size() + need_free > cap && age > cfg_.min_retention;
+        if (!expired && !crowded) continue;
+        drop(id, batch);
+    }
 }
 
 // ---------- runner pool (OSP-COMPUTE-07) ----------

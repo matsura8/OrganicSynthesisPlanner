@@ -184,6 +184,7 @@ std::vector<std::string> allowlisted_executables(EngineKind engine) {
         case EngineKind::Tblite:
         case EngineKind::Rdkit:
         case EngineKind::Pyscf:
+        case EngineKind::XtbProps:
             return {};
     }
     return {};
@@ -203,6 +204,7 @@ bool is_allowlisted_executable(
         case EngineKind::Tblite:
         case EngineKind::Rdkit:
         case EngineKind::Pyscf:
+        case EngineKind::XtbProps:
             return false;
     }
     return false;

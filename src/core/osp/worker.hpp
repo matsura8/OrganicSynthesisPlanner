@@ -67,9 +67,11 @@ namespace osp {
 // The defaults are generous for the allowlisted educational workloads
 // (H2/H2O/CH4 single points, demo molecules) and tight enough to bound
 // memory on a localhost coordinator.
-inline constexpr std::size_t kWorkerMaxMessageBytes = 64u * 1024u;
+// OSP-COMPUTE-09: raised from 64 KiB / 8 KiB so a divided batch of 3D
+// structures (xtbprops) and its per-atom results fit in one message.
+inline constexpr std::size_t kWorkerMaxMessageBytes = 1024u * 1024u;
 inline constexpr std::size_t kWorkerMaxFields = 16u;
-inline constexpr std::size_t kWorkerMaxFieldBytes = 8u * 1024u;
+inline constexpr std::size_t kWorkerMaxFieldBytes = 512u * 1024u;
 inline constexpr std::size_t kWorkerMaxTokenBytes = 256u;
 inline constexpr std::size_t kWorkerMaxClientIdBytes = 128u;
 inline constexpr std::size_t kWorkerMaxJobIdBytes = 128u;
@@ -292,7 +294,12 @@ inline constexpr std::string_view kWorkerPeerField = "_peer";
 //    allowlist locally before running anything.
 // The encoding is the same base64url-per-field style as the rest of the
 // codec; decode rejects anything malformed or oversize (4 KiB).
-inline constexpr std::size_t kWorkerMaxPayloadBytes = 4096;
+inline constexpr std::size_t kWorkerMaxPayloadBytes = 384u * 1024u;   // OSP-COMPUTE-09 (was 4 KiB)
+// OSP-COMPUTE-09: xtbprops structures - at most this many atoms and bytes
+// per XYZ block, and per-species result properties of at most this size.
+inline constexpr std::size_t kWorkerMaxXyzAtoms = 200u;
+inline constexpr std::size_t kWorkerMaxXyzBytes = 16u * 1024u;
+inline constexpr std::size_t kWorkerMaxPropertiesBytes = 32u * 1024u;
 [[nodiscard]] std::string encode_calc_request(const CalcRequest& request);
 [[nodiscard]] std::optional<CalcRequest> decode_calc_request(
     std::string_view text);
@@ -319,6 +326,7 @@ class PayloadVault {
     std::string put(const std::string& job_key, CalcRequest request);
     [[nodiscard]] std::optional<CalcRequest> get(std::string_view payload_ref) const;
     [[nodiscard]] std::size_t size() const;
+    void erase(std::string_view payload_ref);   // OSP-COMPUTE-09 retention
 
   private:
     mutable std::mutex mutex_;
@@ -380,6 +388,17 @@ struct PyscfWorkerMethod {
     std::string dispersion;   // "" | "d3bj" | "d4"
 };
 [[nodiscard]] std::optional<PyscfWorkerMethod> parse_pyscf_worker_method(std::string_view method);
+// OSP-COMPUTE-09: an XYZ block for xtbprops: atom count line (1..200), a
+// printable comment line, then exactly that many "Element x y z" lines with
+// allowed elements (H B C N O F Si P S Cl Br I) and finite coordinates within
+// 1000 Angstrom. "" when valid, else the reason.
+[[nodiscard]] std::string validate_worker_xyz(std::string_view xyz);
+// xtbprops species labels: "m-" followed by 8..64 lowercase hex digits.
+[[nodiscard]] bool worker_structure_label_ok(std::string_view label) noexcept;
+// Encoded CalcResult (the wire form used in Result messages; also returned
+// as the Status field "result_codec" for xtbprops jobs).
+[[nodiscard]] std::string encode_calc_result(const CalcResult& result);
+[[nodiscard]] std::optional<CalcResult> decode_calc_result(std::string_view text);
 [[nodiscard]] std::vector<std::string> worker_allowlisted_solvents();
 [[nodiscard]] bool worker_solvent_allowlisted(
     std::string_view solvent) noexcept;
@@ -407,6 +426,11 @@ class WorkerService {
         unsigned workers{2};                  // scheduler pool size
         std::string service_name{"osp-worker"};
         std::size_t max_jobs{kWorkerMaxJobsDefault};  // tracked-job cap
+        // OSP-COMPUTE-09: finished (done/cancelled) jobs are forgotten after
+        // this long, and earlier, oldest first, when the tracked-job cap is
+        // reached (never before min_retention, so results can be fetched).
+        std::chrono::milliseconds finished_retention{std::chrono::minutes(60)};
+        std::chrono::milliseconds min_retention{std::chrono::seconds(120)};
         // OSP-UI-02: opt-in payload transfer for remote workers (see
         // encode_calc_request). Off by default: payloads stay in the vault.
         bool payload_transfer{false};
@@ -497,7 +521,10 @@ class WorkerService {
         std::string batch_id;
         int item_count{1};
         std::chrono::steady_clock::time_point claimed_at{};
+        std::chrono::steady_clock::time_point finished{};   // OSP-COMPUTE-09
     };
+    // OSP-COMPUTE-09: forget finished jobs (see Config::finished_retention).
+    void purge_finished_locked(std::size_t need_free);
 
     WorkerMessage ack(std::string_view client_id) const;
     WorkerMessage reject(std::string_view client_id, RejectReason reason,

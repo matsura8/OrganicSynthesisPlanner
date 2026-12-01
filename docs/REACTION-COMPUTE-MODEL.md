@@ -197,6 +197,8 @@ All code is in `tools/rxnmodel/`. Model versions are plain Python files in
 PY=rxnmodel-venv/bin/python
 $PY select_reactions.py --db ord_reactions.sqlite --out DATA/reactions.json --per-class 1500 --seed 23
 $PY compute.py --reactions DATA/reactions.json --cache DATA/cache --workers 12
+# or divide the xtb work across the OSP runner pool (OSP-COMPUTE-09):
+$PY compute.py --reactions DATA/reactions.json --cache DATA/cache --pool <coordinator>:7411 --osp-cli osp_cli
 $PY iterate.py --data DATA --cv 5 v0_size v13_chem_v7gbm             # compare versions
 $PY iterate.py --data DATA --cv 5 --group-db ord_reactions.sqlite v13_chem_v7gbm  # patent-grouped
 $PY iterate.py --data DATA --final v13_chem_v7gbm                    # test split, once

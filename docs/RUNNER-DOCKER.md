@@ -257,6 +257,7 @@ reports the engines it executes in its `jobs` capability.
 |---|---|---|
 | xtb, tblite | `gfn1`, `gfn2` | gas, ALPB(water) |
 | pyscf (OSP-COMPUTE-08) | `<method>/<basis>[/<dispersion>]` | gas, CPCM(water) |
+| xtbprops (OSP-COMPUTE-09) | `gfn2`, `gfn1` | gas, ALPB(water) |
 
 **PySCF methods** (case-insensitive; anything else is refused by the
 coordinator's policy):
@@ -293,6 +294,46 @@ A GPU run that fails, for example when it runs out of memory, is repeated on
 the CPU. After two GPU failures in a row whose CPU repeat succeeded, the
 runner stops using the GPU until it is restarted. The part's `result_detail`
 says how many species ran on the GPU.
+
+**xtbprops: xtb for any molecule.** Unlike the other engines, an xtbprops job
+carries its own 3D structures: one XYZ block per label `m-<hex>`. For each
+structure the runner runs a GFN2-xTB optimisation, then a single point with
+Fukui indices. It returns the energy, HOMO, LUMO, dipole and per-atom
+charges and Fukui indices.
+
+The coordinator checks every structure before accepting the job:
+- at most 200 atoms;
+- elements H B C N O F Si P S Cl Br I only;
+- `Element x y z` lines with finite coordinates within 1000 Å;
+- a printable comment line;
+- nothing else in the block.
+
+Results must cover exactly the requested labels. Runners with xtb list
+`xtbprops` in their `jobs` capability.
+
+```bash
+osp_cli --worker-submit-xyz <host> 7411 job1 molecules.json --split   # {"molecules":[{"id","xyz"}]}
+osp_cli --worker-result <host> 7411 job1                              # JSON results
+```
+
+`tools/rxnmodel/compute.py --pool <host>:7411` uses this to divide the
+reaction-model calculations across the pool (see
+[REACTION-COMPUTE-MODEL.md](REACTION-COMPUTE-MODEL.md)).
+
+**Limits and retention.** To fit batches of structures, OSP-COMPUTE-09
+raised the limits:
+
+| Limit | Before | Now |
+|---|---|---|
+| Message | 64 KiB | 1 MiB |
+| Field | 8 KiB | 512 KiB |
+| Job payload | 4 KiB | 384 KiB |
+
+The coordinator also forgets finished jobs and batches after 60 minutes.
+When the cap of 1,024 tracked jobs is near, it forgets the oldest finished
+ones sooner, but never within 2 minutes of finishing. Before this change, a
+coordinator that had tracked 1,024 jobs stopped accepting new ones until it
+was restarted.
 
 **Older runners** (built before OSP-COMPUTE-08) report no `jobs` capability.
 They are only given xtb and tblite work, even if they list PySCF among their

@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "test_framework.hpp"
 
+#include <algorithm>
 #include <string>
 
 #include "core/osp/ai_providers.hpp"
@@ -58,6 +59,9 @@ TEST_CASE(ai_presets_cover_local_openai_claude_muse_custom) {
     const auto muse = *ai_provider_preset("muse");
     CHECK_EQ(muse.base_url, std::string("https://api.meta.ai/v1"));
     CHECK(muse.style == AiApiStyle::OpenAICompatible);
+    CHECK_EQ(muse.default_model, std::string("muse-spark-1.1"));
+    CHECK(std::find(muse.models.begin(), muse.models.end(), "muse-spark-1.3-contributor") != muse.models.end());
+    CHECK(std::find(muse.models.begin(), muse.models.end(), muse.default_model) != muse.models.end());
     const auto openai = *ai_provider_preset("openai");
     CHECK_EQ(openai.base_url, std::string("https://api.openai.com/v1"));
     CHECK(openai.default_model.empty());  // chosen from the account's model list

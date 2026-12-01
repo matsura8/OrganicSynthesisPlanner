@@ -40,6 +40,7 @@ std::vector<AiProviderPreset> ai_provider_presets() {
         p.style = AiApiStyle::AnthropicMessages;
         p.base_url = "https://api.anthropic.com/v1";
         p.default_model = "claude-opus-5-5";
+        p.models = {"claude-opus-5-5"};
         p.key_env = "ANTHROPIC_API_KEY";
         p.key_hint = "create a key in the Claude Console (API keys)";
         out.push_back(p);
@@ -51,6 +52,7 @@ std::vector<AiProviderPreset> ai_provider_presets() {
         p.name = "Meta Muse (Meta Model API)";
         p.base_url = "https://api.meta.ai/v1";
         p.default_model = "muse-spark-1.1";
+        p.models = {"muse-spark-1.1", "muse-spark-1.3-contributor"};
         p.key_env = "MODEL_API_KEY";
         p.key_hint = "create a key at dev.meta.ai (API keys)";
         out.push_back(p);

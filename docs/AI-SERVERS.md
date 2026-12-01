@@ -13,6 +13,9 @@ The Servers tab's **AI server** box chooses where AI requests go:
 - **Defaults:** Claude `claude-opus-5-5`; Muse `muse-spark-1.1`; OpenAI has no
   preset model - "Test connection" lists the models your key can use and
   fills the model box. Every field stays editable.
+- **Models offered before Test connection:** Claude `claude-opus-5-5`; Muse
+  `muse-spark-1.1` and `muse-spark-1.3-contributor` (Muse Spark 1.3
+  Contributor).
 - **Test connection** calls `GET {base}/models` (verifies the key);
   **Send test prompt** sends a one-line chat request ("Reply with the single
   word: ready", up to 1024 output tokens) to the chosen model.

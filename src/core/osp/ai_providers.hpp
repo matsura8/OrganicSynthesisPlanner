@@ -39,6 +39,7 @@ struct AiProviderPreset {
     AiApiStyle style{AiApiStyle::OpenAICompatible};
     std::string base_url;        // e.g. "https://api.openai.com/v1" ("" for local)
     std::string default_model;   // "" = pick from the models list
+    std::vector<std::string> models;  // offered in the model box before Test connection
     bool needs_key{true};
     std::string key_env;         // environment variable read as a default
     std::string key_hint;        // where to create a key

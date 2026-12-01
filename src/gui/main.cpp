@@ -2641,7 +2641,8 @@ int main(int argc, char** argv) {
                                              QString::fromStdString(local ? ai_cfg.model
                                                                           : pr.default_model))
                                   .toString();
-        if (!model.isEmpty()) aiModelBox->addItem(model);
+        for (const auto& m : pr.models) aiModelBox->addItem(QString::fromStdString(m));
+        if (!model.isEmpty() && aiModelBox->findText(model) < 0) aiModelBox->addItem(model);
         aiModelBox->setCurrentText(model);
         const QString stored = unprotect_key(settings.value(pre + QStringLiteral("key_dpapi")).toString());
         aiKey->setText(stored);

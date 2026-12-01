@@ -178,6 +178,11 @@ For the example above:
   To create one:
   `python3 -m venv rxnmodel-venv && rxnmodel-venv/bin/pip install rdkit numpy scipy scikit-learn`.
 
+On Windows, create the environment from conda-forge instead, because PyPI
+may have no RDKit build for the newest Python:
+`micromamba create -p C:\osp-deps\rxnmodel-env -c conda-forge python=3.12 rdkit numpy scipy scikit-learn`.
+Then point `OSP_RXNMODEL_PYTHON` at its `python.exe`.
+
 The models are fitted at start-up, in seconds, from
 `data/rxnmodel/training.json.gz`: every reaction's descriptors and yield
 (ORD, CC BY-SA 4.0). No pickled model files are shipped.

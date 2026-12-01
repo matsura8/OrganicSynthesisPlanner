@@ -68,9 +68,11 @@ def xyz_block(mol):
 
 def run_xtb(workdir, args, timeout=900):
     env = dict(os.environ, OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OMP_STACKSIZE="1G")
+    # Explicit UTF-8: on Windows the default code page cannot decode xtb's
+    # banner, and the output would silently come back empty.
     p = subprocess.run([XTB] + args, cwd=workdir, env=env, capture_output=True, text=True,
-                       timeout=timeout)
-    return p.returncode, p.stdout + p.stderr
+                       encoding="utf-8", errors="replace", timeout=timeout)
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
 def parse(out, n_atoms, n_heavy, workdir):

@@ -6,7 +6,7 @@ indices and bond orders. Let bonds break and form freely. Can that give the
 mechanism (concerted or stepwise, transition states, intermediates) and
 barriers that rank reactions correctly?
 
-M1 is the first of four milestones. It covers relaxed scans at the GFN2-xTB
+M1 is the first of four milestones (M1 and M2 are done). M1 covers relaxed scans at the GFN2-xTB
 level for the five reaction classes of OSP-RXN-02, checked against textbook
 mechanisms from the Strata knowledge base. Later milestones:
 - **M2:** transition-state optimisation, frequencies and IRC; PySCF DFT; Psi4
@@ -167,16 +167,209 @@ What the run shows:
   known to underestimate SN2 barriers; the M2 DFT and TS refinement
   address both.
 
-## Limits and next steps (M2)
+## M2: verified transition states, DFT and SAPT (OSP-MECH-02)
 
-- Scans give upper bounds. M2 adds TS optimisation (Sella), frequencies,
-  IRC, PySCF DFT on the runner pool, and Psi4 SAPT along the approach.
-- One conformer and one orientation per reaction. CREST conformers and
-  several orientations come in M2.
-- No explicit proton transfer, base or solvent molecules. That affects
-  amide coupling and the amine products (left as ammonium salts).
-- Suzuki covers oxidative addition only. Transmetalation and reductive
-  elimination come in M3, and a knowledge-base source for Pd coupling is
-  still needed.
-- A curated list of experimental ΔG‡ values is needed for absolute
-  validation.
+### Environment
+
+M2 runs in Linux, which is also what the runners use. On Apache that means
+WSL Debian, with one conda-forge environment built by micromamba
+(`~/osp-mech`):
+
+| Package | Version | Role |
+|---|---|---|
+| xtb | 6.8.0 | GFN2-xTB energies, forces, Hessians |
+| ASE | 3.30.0 | atoms and calculator interface |
+| Sella | 2.6.0 | saddle-point optimisation and IRC |
+| PySCF | 2.15.1 (+ pyscf-dispersion) | DFT |
+| Psi4 | 1.11 | SAPT0 |
+| CREST | 3.0.2 | conformers (installed; not needed by the small benchmark molecules) |
+| RDKit | 2026.09.3 | structures |
+
+```bash
+micromamba create -p ~/osp-mech -c conda-forge python=3.12 xtb ase sella pyscf psi4 crest rdkit numpy scipy geometric
+~/osp-mech/bin/python -m pip install pyscf-dispersion
+export OSP_XTB=~/osp-mech/bin/xtb PATH=~/osp-mech/bin:$PATH
+python tools/mechscan/mechscan.py bench --out runs/m2 --orientations 3 --refine all --dft all --sapt all
+```
+
+### What M2 adds
+
+- **Orientations** (`--orientations N`). Variant 0 is the least crowded
+  spin about the approach axis. Further variants turn the partner by 120°
+  and, for attack on a plane (ring, carbonyl, Pd), alternate faces. Both
+  scan paths run for every orientation, and the lowest highest point wins.
+- **Transition-state refinement** (`refine.py`), per elementary step:
+  - Sella optimises the scan's highest frame to a saddle point
+    (GFN2-xTB forces via `xtbase.py`, same solvent);
+  - `xtb --hess` gives the frequencies and the RRHO free-energy correction
+    at 298.15 K;
+  - a short Sella IRC runs down both sides (at most 40 steps of 0.25), then
+    each end is freely optimised with `xtb --ohess`.
+
+  A step is **verified** when the saddle converged, has exactly one
+  imaginary mode, and the two IRC minima differ in the bonds the step forms
+  and breaks. A mode under 50 cm⁻¹ is flagged as soft, meaning a nearly
+  flat saddle. Barriers from the separated reactants include the
+  1 atm → 1 M standard-state change (−7.9 kJ/mol).
+- **DFT** (`dft.py`). PySCF single points at the xTB stationary points
+  (DFT//xTB):
+  - level: ωB97X-D3BJ/def2-SVP with density fitting, def2 ECP for Pd;
+  - solvation: IEF-PCM with the solvent's dielectric constant;
+  - free energies: G = E(DFT) + G_RRHO(xTB);
+  - per point: Mayer bond orders of the bonds that change, Mulliken
+    charges, dipole, HOMO/LUMO;
+  - per TS: a density-difference cube, ρ(TS) − ρ(electrophile) − ρ(partner)
+    at the TS geometry (`dft/ts1_deltarho.cube`).
+
+  **Deviation from the plan:** SMD isn't compiled into the conda-forge
+  PySCF build (its non-electrostatic part raises an error), so solvation
+  is electrostatic PCM.
+- **SAPT** (`sapt.py`). Psi4 SAPT0/jun-cc-pVDZ in the gas phase on up to six
+  approach frames where the forming bond's Wiberg order is still below 0.1.
+  This is the encounter region; SAPT isn't valid once the bond forms.
+  - It splits the attraction into electrostatics, exchange, induction and
+    dispersion.
+  - Systems with Pd are skipped, because Psi4's SAPT needs all-electron
+    basis sets.
+
+### First results (single reactions)
+
+**SN2, Me2NH + CH3Br:**
+- Verified TS (one mode at −469 cm⁻¹; the IRC connects the encounter
+  complex and the ion pair).
+- ΔG‡ from the separated reactants (1 M): 74 kJ/mol with xTB, **83 kJ/mol
+  with DFT**. From the encounter complex: 66 (xTB) and 69 (DFT).
+- Mayer bond orders at the TS: C–N 0.39, C–Br 0.47.
+- SAPT from 3.2 to 2.5 Å: electrostatics grows from about −18 to
+  −54 kJ/mol and stays the largest attraction, ahead of dispersion and
+  induction. Exchange repulsion grows faster (25 → 105 kJ/mol) and turns
+  the total positive at 2.5 Å, just before the scan's bond orders start to
+  change.
+
+**SNAr, Me2NH + 2,4-dinitrochlorobenzene:**
+- Both steps verified: the Meisenheimer intermediate is a real minimum.
+- Addition: ΔG‡ 4 kJ/mol from the complex, a soft −29 cm⁻¹ mode, so
+  nearly barrierless.
+- Chloride loss: 15 kJ/mol (−80 cm⁻¹).
+- Four orientations gave scan peaks between −46 and −25 kJ/mol; the
+  lowest was kept.
+
+### Benchmark (run of 2026-12-01, WSL Debian on Apache, 8 cores)
+
+**Setup.** All 17 reactions, 3 orientations each, TS refinement for all.
+DFT ran on 9 reactions covering every class and the key orderings, and SAPT
+on 4 (Pd systems excluded). Total time was about 5 h. Per reaction:
+
+| Stage | Time |
+|---|---|
+| Scan | 19–330 s |
+| Refinement | 1.5–30 min |
+| DFT | 11–92 min (Pd slowest) |
+| SAPT | 2–14 min |
+
+**Barriers.** Energetic span in kJ/mol: each verified TS above the lowest
+state before it (separated reactants at 1 M, encounter complex or
+intermediate). The highest span is the rate-limiting barrier.
+
+| Reaction | Mechanism | TS status | Scan | xTB ΔG‡ | DFT ΔG‡ |
+|---|---|---|---|---|---|
+| Me2NH + CH3Br | concerted | verified | 49.9 | 74.4 | 82.7 |
+| Me2NH + EtBr | concerted | verified | 64.8 | 92.0 | 93.4 |
+| Me2NH + iPrBr | concerted | verified | 103.3 | 109.1 | 102.2 |
+| Me2NH + neopentyl Br | concerted | verified | 129.5 | 133.0 | – |
+| PhO− + CH3Br | concerted | verified | 30.1 | 37.9 | 80.3 |
+| PhO− + EtBr | concerted | verified | 38.2 | 45.3 | – |
+| PhO− + iPrBr | concerted | verified | 54.6 | 60.5 | – |
+| Me2NH + PhCl | concerted | verified | 90.9 | 127.7 | – |
+| Me2NH + 3-nitro-PhCl | concerted | verified | 64.3 | 99.6 | 138.9 |
+| Me2NH + 2-nitro-PhCl | concerted | verified | 22.3 | 45.4 | – |
+| Me2NH + 4-nitro-PhCl | concerted | verified | 22.6 | 54.1 | 101.1 |
+| Me2NH + 2,4-dinitro-PhCl | stepwise (Meisenheimer) | failed / verified | 0.0 | 14.8 | not defined (see below) |
+| MeNH2 + acetyl chloride | stepwise | barrierless / verified | 0.0 | 8.9 | 24.4 |
+| MeNH2 + benzoyl chloride | concerted | failed | 0.0 | – | – |
+| PhBr + Pd(PMe3)2 | concerted three-centre | verified | 18.9 | 15.7 | 62.0 |
+| 4-MeO-PhBr + Pd(PMe3)2 | concerted | verified | 21.0 | 17.2 | – |
+| 4-NO2-PhBr + Pd(PMe3)2 | concerted | verified | 13.0 | 11.8 | – |
+
+**Checks against the references.**
+
+| Level | Agree | Rate |
+|---|---|---|
+| Scan | 17/19 | 89 % |
+| Verified xTB TS | 17/19 | 89 % |
+| DFT (subset) | 12/14 | 86 % |
+
+Transition-state steps: 16 of 19 verified (84 %), 1 barrierless, 2 failed.
+
+The two misses are the same at every level:
+- **4-nitro SNAr comes out concerted**, where the textbook says stepwise.
+  This agrees with Kwan, Jacobsen et al. (Nature Chemistry 2018): most SNAr
+  reactions with Cl/Br leaving groups are concerted, and Meisenheimer
+  intermediates are a minimum only on strongly activated rings. That is
+  what the scans find (stepwise only for 2,4-dinitro).
+- **Benzoyl chloride + amine shows no tetrahedral intermediate.** Its TS
+  refinement failed, and the model has no base for the proton.
+
+**What the levels show.**
+- **Orderings.** Steric order (methyl < ethyl < isopropyl < neopentyl),
+  nitro activation (4-nitro < 3-nitro < H) and aryl substituents in
+  oxidative addition (NO2 < H < OMe) agree at every level where computed.
+  DFT keeps the SN2 series (83 < 93 < 102) and the nitro effect (101 vs
+  139).
+- **Where xTB is unreliable, and DFT corrects it:**
+  - Anionic SN2: xTB gives 38 for phenoxide + CH3Br, DFT 80.
+  - The Pd–arene precomplex: xTB binds it by about 115 kJ/mol, DFT has it
+    unbound (+44). The DFT oxidative-addition barrier is 62 against 16 at
+    xTB. Mayer orders at the TS: C–Br 0.52, Pd–Br 0.53, Pd–C 0.60, a
+    three-centre TS.
+- **Dinitro SNAr at DFT.** The xTB chloride-loss TS falls below the xTB
+  intermediate on the DFT surface, so DFT//xTB gives no barrier for that
+  step. The highest DFT point is the addition region (55 kJ/mol, with the
+  Meisenheimer complex at 52), but the xTB saddle for the addition did not
+  refine (soft −44 cm⁻¹ mode). Settling it needs a TS search at the DFT
+  level.
+- **Amide (acetyl chloride).** The IRC from the first saddle stays in the
+  adduct basin, so the amine addition is barrierless and the reactant
+  complex is the tetrahedral-type adduct. Chloride loss costs about 2 kJ/mol
+  at DFT.
+
+**SAPT0 along the approach** (gas phase, kJ/mol, closest frame before the
+bond forms):
+
+| Reaction | Distance (Å) | Electrostatics | Exchange | Induction | Dispersion | Total |
+|---|---|---|---|---|---|---|
+| Me2NH + CH3Br | 2.42 | −66 | +131 | −21 | −26 | +18 |
+| PhO− + CH3Br | 2.43 | −78 | +90 | −35 | −20 | −43 |
+| Me2NH + 4-nitro-PhCl | 2.81 | −34 | +69 | −9 | −34 | −7 |
+| MeNH2 + acetyl chloride | 2.81 | −41 | +46 | −8 | −16 | −19 |
+
+- Electrostatics is the largest attraction in all four.
+- The phenoxide adds strong induction (an anion polarising the substrate)
+  and stays bound all the way in. The neutral amine with CH3Br turns
+  repulsive at about 2.5 Å, where exchange overtakes everything, and that's
+  where bonds start to change.
+- For SNAr, dispersion equals electrostatics from 3.2 to 2.8 Å: the amine
+  stacks over the π system before electrostatics takes over.
+
+## Limits and next steps
+
+- **Absolute barriers are not yet validated.** The checks are orderings and
+  mechanism types. A curated list of experimental ΔG‡ values (Menshutkin,
+  Williamson and SNAr kinetics) is needed. The Psi4 CCSD(T) reference
+  energies agreed for the remaining reactions are not run yet.
+- **DFT is single points on xTB geometries.** Where the xTB and DFT surfaces
+  differ (dinitro SNAr), that gives no barrier. Next: Sella TS searches with
+  PySCF forces for such cases.
+- **Solvation is IEF-PCM, not SMD** (SMD isn't in the conda-forge PySCF
+  build). SAPT is gas phase.
+- **DFT runs locally in WSL**, not yet on the runner pool. The longest
+  point (Pd) takes 25 min, so pool jobs (OSP-COMPUTE-08) are the next speed
+  step.
+- **No explicit proton transfer, base or solvent molecules.** This affects
+  amide coupling and leaves amine products as ammonium salts. M3 adds
+  explicit molecules and, optionally, CP2K dynamics.
+- **One conformer per reactant.** CREST is installed, but the benchmark
+  molecules have no flexible chains; conformers matter for real substrates.
+- **Suzuki covers oxidative addition only.** Transmetalation and reductive
+  elimination come in M3. The knowledge base still has no Pd coupling
+  source.

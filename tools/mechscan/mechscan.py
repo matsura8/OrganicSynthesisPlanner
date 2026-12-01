@@ -34,15 +34,14 @@ def show(r):
               f"formed {s['formed']}, broken {s['broken']}, partial {s['partial_bonds_at_ts']}")
 
 
-def evaluate(results):
+def evaluate(results, barrier=lambda r: r.get("mechanism", {}).get("overall_barrier_kj")):
     out = []
     for ex in refs.EXPECT:
         row = {"id": ex["id"], "claim": ex["claim"], "kind": ex["kind"], "citation": refs.cite(ex)}
         checks = []
         if ex["kind"] == "order":
             for a, b in ex["pairs"]:
-                ba = results.get(a, {}).get("mechanism", {}).get("overall_barrier_kj")
-                bb = results.get(b, {}).get("mechanism", {}).get("overall_barrier_kj")
+                ba, bb = barrier(results.get(a, {})), barrier(results.get(b, {}))
                 ok = None if ba is None or bb is None else ba < bb
                 checks.append({"lower": a, "higher": b, "barriers_kj": [ba, bb], "agrees": ok})
         else:
@@ -57,6 +56,77 @@ def evaluate(results):
     return out
 
 
+LEVELS = {
+    "scan": lambda r: r.get("mechanism", {}).get("overall_barrier_kj"),
+    "xtb_ts": lambda r: (r.get("refine") or {}).get("dG_span_kj"),
+    "dft": lambda r: (r.get("dft") or {}).get("dG_span_kj"),
+}
+
+
+def attach(rid, d, r):
+    """Add refine/dft/sapt results found in a reaction folder."""
+    for key, rel in (("refine", ("refine", "refine.json")), ("dft", ("dft", "dft.json")),
+                     ("sapt", ("sapt", "sapt.json"))):
+        p = os.path.join(d, rid, *rel)
+        if os.path.exists(p):
+            r[key] = json.load(open(p))
+    if "refine" in r:   # re-apply the current verification rules to saved data
+        import refine
+        ref = r["refine"]
+        r["refine"] = ref = refine.summarise(os.path.join(d, rid, "refine"), r["solvent"],
+                                             ref["separated"], ref["steps"])
+        if "dft" in r:
+            rel = r["dft"]["relative_to_separated"]
+            ok = [f"ts{n + 1}" for n, s in enumerate(ref["steps"])
+                  if s["status"] == "verified" and f"ts{n + 1}" in rel]
+            top = max(ok, key=lambda k: rel[k]["dG_kj"]) if ok else None
+            r["dft"]["dG_barrier_from_separated_kj"] = rel[top]["dG_kj"] if top else None
+            r["dft"]["verified_highest_ts"] = top
+            # Energetic span at the DFT level, over the states in path order.
+            order = ["reactant_complex"] + [x for n in range(len(ref["steps"]))
+                                            for x in (f"ts{n + 1}", f"intermediate{n + 1}")]
+            order.append("product_complex")
+            lowest, spans = 0.0, []
+            for k in order:
+                if k not in rel:
+                    continue
+                if k in ok:
+                    spans.append(rel[k]["dG_kj"] - lowest)
+                elif not k.startswith("ts"):
+                    lowest = min(lowest, rel[k]["dG_kj"])
+            span = round(max(spans), 1) if spans else None
+            if span is not None and span <= 0:
+                # The xTB saddle lies below an earlier state on the DFT surface:
+                # DFT//xTB does not give a barrier here (needs a DFT TS search).
+                r["dft"]["span_note"] = f"xTB TS below an earlier state at DFT ({span} kJ/mol)"
+                span = None
+            r["dft"]["dG_span_kj"] = span
+    return r
+
+
+def stage(rid, d, a):
+    """Run the requested M2 stages for one scanned reaction."""
+    import dft as dft_mod
+    import refine
+    import sapt as sapt_mod
+    path = os.path.join(d, rid)
+    want = lambda opt: opt and (opt == "all" or rid in opt.split(","))  # noqa: E731
+    for name, flag, fn in (("refine", a.refine, lambda: refine.refine(path, a.qc_threads)),
+                           ("dft", a.dft, lambda: dft_mod.run(path, a.qc_threads)),
+                           ("sapt", a.sapt, lambda: sapt_mod.run(path, a.qc_threads))):
+        if not want(flag) or (name == "dft" and not os.path.exists(
+                os.path.join(path, "refine", "refine.json"))):
+            continue
+        t0 = time.time()
+        try:
+            fn()
+            print(f"[{rid}] {name} done in {time.time() - t0:.0f} s")
+        except Exception as e:  # noqa: BLE001 - one failure must not stop the set
+            print(f"[{rid}] {name} FAILED: {type(e).__name__}: {e}")
+            traceback.print_exc()
+        sys.stdout.flush()
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -68,6 +138,10 @@ def main():
     b = sub.add_parser("bench")
     b.add_argument("--out", required=True)
     b.add_argument("--only")
+    b.add_argument("--skip-scan", action="store_true", help="reuse existing scans")
+    b.add_argument("--refine", help="'all' or reaction ids: TS optimisation, frequencies, IRC")
+    b.add_argument("--dft", help="'all' or reaction ids: PySCF single points (needs --refine)")
+    b.add_argument("--sapt", help="'all' or reaction ids: Psi4 SAPT0 along the approach")
     rp = sub.add_parser("report", help="score result.json files from one or more bench folders")
     rp.add_argument("dirs", nargs="+")
     rp.add_argument("--out", required=True)
@@ -75,6 +149,8 @@ def main():
         p.add_argument("--xtb", default=os.environ.get("OSP_XTB", "xtb"))
         p.add_argument("--threads", type=int, default=2)
         p.add_argument("--workers", type=int, default=4)
+        p.add_argument("--qc-threads", type=int, default=8)
+        p.add_argument("--orientations", type=int, default=1)
         p.add_argument("--json", action="store_true")
     a = ap.parse_args()
     if a.cmd == "report":
@@ -83,12 +159,13 @@ def main():
             for rid in refs.REACTIONS:
                 p = os.path.join(d, rid, "result.json")
                 if os.path.exists(p):
-                    results[rid] = json.load(open(p))
+                    results[rid] = attach(rid, d, json.load(open(p)))
         finish(results, a.out)
         return
     xtbio.XTB = a.xtb
     if a.cmd == "scan":
-        r = scan.run_reaction(a.cls, a.el, a.nu, a.out, a.threads, a.workers)
+        r = scan.run_reaction(a.cls, a.el, a.nu, a.out, a.threads, a.workers,
+                              orientations=a.orientations)
         print(json.dumps(r, indent=2)) if a.json else show(r)
         return
     os.makedirs(a.out, exist_ok=True)
@@ -97,12 +174,19 @@ def main():
     for rid in ids:
         cls, el, nu = refs.REACTIONS[rid]
         t0 = time.time()
+        res_path = os.path.join(a.out, rid, "result.json")
         try:
-            r = scan.run_reaction(cls, el, nu, os.path.join(a.out, rid), a.threads, a.workers)
-            r["seconds"] = round(time.time() - t0, 1)
-            results[rid] = r
-            print(f"[{rid}] {r['seconds']} s")
-            show(r)
+            if a.skip_scan and os.path.exists(res_path):
+                r = json.load(open(res_path))
+            else:
+                r = scan.run_reaction(cls, el, nu, os.path.join(a.out, rid), a.threads,
+                                      a.workers, orientations=a.orientations)
+                r["seconds"] = round(time.time() - t0, 1)
+                print(f"[{rid}] scan {r['seconds']} s")
+                show(r)
+            sys.stdout.flush()
+            stage(rid, a.out, a)
+            results[rid] = attach(rid, a.out, r)
         except Exception as e:  # noqa: BLE001 - one failure must not stop the set
             results[rid] = {"error": f"{type(e).__name__}: {e}"}
             print(f"[{rid}] FAILED: {e}")
@@ -112,20 +196,21 @@ def main():
 
 
 def finish(results, path):
-    report = {"results": results, "expectations": evaluate(results)}
+    report = {"results": results,
+              "expectations": {lv: evaluate(results, fn) for lv, fn in LEVELS.items()}}
     with open(path, "w", encoding="ascii") as f:
         json.dump(report, f, indent=2)
     for rid, r in results.items():
-        if "mechanism" in r:
-            m = r["mechanism"]
-            p = r.get("paths", {})
-            alt = ", ".join(f"{t} {v.get('overall_barrier_kj')}" for t, v in p.items())
-            print(f"{rid:9s} {m['verdict']:40s} barrier {m['overall_barrier_kj']:>7} "
-                  f"({r.get('path')}; {alt})")
-    for row in report["expectations"]:
-        c = row["citation"]
-        src = f"{c.get('title')} p{c.get('pdf_page')}" if c["status"] == "found" else c["status"]
-        print(f"{row['id']}: {row['agreed']}/{row['checked']} agree  [{src}]")
+        if "mechanism" not in r:
+            continue
+        ref = r.get("refine") or {}
+        ver = "/".join(ref.get("step_status", [])) or "-"
+        lv = "  ".join(f"{k}={fn(r)}" for k, fn in LEVELS.items())
+        print(f"{rid:9s} {r['mechanism']['verdict'][:34]:34s} {lv}  TS {ver}")
+    for lv, rows in report["expectations"].items():
+        for row in rows:
+            if row["checked"]:
+                print(f"[{lv}] {row['id']}: {row['agreed']}/{row['checked']} agree")
 
 
 if __name__ == "__main__":

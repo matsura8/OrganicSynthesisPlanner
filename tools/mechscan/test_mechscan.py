@@ -90,5 +90,76 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual(analyze.mechanism(prof, SYM)["verdict"], "no bond change along the scan")
 
 
+VIB = """$vibrational spectrum
+#  mode    symmetry     wave number   IR intensity    selection rules
+#                        cm**(-1)      (km*mol^-1)        IR     RAMAN
+     1                    -0.00         0.00000          -       -
+     2                     0.00         0.00000          -       -
+     7        a        -469.46         10.0000         YES     YES
+     8        a          95.10          1.0000         YES     YES
+     9        a        1200.50          3.0000         YES     YES
+$end
+"""
+HESS_OUT = """
+          | TOTAL ENERGY              -20.123456789000 Eh   |
+          | TOTAL FREE ENERGY         -20.050000000000 Eh   |
+ :: G(RRHO) contrib.               0.073456789000 Eh   ::
+"""
+GRAD = """$grad
+  cycle =      1    SCF energy =   -20.12345678900   |dE/xyz| =  0.012345
+    0.00000000000000      0.00000000000000      0.00000000000000      n
+    1.80000000000000      0.00000000000000      0.00000000000000      h
+   1.0000000000000D-02   0.0000000000000D+00  -2.0000000000000D-03
+  -1.0000000000000D-02   0.0000000000000D+00   2.0000000000000D-03
+$end
+"""
+
+
+class RefineParseTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            import ase  # noqa: F401
+            import sella  # noqa: F401
+        except ImportError:
+            self.skipTest("ASE/Sella not installed (run in the osp-mech environment)")
+
+    def test_hessian_output(self):
+        import refine
+        r = refine.parse_hess(HESS_OUT, VIB)
+        self.assertEqual(r["freqs_cm1"], [-469.46, 95.10, 1200.50])
+        self.assertEqual(r["imaginary_cm1"], [-469.46])
+        self.assertAlmostEqual(r["energy_eh"], -20.123456789)
+        self.assertAlmostEqual(r["free_energy_eh"], -20.05)
+        self.assertAlmostEqual(r["g_rrho_eh"], 0.073456789)
+
+    def test_status_and_energetic_span(self):
+        import tempfile
+        import refine
+
+        def step(dg_sep, dg_bar, imag, connects, r_bonds, p_bonds, formed, broken):
+            return {"ts": {"imaginary_cm1": imag}, "converged": True, "irc_connects": connects,
+                    "dG_from_separated_kj": dg_sep, "dG_barrier_kj": dg_bar,
+                    "reactant_side": {"bonds": r_bonds}, "product_side": {"bonds": p_bonds},
+                    "formed": formed, "broken": broken}
+        # Step 1: barrierless addition (both IRC ends bonded). Intermediate at
+        # -40; step 2 TS at -20 from separated, 20 above the intermediate.
+        s1 = step(5.0, 2.0, [-30.0], False, {"C-N": True}, {"C-N": True}, ["C-N"], [])
+        s2 = step(-20.0, 20.0, [-300.0, -25.0], True, {"C-Cl": True}, {"C-Cl": False}, [], ["C-Cl"])
+        res = refine.summarise(tempfile.mkdtemp(), "dmso", {}, [s1, s2])
+        self.assertEqual(res["step_status"], ["barrierless", "verified"])
+        self.assertEqual(res["dG_span_kj"], 20.0)
+        self.assertEqual(res["highest_dG_from_separated_kj"], -20.0)
+        self.assertTrue(res["all_verified"])
+        bad = step(30.0, 30.0, [-300.0, -120.0], True, {}, {}, ["C-N"], [])
+        self.assertEqual(refine.status(bad), "failed")
+
+    def test_gradient_file(self):
+        import xtbase
+        g = xtbase.parse_gradient(GRAD, 2)
+        self.assertEqual(g.shape, (2, 3))
+        self.assertAlmostEqual(g[0, 0], 0.01)
+        self.assertAlmostEqual(g[1, 2], 0.002)
+
+
 if __name__ == "__main__":
     unittest.main()

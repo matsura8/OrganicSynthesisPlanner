@@ -1,0 +1,266 @@
+
+Host: Apache
+
+Timers On : Tue Dec  1 08:26:07 2026
+Timers Off: Tue Dec  1 08:28:31 2026
+
+Wall Time:      143.56 seconds
+
+                                                       Time (seconds)
+Module                                       User      System        Wall        Calls
+SAPT: Dimer SCF                     :    224.750u     40.283s     28.027w      4 calls
+DFH: sparsity prep                  :     13.033u      1.017s      8.475w     12 calls
+Libint2ERI::Libint2ERI              :    101.533u     10.617s     46.237w    264 calls
+DFH: initialize()                   :    219.917u     45.017s     24.607w     12 calls
+DFH: AO Construction                :     83.767u      6.800s      7.143w     12 calls
+DFH: AO-Met. Contraction            :     43.483u      9.550s      4.003w     12 calls
+HF: Form core H                     :     13.650u      1.383s      1.201w     12 calls
+HF: Form S/X                        :      1.783u      0.183s      0.145w     12 calls
+HF: Guess                           :     91.033u     25.167s     12.107w     12 calls
+SAD Guess                           :     90.250u     25.067s     12.041w     12 calls
+HF: Form G                          :     95.683u      7.467s      7.868w    137 calls
+JK: D                               :      0.650u      0.100s      0.058w    137 calls
+JK: USO2AO                          :      0.033u      0.000s      0.002w    137 calls
+JK: JK                              :     94.200u      7.267s      7.737w    137 calls
+DFH: compute_JK()                   :     94.050u      7.250s      7.727w    137 calls
+DFH: Grabbing AOs                   :      0.000u      0.000s      0.001w    137 calls
+DFH: compute_J                      :     18.733u      0.833s      1.507w    137 calls
+DFH: compute_K                      :     69.033u      5.317s      5.659w    137 calls
+JK: AO2USO                          :      0.000u      0.017s      0.001w    137 calls
+HF: Form F                          :      3.067u      0.483s      0.259w    137 calls
+HF: Form D                          :      0.300u      0.017s      0.024w    137 calls
+HF: DIIS                            :     34.700u      4.517s      3.619w    125 calls
+HF: Form C                          :     18.783u      2.150s      1.574w    125 calls
+SAPT: Monomer A SCF                 :    193.933u     34.183s     24.729w      4 calls
+SAPT: Monomer B SCF                 :    162.000u     23.883s     19.578w      4 calls
+OO DF Integrals                     :     95.500u      9.417s     23.699w      4 calls
+Elst10                              :      0.000u      0.000s      0.000w      4 calls
+Exch10                              :      0.750u      0.083s      0.072w      4 calls
+Exch10 S^2                          :      0.550u      0.100s      0.045w      4 calls
+SAPT0: DF Integrals                 :    112.917u     12.433s     26.575w      4 calls
+SAPT0: W Integrals                  :      0.367u      0.117s      0.046w      4 calls
+SAPT0: Ind20                        :     38.900u      5.333s      3.345w      4 calls
+SAPT0: Exch-Ind20                   :      4.500u      0.817s      0.413w      4 calls
+SAPT0: Exch-Disp20 N^5              :     27.317u      4.083s      2.533w      4 calls
+SAPT0: Exch-Disp20 N^4              :    100.417u     11.300s      8.678w      4 calls
+
+--------------------------------------------------------------------------------------
+SAPT: Dimer SCF                     :    224.750u     40.283s     28.027w      4 calls
+| DFH: sparsity prep                :      4.217u      0.450s      2.838w      4 calls
+| | Libint2ERI::Libint2ERI          :      2.767u      0.450s      1.971w      4 calls
+| DFH: initialize()                 :     74.167u     15.867s      8.379w      4 calls
+| | Libint2ERI::Libint2ERI          :     11.183u      1.000s      2.166w     36 calls
+| | DFH: AO Construction            :     28.583u      2.467s      2.457w      4 calls
+| | DFH: AO-Met. Contraction        :     13.500u      3.167s      1.259w      4 calls
+| HF: Form core H                   :      5.200u      0.600s      0.456w      4 calls
+| HF: Form S/X                      :      0.617u      0.033s      0.050w      4 calls
+| HF: Guess                         :     44.567u     13.367s      6.012w      4 calls
+| | SAD Guess                       :     44.267u     13.350s      5.989w      4 calls
+| HF: Form G                        :     48.000u      4.183s      4.005w     50 calls
+| | JK: D                           :      0.167u      0.017s      0.012w     50 calls
+| | JK: USO2AO                      :      0.000u      0.000s      0.001w     50 calls
+| | JK: JK                          :     47.517u      4.150s      3.959w     50 calls
+| | | DFH: compute_JK()             :     47.450u      4.133s      3.956w     50 calls
+| | | | DFH: Grabbing AOs           :      0.000u      0.000s      0.000w     50 calls
+| | | | DFH: compute_J              :      7.250u      0.383s      0.587w     50 calls
+| | | | DFH: compute_K              :     35.883u      3.017s      2.963w     50 calls
+| | JK: AO2USO                      :      0.000u      0.000s      0.000w     50 calls
+| HF: Form F                        :      1.683u      0.267s      0.147w     50 calls
+| HF: Form D                        :      0.167u      0.017s      0.013w     50 calls
+| HF: DIIS                          :     14.200u      1.783s      1.819w     46 calls
+| HF: Form C                        :      6.450u      0.700s      0.534w     46 calls
+SAPT: Monomer A SCF                 :    193.933u     34.183s     24.729w      4 calls
+| DFH: sparsity prep                :      4.467u      0.300s      2.864w      4 calls
+| | Libint2ERI::Libint2ERI          :      3.017u      0.300s      2.001w      4 calls
+| DFH: initialize()                 :     73.317u     14.800s      8.190w      4 calls
+| | Libint2ERI::Libint2ERI          :     11.283u      1.167s      2.179w     36 calls
+| | DFH: AO Construction            :     27.550u      2.233s      2.348w      4 calls
+| | DFH: AO-Met. Contraction        :     15.117u      3.200s      1.383w      4 calls
+| HF: Form core H                   :      3.667u      0.300s      0.321w      4 calls
+| HF: Form S/X                      :      0.583u      0.067s      0.047w      4 calls
+| HF: Guess                         :     34.100u     10.450s      5.047w      4 calls
+| | SAD Guess                       :     33.850u     10.400s      5.025w      4 calls
+| HF: Form G                        :     27.317u      1.883s      2.206w     43 calls
+| | JK: D                           :      0.233u      0.033s      0.022w     43 calls
+| | JK: USO2AO                      :      0.000u      0.000s      0.001w     43 calls
+| | JK: JK                          :     26.833u      1.800s      2.168w     43 calls
+| | | DFH: compute_JK()             :     26.800u      1.800s      2.165w     43 calls
+| | | | DFH: Grabbing AOs           :      0.000u      0.000s      0.000w     43 calls
+| | | | DFH: compute_J              :      5.783u      0.300s      0.470w     43 calls
+| | | | DFH: compute_K              :     20.033u      1.367s      1.619w     43 calls
+| | JK: AO2USO                      :      0.000u      0.017s      0.000w     43 calls
+| HF: Form F                        :      0.567u      0.100s      0.044w     43 calls
+| HF: Form D                        :      0.083u      0.000s      0.004w     43 calls
+| HF: DIIS                          :     11.483u      1.600s      1.030w     39 calls
+| HF: Form C                        :      5.783u      0.717s      0.490w     39 calls
+SAPT: Monomer B SCF                 :    162.000u     23.883s     19.578w      4 calls
+| DFH: sparsity prep                :      4.350u      0.267s      2.772w      4 calls
+| | Libint2ERI::Libint2ERI          :      2.900u      0.267s      1.874w      4 calls
+| DFH: initialize()                 :     72.433u     14.350s      8.037w      4 calls
+| | Libint2ERI::Libint2ERI          :     11.117u      1.033s      2.121w     36 calls
+| | DFH: AO Construction            :     27.633u      2.100s      2.338w      4 calls
+| | DFH: AO-Met. Contraction        :     14.867u      3.183s      1.362w      4 calls
+| HF: Form core H                   :      4.783u      0.483s      0.423w      4 calls
+| HF: Form S/X                      :      0.583u      0.083s      0.048w      4 calls
+| HF: Guess                         :     12.367u      1.350s      1.048w      4 calls
+| | SAD Guess                       :     12.133u      1.317s      1.027w      4 calls
+| HF: Form G                        :     20.367u      1.400s      1.657w     44 calls
+| | JK: D                           :      0.250u      0.050s      0.023w     44 calls
+| | JK: USO2AO                      :      0.033u      0.000s      0.001w     44 calls
+| | JK: JK                          :     19.850u      1.317s      1.610w     44 calls
+| | | DFH: compute_JK()             :     19.800u      1.317s      1.606w     44 calls
+| | | | DFH: Grabbing AOs           :      0.000u      0.000s      0.000w     44 calls
+| | | | DFH: compute_J              :      5.700u      0.150s      0.450w     44 calls
+| | | | DFH: compute_K              :     13.117u      0.933s      1.076w     44 calls
+| | JK: AO2USO                      :      0.000u      0.000s      0.000w     44 calls
+| HF: Form F                        :      0.817u      0.117s      0.068w     44 calls
+| HF: Form D                        :      0.050u      0.000s      0.007w     44 calls
+| HF: DIIS                          :      9.017u      1.133s      0.771w     40 calls
+| HF: Form C                        :      6.550u      0.733s      0.550w     40 calls
+OO DF Integrals                     :     95.500u      9.417s     23.699w      4 calls
+| Libint2ERI::Libint2ERI            :     28.450u      3.467s     16.738w     72 calls
+Elst10                              :      0.000u      0.000s      0.000w      4 calls
+Exch10                              :      0.750u      0.083s      0.072w      4 calls
+Exch10 S^2                          :      0.550u      0.100s      0.045w      4 calls
+SAPT0: DF Integrals                 :    112.917u     12.433s     26.575w      4 calls
+| Libint2ERI::Libint2ERI            :     30.817u      2.933s     17.188w     72 calls
+SAPT0: W Integrals                  :      0.367u      0.117s      0.046w      4 calls
+SAPT0: Ind20                        :     38.900u      5.333s      3.345w      4 calls
+SAPT0: Exch-Ind20                   :      4.500u      0.817s      0.413w      4 calls
+SAPT0: Exch-Disp20 N^5              :     27.317u      4.083s      2.533w      4 calls
+SAPT0: Exch-Disp20 N^4              :    100.417u     11.300s      8.678w      4 calls
+
+**************************************************************************************
+
+Host: Apache
+
+Timers On : Tue Dec  1 09:28:34 2026
+Timers Off: Tue Dec  1 16:07:58 2026
+
+Wall Time:    23963.66 seconds
+
+                                                       Time (seconds)
+Module                                       User      System        Wall        Calls
+SAPT: Dimer SCF                     :   3221.950u    371.150s    339.254w     24 calls
+DFH: sparsity prep                  :     86.417u      3.283s     53.989w     72 calls
+Libint2ERI::Libint2ERI              :    633.417u     48.133s    288.743w   1584 calls
+DFH: initialize()                   :   3001.983u    389.050s    307.073w     72 calls
+DFH: AO Construction                :   1180.800u     80.917s    101.651w     72 calls
+DFH: AO-Met. Contraction            :   1155.367u    179.450s    102.862w     72 calls
+HF: Form core H                     :    109.433u      8.567s      9.143w     72 calls
+HF: Form S/X                        :     28.033u      2.917s      2.360w     72 calls
+HF: Guess                           :    673.433u    125.217s     72.272w     72 calls
+SAD Guess                           :    666.517u    124.150s     71.679w     72 calls
+HF: Form G                          :   2593.433u    189.883s    228.004w    914 calls
+JK: D                               :      7.417u      1.183s      0.703w    914 calls
+JK: USO2AO                          :      0.250u      0.033s      0.018w    914 calls
+JK: JK                              :   2576.883u    187.833s    226.499w    914 calls
+DFH: compute_JK()                   :   2575.017u    187.667s    226.352w    914 calls
+DFH: Grabbing AOs                   :      0.250u      0.017s      0.014w    914 calls
+DFH: compute_J                      :    279.833u      7.317s     21.720w    914 calls
+DFH: compute_K                      :   1976.383u    104.433s    167.525w    914 calls
+JK: AO2USO                          :      0.050u      0.000s      0.007w    914 calls
+HF: Form F                          :     32.167u      4.517s      2.819w    914 calls
+HF: Form D                          :      5.217u      0.817s      0.470w    914 calls
+HF: DIIS                            :    339.367u     47.167s     29.417w    842 calls
+HF: Form C                          :    349.850u     38.700s     29.456w    842 calls
+SAPT: Monomer A SCF                 :   2547.383u    287.717s    269.797w     24 calls
+SAPT: Monomer B SCF                 :   2111.517u    233.150s    223.720w     24 calls
+OO DF Integrals                     :   1145.900u     88.267s    198.682w     24 calls
+Elst10                              :      0.000u      0.000s      0.001w     24 calls
+Exch10                              :     10.733u      1.717s      0.994w     24 calls
+Exch10 S^2                          :      7.083u      1.483s      0.658w     24 calls
+SAPT0: DF Integrals                 :   2128.717u    209.350s    315.944w     24 calls
+SAPT0: W Integrals                  :      2.283u      0.667s      0.488w     24 calls
+SAPT0: Ind20                        :   1358.283u    265.783s    142.487w     24 calls
+SAPT0: Exch-Ind20                   :     60.067u     10.300s      5.346w     24 calls
+SAPT0: Exch-Disp20 N^5              :    449.033u     42.033s     42.417w     24 calls
+SAPT0: Exch-Disp20 N^4              :   1815.233u    169.517s    167.884w     24 calls
+
+--------------------------------------------------------------------------------------
+SAPT: Dimer SCF                     :   3221.950u    371.150s    339.254w     24 calls
+| DFH: sparsity prep                :     28.983u      1.300s     18.283w     24 calls
+| | Libint2ERI::Libint2ERI          :     18.750u      1.300s     12.102w     24 calls
+| DFH: initialize()                 :   1009.267u    133.167s    103.944w     24 calls
+| | Libint2ERI::Libint2ERI          :     66.433u      6.633s     14.629w    216 calls
+| | DFH: AO Construction            :    401.850u     25.517s     34.428w     24 calls
+| | DFH: AO-Met. Contraction        :    380.600u     62.283s     34.056w     24 calls
+| HF: Form core H                   :     37.950u      3.067s      3.182w     24 calls
+| HF: Form S/X                      :      8.783u      0.967s      0.748w     24 calls
+| HF: Guess                         :    280.283u     55.583s     31.375w     24 calls
+| | SAD Guess                       :    278.117u     55.133s     31.180w     24 calls
+| HF: Form G                        :   1369.683u    115.667s    125.831w    339 calls
+| | JK: D                           :      3.017u      0.500s      0.288w    339 calls
+| | JK: USO2AO                      :      0.183u      0.017s      0.006w    339 calls
+| | JK: JK                          :   1363.783u    114.917s    125.303w    339 calls
+| | | DFH: compute_JK()             :   1363.167u    114.833s    125.247w    339 calls
+| | | | DFH: Grabbing AOs           :      0.067u      0.000s      0.004w    339 calls
+| | | | DFH: compute_J              :    103.083u      2.750s      8.029w    339 calls
+| | | | DFH: compute_K              :   1002.083u     47.400s     86.098w    339 calls
+| | JK: AO2USO                      :      0.033u      0.000s      0.003w    339 calls
+| HF: Form F                        :     10.883u      1.700s      1.007w    339 calls
+| HF: Form D                        :      2.067u      0.367s      0.186w    339 calls
+| HF: DIIS                          :    131.350u     18.250s     11.349w    315 calls
+| HF: Form C                        :    136.367u     14.983s     11.466w    315 calls
+SAPT: Monomer A SCF                 :   2547.383u    287.717s    269.797w     24 calls
+| DFH: sparsity prep                :     28.567u      0.983s     17.747w     24 calls
+| | Libint2ERI::Libint2ERI          :     18.750u      0.983s     11.840w     24 calls
+| DFH: initialize()                 :    983.517u    126.950s    100.051w     24 calls
+| | Libint2ERI::Libint2ERI          :     67.383u      6.950s     14.040w    216 calls
+| | DFH: AO Construction            :    380.350u     26.533s     32.616w     24 calls
+| | DFH: AO-Met. Contraction        :    384.467u     57.967s     34.062w     24 calls
+| HF: Form core H                   :     34.667u      2.650s      2.891w     24 calls
+| HF: Form S/X                      :      8.133u      0.667s      0.671w     24 calls
+| HF: Guess                         :    266.967u     54.517s     30.261w     24 calls
+| | SAD Guess                       :    264.717u     54.200s     30.065w     24 calls
+| HF: Form G                        :    756.233u     43.550s     64.502w    293 calls
+| | JK: D                           :      2.400u      0.367s      0.219w    293 calls
+| | JK: USO2AO                      :      0.050u      0.017s      0.006w    293 calls
+| | JK: JK                          :    751.200u     42.967s     64.042w    293 calls
+| | | DFH: compute_JK()             :    750.617u     42.933s     63.990w    293 calls
+| | | | DFH: Grabbing AOs           :      0.100u      0.000s      0.007w    293 calls
+| | | | DFH: compute_J              :     92.983u      2.433s      7.216w    293 calls
+| | | | DFH: compute_K              :    624.617u     34.300s     53.236w    293 calls
+| | JK: AO2USO                      :      0.017u      0.000s      0.002w    293 calls
+| HF: Form F                        :     10.950u      1.317s      0.931w    293 calls
+| HF: Form D                        :      1.917u      0.267s      0.169w    293 calls
+| HF: DIIS                          :    109.250u     15.433s      9.486w    269 calls
+| HF: Form C                        :    118.650u     13.283s      9.999w    269 calls
+SAPT: Monomer B SCF                 :   2111.517u    233.150s    223.720w     24 calls
+| DFH: sparsity prep                :     28.867u      1.000s     17.959w     24 calls
+| | Libint2ERI::Libint2ERI          :     18.500u      1.000s     11.753w     24 calls
+| DFH: initialize()                 :   1009.200u    128.933s    103.078w     24 calls
+| | Libint2ERI::Libint2ERI          :     68.667u      7.050s     14.426w    216 calls
+| | DFH: AO Construction            :    398.600u     28.867s     34.607w     24 calls
+| | DFH: AO-Met. Contraction        :    390.300u     59.200s     34.743w     24 calls
+| HF: Form core H                   :     36.817u      2.850s      3.071w     24 calls
+| HF: Form S/X                      :     11.117u      1.283s      0.940w     24 calls
+| HF: Guess                         :    126.183u     15.117s     10.636w     24 calls
+| | SAD Guess                       :    123.683u     14.817s     10.433w     24 calls
+| HF: Form G                        :    467.517u     30.667s     37.671w    282 calls
+| | JK: D                           :      2.000u      0.317s      0.195w    282 calls
+| | JK: USO2AO                      :      0.017u      0.000s      0.006w    282 calls
+| | JK: JK                          :    461.900u     29.950s     37.155w    282 calls
+| | | DFH: compute_JK()             :    461.233u     29.900s     37.115w    282 calls
+| | | | DFH: Grabbing AOs           :      0.083u      0.017s      0.004w    282 calls
+| | | | DFH: compute_J              :     83.767u      2.133s      6.475w    282 calls
+| | | | DFH: compute_K              :    349.683u     22.733s     28.190w    282 calls
+| | JK: AO2USO                      :      0.000u      0.000s      0.002w    282 calls
+| HF: Form F                        :     10.333u      1.500s      0.882w    282 calls
+| HF: Form D                        :      1.233u      0.183s      0.114w    282 calls
+| HF: DIIS                          :     98.767u     13.483s      8.582w    258 calls
+| HF: Form C                        :     94.833u     10.433s      7.991w    258 calls
+OO DF Integrals                     :   1145.900u     88.267s    198.682w     24 calls
+| Libint2ERI::Libint2ERI            :    187.917u     12.633s    106.587w    432 calls
+Elst10                              :      0.000u      0.000s      0.001w     24 calls
+Exch10                              :     10.733u      1.717s      0.994w     24 calls
+Exch10 S^2                          :      7.083u      1.483s      0.658w     24 calls
+SAPT0: DF Integrals                 :   2128.717u    209.350s    315.944w     24 calls
+| Libint2ERI::Libint2ERI            :    187.017u     11.583s    103.367w    432 calls
+SAPT0: W Integrals                  :      2.283u      0.667s      0.488w     24 calls
+SAPT0: Ind20                        :   1358.283u    265.783s    142.487w     24 calls
+SAPT0: Exch-Ind20                   :     60.067u     10.300s      5.346w     24 calls
+SAPT0: Exch-Disp20 N^5              :    449.033u     42.033s     42.417w     24 calls
+SAPT0: Exch-Disp20 N^4              :   1815.233u    169.517s    167.884w     24 calls
+
+**************************************************************************************

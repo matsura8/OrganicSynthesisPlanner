@@ -159,7 +159,8 @@ def _peak(frames, mech):
         else max(f["e_kj"] for f in frames)
 
 
-def run_reaction(cls, el_smiles, nu_smiles, out, threads=2, workers=4, start=3.2):
+def run_reaction(cls, el_smiles, nu_smiles, out, threads=2, workers=4, start=3.2,
+                 orientations=1):
     m = build.MECH[cls]
     solvent = m["solvent"]
     shutil.rmtree(out, ignore_errors=True)
@@ -170,21 +171,25 @@ def run_reaction(cls, el_smiles, nu_smiles, out, threads=2, workers=4, start=3.2
                                      el["charge"], solvent, threads)
     e_nu, nu["xyz"] = xtbio.optimise(os.path.join(out, "nu"), nu["sym"], nu["xyz"],
                                      nu["charge"], solvent, threads)
-    c = build.place(cls, el, nu, start)
     e_sep = e_el + e_nu
-    paths = {}
-    for tag, fn in (("sequential", _sequential), ("synchronous", _synchronous)):
-        try:
-            g, st, inter = fn(os.path.join(out, tag), c, m, solvent, threads)
-            paths[tag] = _analyse(out, tag, c, nu["charge"], g, st, inter, e_sep, solvent,
-                                  threads, workers)
-        except RuntimeError as e:
-            paths[tag] = e
+    paths, placed = {}, {}
+    for v in range(orientations):
+        c = build.place(cls, el, nu, start, variant=v)
+        for name, fn in (("sequential", _sequential), ("synchronous", _synchronous)):
+            tag = name if orientations == 1 else f"o{v}_{name}"
+            placed[tag] = c
+            try:
+                g, st, inter = fn(os.path.join(out, tag), c, m, solvent, threads)
+                paths[tag] = _analyse(out, tag, c, nu["charge"], g, st, inter, e_sep, solvent,
+                                      threads, workers)
+            except RuntimeError as e:
+                paths[tag] = e
     ok = {t: p for t, p in paths.items() if not isinstance(p, Exception)}
     if not ok:
         raise RuntimeError("; ".join(f"{t}: {p}" for t, p in paths.items()))
     best = min(ok, key=lambda t: _peak(ok[t][0], ok[t][2]))
     frames, geoms, mech, info = ok[best]
+    c = placed[best]
     sym = c["sym"]
     _write(out, sym, frames, geoms)
     iN, iC, iL = c["nu_atom"], c["el_atom"], c["leaving"]
@@ -195,6 +200,9 @@ def run_reaction(cls, el_smiles, nu_smiles, out, threads=2, workers=4, start=3.2
         "method": f"GFN2-xTB relaxed scans, ALPB({solvent})",
         "atoms": {"nu": f"{sym[iN]}{iN + 1}", "el": f"{sym[iC]}{iC + 1}",
                   "leaving": f"{sym[iL]}{iL + 1}"},
+        "indices": {"nu": iN, "el": iC, "leaving": iL, "n_el": c["n_el"],
+                    "el_charge": el["charge"], "nu_charge": nu["charge"]},
+        "separated_eh": {"el": e_el, "nu": e_nu},
         "path": best,
         "paths": {t: ({"error": str(p)} if isinstance(p, Exception) else
                       {"verdict": p[2]["verdict"], "overall_barrier_kj": p[2]["overall_barrier_kj"],

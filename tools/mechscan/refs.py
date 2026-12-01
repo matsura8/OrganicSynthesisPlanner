@@ -92,9 +92,18 @@ def search(query, limit=3, timeout=60):
         return json.load(r)
 
 
+_CITED = {}
+
+
 def cite(expect):
     """Re-run the expectation's query; return the first hit from the named
     source as a citation, or a note saying why there is none."""
+    if expect["id"] not in _CITED:
+        _CITED[expect["id"]] = _cite(expect)
+    return _CITED[expect["id"]]
+
+
+def _cite(expect):
     try:
         hits = search(expect["query"], limit=5)["chemistry_texts"]["hits"]
     except Exception as e:  # noqa: BLE001 - offline is reported, not fatal

@@ -139,12 +139,20 @@ def _normal(x, i, nb):
     return _unit(n)
 
 
-def place(cls, el, nu, start=3.2):
+def place(cls, el, nu, start=3.2, variant=0):
     """Put the partner's reacting atom `start` A from the attack point, along
     the class's approach direction, with its lone pair (or open site) facing
-    the electrophile. Returns symbols, coordinates and atom indices."""
+    the electrophile. Returns symbols, coordinates and atom indices.
+
+    variant 0 is the least crowded spin about the approach axis. Higher
+    variants turn the partner by 120 degrees steps and, for attack on a
+    plane (ring, carbonyl, Pd above the ring), alternate between the two
+    faces: (face +, spin 0), (face -, spin 0), (face +, 120), ..."""
     x, ie, lg = el["xyz"], el["atom"], el["leaving"]
     kind = MECH[cls]["approach"]
+    two_faces = kind != "backside"
+    face = -1.0 if two_faces and variant % 2 else 1.0
+    turn = (variant // 2 if two_faces else variant) % 3
     anchor = x[ie]
     if kind == "backside":
         d = _unit(x[ie] - x[lg])
@@ -156,6 +164,8 @@ def place(cls, el, nu, start=3.2):
     else:  # side_on: above the C-X bond, perpendicular to the ring
         anchor = 0.5 * (x[ie] + x[lg])
         d = _normal(x, ie, el["nb"])
+    if kind != "backside":
+        d = d * face
     y, ia = nu["xyz"] - nu["xyz"][nu["atom"]], nu["atom"]
     lone = -sum(_unit(y[j]) for j in nu["nb"])
     if np.linalg.norm(lone) < 0.3:   # linear centre: use a perpendicular
@@ -163,12 +173,12 @@ def place(cls, el, nu, start=3.2):
         if np.linalg.norm(lone) < 1e-3:
             lone = np.cross(y[nu["nb"][0]], [0, 1.0, 0])
     y = y @ _rot(lone, -d).T
-    best = None
-    for k in range(12):   # spin about the approach axis; keep the least crowded
+    spins = []
+    for k in range(12):   # spin about the approach axis in 30 degree steps
         yk = y @ _axis_rot(d, k * math.pi / 6).T + anchor + start * d
-        dmin = min(np.linalg.norm(a - b) for a in yk for b in x)
-        if best is None or dmin > best[0]:
-            best = (dmin, yk)
+        spins.append((min(np.linalg.norm(a - b) for a in yk for b in x), yk))
+    s0 = max(range(12), key=lambda k: spins[k][0])   # least crowded
+    best = spins[(s0 + 4 * turn) % 12]
     n_el = len(el["sym"])
     return {"sym": el["sym"] + nu["sym"], "xyz": np.vstack([x, best[1]]),
             "el_atom": ie, "leaving": lg, "nu_atom": n_el + ia, "n_el": n_el,

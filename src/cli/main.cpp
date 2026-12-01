@@ -1365,6 +1365,7 @@ int run_runner_cli(int argc, char** argv, int& i, const char* exe0) {
     // OSP-COMPUTE-07: parallel slots share the threads.
     cfg.slots = std::atoi(slots.c_str());
     const int eff_slots = cfg.slots > 0 ? cfg.slots : std::clamp(nthreads / 4, 1, 8);
+    cfg.slots = eff_slots;   // the runner must use the same split
     nthreads = std::max(1, nthreads / eff_slots);
     cfg.xtb = xtb_options("", "", nthreads);
     cfg.tblite.program = osp::locate_tblite({}, cfg.xtb.xtb_path).value_or("");

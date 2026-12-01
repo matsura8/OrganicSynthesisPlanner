@@ -527,10 +527,26 @@ EngineRun make_xtbprops_engine_run(const XtbRunnerOptions& opt) {
         else if (solvent != "gas") return refuse("solvent '" + req.solvent_model + "' is not supported for xtbprops");
         const std::string gfn = lower(req.method) == "gfn1" ? "1" : "2";
         const fs::path root = opt.scratch_root.empty() ? fs::temp_directory_path() : fs::path(opt.scratch_root);
-        double wall = 0.0;
+        // Validate everything before starting any xtb process.
+        std::vector<std::size_t> atoms(req.species_ids.size(), 0);
         for (std::size_t k = 0; k < req.species_ids.size(); ++k) {
             const std::string why_v = validate_worker_xyz(req.structures[k]);
             if (!why_v.empty()) return refuse(req.species_ids[k] + ": " + why_v);
+            atoms[k] = static_cast<std::size_t>(
+                std::stoul(trim(req.structures[k].substr(0, req.structures[k].find('\n')))));
+        }
+        // Each structure is small, so xtb runs single-threaded and the job's
+        // thread budget runs that many structures at once: far faster than
+        // one structure at a time with OpenMP threads, and never oversubscribes.
+        struct One {
+            std::string props, why;
+            double e_eh = 0.0;
+            bool ran = false;
+        };
+        std::vector<One> res(req.species_ids.size());
+        auto compute_one = [&](std::size_t k) {
+            One& r = res[k];
+            r.ran = true;
             std::error_code ec;
             const fs::path dir = root / ("props-" + random_token(16));
             fs::create_directories(dir, ec);
@@ -538,8 +554,6 @@ EngineRun make_xtbprops_engine_run(const XtbRunnerOptions& opt) {
                 std::ofstream f(dir / "input.xyz", std::ios::binary);
                 f << req.structures[k];
             }
-            const std::size_t n_atoms = static_cast<std::size_t>(std::stoul(trim(req.structures[k].substr(
-                0, req.structures[k].find('\n')))));
             auto run = [&](std::vector<std::string> args, const std::string& tag) {
                 ProcessSpec spec;
                 spec.executable = opt.xtb_path;
@@ -552,11 +566,9 @@ EngineRun make_xtbprops_engine_run(const XtbRunnerOptions& opt) {
                 spec.stdout_path = (dir / (tag + ".out")).string();
                 spec.stderr_path = (dir / (tag + ".err")).string();
                 spec.timeout_ms = std::max(opt.timeout_ms, 900000LL);
-                spec.env = {{"OMP_NUM_THREADS", std::to_string(std::max(1, opt.threads))},
-                            {"MKL_NUM_THREADS", std::to_string(std::max(1, opt.threads))},
-                            {"OMP_STACKSIZE", "1G"}};
+                spec.env = {{"OMP_NUM_THREADS", "1"}, {"MKL_NUM_THREADS", "1"},
+                            {"OPENBLAS_NUM_THREADS", "1"}, {"OMP_STACKSIZE", "1G"}};
                 const auto o = run_process(spec);
-                wall += o.wall_seconds;
                 return o.started && !o.timed_out && o.exit_code == 0;
             };
             auto slurp = [](const fs::path& p) {
@@ -567,31 +579,54 @@ EngineRun make_xtbprops_engine_run(const XtbRunnerOptions& opt) {
             };
             std::string geom = "input.xyz";
             bool ok = true;
-            if (n_atoms > 1) {
+            if (atoms[k] > 1) {
                 ok = run({"input.xyz", "--opt", "normal"}, "opt") && fs::exists(dir / "xtbopt.xyz", ec);
                 geom = "xtbopt.xyz";
             }
-            std::string props, why;
-            double e_eh = 0.0;
             if (ok && run({geom, "--vfukui"}, "sp")) {
-                if (auto p = parse_xtbprops_output(slurp(dir / "sp.out"), slurp(dir / "charges"), n_atoms, e_eh, why))
-                    props = *p;
+                if (auto p = parse_xtbprops_output(slurp(dir / "sp.out"), slurp(dir / "charges"), atoms[k], r.e_eh,
+                                                   r.why))
+                    r.props = *p;
             } else {
-                why = ok ? "xtb single point failed" : "xtb optimisation failed";
+                r.why = ok ? "xtb single point failed" : "xtb optimisation failed";
             }
             if (!opt.keep_scratch) fs::remove_all(dir, ec);
-            if (props.empty()) {
+        };
+        const auto t0 = std::chrono::steady_clock::now();
+        {
+            const std::size_t n = req.species_ids.size();
+            const std::size_t width = std::min<std::size_t>(n, static_cast<std::size_t>(std::max(1, opt.threads)));
+            std::atomic<std::size_t> next{0};
+            std::atomic<bool> failed{false};
+            auto worker = [&] {
+                for (std::size_t k; !failed && (k = next++) < n;) {
+                    compute_one(k);
+                    if (res[k].props.empty()) failed = true;
+                }
+            };
+            std::vector<std::thread> pool;
+            for (std::size_t t = 1; t < width; ++t) pool.emplace_back(worker);
+            worker();
+            for (auto& th : pool) th.join();
+        }
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        for (std::size_t k = 0; k < req.species_ids.size(); ++k) {
+            if (res[k].props.empty()) {
+                // A failure stops the job; later structures may not have run.
+                if (!res[k].ran) continue;
                 out.status = CalcStatus::Failed;
-                out.detail = "xtbprops failed for " + req.species_ids[k] + ": " + why;
+                out.detail = "xtbprops failed for " + req.species_ids[k] + ": " +
+                             (res[k].why.empty() ? std::string("no result") : res[k].why);
+                out.energies.clear();
                 out.wall_seconds = wall;
                 return out;
             }
             CalcEnergy en;
             en.species_id = req.species_ids[k];
-            en.energy_kj_per_mol.value = e_eh * kHartreeToKj;
+            en.energy_kj_per_mol.value = res[k].e_eh * kHartreeToKj;
             en.energy_kj_per_mol.source = "engine:xtb";
             en.convergence = "scf-converged";
-            en.properties = std::move(props);
+            en.properties = std::move(res[k].props);
             out.energies.push_back(std::move(en));
         }
         out.status = CalcStatus::Completed;

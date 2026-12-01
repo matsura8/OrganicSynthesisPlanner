@@ -26,10 +26,12 @@ import argparse
 import hashlib
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from multiprocessing import Pool
 
@@ -183,21 +185,47 @@ def run_pool(todo, args):
     still need a local calculation."""
     host, _, port = args.pool.rpartition(":")
     cli = args.osp_cli
-    with Pool(args.workers) as pool:
-        prepared = pool.map(_prepare, todo, chunksize=8)
-    local = [s for s, lab, _, _ in prepared if lab is None]
-    ready = [(s, lab, xyz, nh) for s, lab, xyz, nh in prepared if lab is not None]
-    batches = [ready[i:i + args.batch] for i in range(0, len(ready), args.batch)]
+    # 3D structures are embedded locally in the background while finished
+    # batches already go out to the pool.
+    prepared = queue.Queue()
+
+    def prepare_all():
+        try:
+            with Pool(args.workers) as pool:
+                for item in pool.imap_unordered(_prepare, todo, chunksize=8):
+                    prepared.put(item)
+        finally:
+            prepared.put(None)
+
+    feeder = threading.Thread(target=prepare_all, daemon=True)
+    feeder.start()
+    local, ready, pending, flying = [], [], [], {}
+    embedding = True
+    n_batches = done_n = failed_n = 0
     stamp = time.strftime("%H%M%S")
     work = tempfile.mkdtemp(prefix="osp-rxnpool-")
-    pending = list(enumerate(batches))
-    flying = {}
-    done_n = failed_n = 0
     t0 = time.time()
-    print(f"pool: {len(ready)} molecules in {len(batches)} batches of up to {args.batch} "
-          f"via {args.pool}", flush=True)
+    print(f"pool: {len(todo)} molecules in batches of up to {args.batch} via {args.pool}, "
+          f"embedded locally as they go", flush=True)
     try:
-        while pending or flying:
+        while embedding or ready or pending or flying:
+            while embedding and len(ready) < args.batch:
+                try:
+                    item = prepared.get(timeout=0.05 if (pending or flying) else 2)
+                except queue.Empty:
+                    break
+                if item is None:
+                    embedding = False
+                    break
+                smi, lab, xyz, nh = item
+                if lab is None:
+                    local.append(smi)
+                else:
+                    ready.append((smi, lab, xyz, nh))
+            while len(ready) >= args.batch or (ready and not embedding):
+                pending.append((n_batches, ready[:args.batch]))
+                ready = ready[args.batch:]
+                n_batches += 1
             while pending and len(flying) < args.in_flight:
                 k, batch = pending.pop(0)
                 job = f"rxp-{stamp}-{k}"
@@ -215,7 +243,11 @@ def run_pool(todo, args):
                     local += [s for s, *_ in batch]
                     continue
                 flying[job] = (batch, time.time())
-            time.sleep(3)
+            if not flying:
+                if pending:               # coordinator full: wait before retrying
+                    time.sleep(2)
+                continue
+            time.sleep(2)
             for job in list(flying):
                 batch, started = flying[job]
                 p = subprocess.run([cli, "--worker-result", host, port, job], capture_output=True,
@@ -232,7 +264,10 @@ def run_pool(todo, args):
                 for smi, lab, _, nh in batch:
                     r = got.get(lab)
                     if r and r.get("properties"):
-                        _write_record(args.cache, smi, nh, r["properties"], secs, "pool:" + res.get("ran", ""))
+                        # The part id is "<job>.<runner>.<n>": record the runner itself.
+                        part = r.get("part", "")
+                        who = part[len(job) + 1:].rsplit(".", 1)[0] if part.startswith(job + ".") else ""
+                        _write_record(args.cache, smi, nh, r["properties"], secs, "pool:" + (who or "?"))
                         done_n += 1
                     else:
                         local.append(smi)

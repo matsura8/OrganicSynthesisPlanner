@@ -49,6 +49,14 @@ shown in **Servers → Computation server → Runner pool** and by
 - **Per engine:** speed is measured separately for each engine, because a
   PySCF species takes far longer than a tblite one. A PySCF batch is
   divided by PySCF timings, and a tblite batch by tblite timings.
+- **Restarts:** a runner that rejoins with other capabilities (new slots,
+  threads or build) is measured afresh. Every runner also gets at least
+  one item of any batch with two or more items per runner, so a runner
+  whose measurement is stale or pessimistic keeps being measured.
+- **Result uploads:** a runner retries a result upload when the transport
+  fails (for example a connect timeout on a busy coordinator), with
+  backoff, for about 30 s. Otherwise the part would stay leased until its
+  15-minute lease expired.
 
 **Divided jobs**
 - **How to submit:** tick *Divide across pool* in the Jobs panel, or run
@@ -309,7 +317,10 @@ The coordinator checks every structure before accepting the job:
 - nothing else in the block.
 
 Results must cover exactly the requested labels. Runners with xtb list
-`xtbprops` in their `jobs` capability.
+`xtbprops` in their `jobs` capability. A runner runs the structures of a part
+in parallel, one xtb thread each, as many at once as the part's thread
+share: small molecules run far faster this way than one at a time with
+OpenMP threads.
 
 ```bash
 osp_cli --worker-submit-xyz <host> 7411 job1 molecules.json --split   # {"molecules":[{"id","xyz"}]}
@@ -318,7 +329,14 @@ osp_cli --worker-result <host> 7411 job1                              # JSON res
 
 `tools/rxnmodel/compute.py --pool <host>:7411` uses this to divide the
 reaction-model calculations across the pool (see
-[REACTION-COMPUTE-MODEL.md](REACTION-COMPUTE-MODEL.md)).
+[REACTION-COMPUTE-MODEL.md](REACTION-COMPUTE-MODEL.md)). It embeds the 3D
+structures locally and submits each batch of 64 as soon as it is ready.
+
+Measured on 3,774 molecules (2026-12-01): 10 local xtb processes took
+514 s. The pool took 206 s end to end: three runners, about 85 % of the
+work on the fastest, none recomputed locally. Energies matched the local
+results to a median of 1e-5 kJ/mol. 25 flexible molecules optimised to a
+slightly different minimum (at most 4.5 kJ/mol apart).
 
 **Failed parts and unreliable runners.** A part that fails goes back into
 the queue for a *different* runner, up to 3 attempts in total, as long as

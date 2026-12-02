@@ -759,3 +759,23 @@ TEST_CASE(worker_status_reports_result_energies_and_detail) {
     CHECK(st.fields.at("result_engine").find("osp-synthetic-runner-1") != std::string::npos);
     CHECK(st.fields.count("result_detail") == 1);
 }
+
+TEST_CASE(worker_net_agent_renews_lease_during_long_job) {
+    // The job runs for almost three leases; without renewal it is requeued
+    // and its result rejected.
+    NetHarness h(std::chrono::milliseconds(900));
+    const std::string ref = h.vault.put("net-long", allowlisted_request("net-long-req"));
+    CHECK(h.client->submit("net-long", ref, 0).type == MessageType::Ack);
+    const EngineRun quick = canned_run();
+    WorkerAgent agent([&h](const WorkerMessage& m) { return h.worker_transport->send(m); },
+                      kToken, "worker-1", h.vault, [quick](const CalcRequest& q) {
+                          std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+                          return quick(q);
+                      });
+    const auto out = agent.poll_once();
+    CHECK(out.executed);
+    CHECK(out.result_accepted);
+    const auto st = h.client->status("net-long");
+    CHECK_EQ(st.fields.at("state"), std::string("done"));
+    CHECK_EQ(st.fields.at("claim_count"), std::string("1"));
+}

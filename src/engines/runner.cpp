@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -1030,6 +1031,18 @@ int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& lo
                     }
                 }
             });
+        // Heartbeats from their own thread: the loop below also runs jobs, and a
+        // runner silent for 30 s drops out of the pool and its planning.
+        std::atomic<bool> heartbeat_on{false};
+        std::thread heartbeat([&] {
+            auto last = std::chrono::steady_clock::now();
+            while (!session_stop) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                if (!heartbeat_on || std::chrono::steady_clock::now() - last < std::chrono::seconds(10)) continue;
+                (void)transport.send(hello);
+                last = std::chrono::steady_clock::now();
+            }
+        });
         auto last_hello = std::chrono::steady_clock::time_point{};
         while (more()) {
             ++cycles;
@@ -1038,6 +1051,7 @@ int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& lo
                 const WorkerMessage r = transport.send(hello);
                 if (r.type == MessageType::Ack) {
                     failures = 0;
+                    heartbeat_on = true;
                     if (!joined_now) {
                         joined_now = true;
                         std::lock_guard<std::mutex> l(mu);
@@ -1062,6 +1076,7 @@ int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& lo
             if (!out.had_work) nap(cfg.idle_sleep_ms);
         }
         session_stop = true;
+        heartbeat.join();
         for (auto& th : slot_threads) th.join();
         {
             std::lock_guard<std::mutex> l(mu);

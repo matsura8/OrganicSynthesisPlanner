@@ -244,6 +244,9 @@ class DftScanTest(unittest.TestCase):
         self.assertEqual(dftscan.pick_ts([0.0, 2.0, 5.0, 1.0]), 2)
         self.assertIsNone(dftscan.pick_ts([0.0, 1.0, 2.0]))      # monotonic: barrierless
         self.assertIsNone(dftscan.pick_ts([3.0, 1.0, 2.0]))
+        # a bump inside counts although the last frame is higher; noise does not
+        self.assertEqual(dftscan.pick_ts([v / 2625.5 for v in (0.0, 8.1, 12.9, 11.6, 14.1)]), 2)
+        self.assertIsNone(dftscan.pick_ts([v / 2625.5 for v in (0.0, 8.1, 12.9, 12.5, 14.1)]))
 
 
 if __name__ == "__main__":

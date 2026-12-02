@@ -7,7 +7,7 @@
 2. Stretch the bond in small steps with GFN2-xTB, relaxing everything else.
 3. Relax every frame with DFT at its fixed bond length. The frames are
    independent, so the pool works on all of them at the same time.
-4. The highest interior frame is the TS guess. If the energy has no interior
+4. The highest interior local maximum is the TS guess. If the energy has no interior
    maximum the step is barrierless along this bond, and that is the result.
 5. dfts.py optimises and verifies the TS from that guess, in its own folder
    (dft_ts_step<N>_scan). The end frames are the starts for the two sides.
@@ -68,10 +68,19 @@ def bonded_length(a, b):
     return 1.1 * float(covalent_radii[atomic_numbers[a]] + covalent_radii[atomic_numbers[b]])
 
 
-def pick_ts(energies):
-    """Index of the highest frame if it lies inside the scan, else None."""
-    k = int(np.argmax(energies))
-    return k if 0 < k < len(energies) - 1 else None
+def pick_ts(energies, min_kj=1.0):
+    """Highest interior local maximum that stands at least min_kj above the
+    lowest frame on each side (energies in Eh), else None. The end of a scan may
+    lie higher still, e.g. when the fragments are pulled apart."""
+    best = None
+    for k in range(1, len(energies) - 1):
+        e = energies[k]
+        if e < energies[k - 1] or e < energies[k + 1]:
+            continue
+        rise = e - max(min(energies[:k]), min(energies[k + 1:]))
+        if rise * KJ >= min_kj and (best is None or e > energies[best]):
+            best = k
+    return best
 
 
 def start_structure(scan_dir, step, step_index):

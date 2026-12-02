@@ -14,7 +14,9 @@ mechanisms from the Strata knowledge base. Later milestones:
 - **M2c (after M2b; owner, 2026-12-02):** truncate molecules before the
   computation. Shorten unbranched saturated chains away from the reacting
   atoms, cap with H, keep a cut only if the xTB barrier of the full molecule
-  is reproduced (proposed limit 2 kJ/mol), and record every cut.
+  is reproduced (proposed limit 2 kJ/mol), and record every cut. Owner rule:
+  compare with prior full results first, and truncate only where the effect
+  is negligible. See "Truncation and charge" below.
 - **M3:** metadynamics for unknown mechanisms; optional CP2K
   explicit-solvent dynamics.
 - **M4:** barriers as rxnmodel descriptors; `osp_cli` integration; viewer.
@@ -436,6 +438,32 @@ bond forms):
 **Source texts.** The papers are in the Strata knowledge base (collection
 `organic-chemistry-literature`, 32 PDFs). Values are cited, not copied.
 The phenoxide reference (Cook et al. 1966) is not among them.
+
+## Truncation and charge (pilot for M2c, 2026-12-02)
+
+Error in the GFN2-xTB reaction energy (kJ/mol) when a straight chain is
+shortened, against the C8 chain (`truncation_study.py`):
+
+| Centre | Medium | C1 | C2 | C3 | C4 | C5 | C6 |
+|---|---|---|---|---|---|---|---|
+| neutral (RBr + PhO-) | gas | -0.4 | -1.4 | -0.1 | -0.1 | 0.0 | 0.0 |
+| neutral (RBr + PhO-) | DMF | +0.4 | -1.0 | +0.1 | -0.1 | +0.1 | -0.1 |
+| anionic (RO- + MeBr) | gas | -11.7 | -7.1 | -3.9 | -1.7 | -0.8 | -0.3 |
+| anionic (RO- + MeBr) | DMF | +14.4 | +2.8 | +1.2 | +1.3 | +1.0 | +0.6 |
+| cationic (RNH2 + MeBr) | gas | +14.7 | +5.2 | +3.4 | +1.6 | +0.8 | +0.4 |
+| cationic (RNH2 + MeBr) | DMF | -6.1 | -3.2 | -0.5 | -0.3 | 0.0 | +0.1 |
+
+- **Charge on the chain's end matters.** Charged centres polarise the chain, so
+  they need longer stubs than neutral ones, above all in the gas phase.
+- **The charge of the reacting atom is not a sufficient test.** It is converged
+  to 0.006 e at C3 while the gas-phase anion energy is still off by 3.9 kJ/mol.
+  The test has to be an energy.
+- **Starting rule (proposed):** keep at least C3 at neutral centres, C4 at
+  charged centres in solvent and C5 in the gas phase; never cut a charged
+  centre's alpha or beta carbon.
+- **Limits of the pilot:** reaction energies, not barriers; one series per
+  centre; straight chains; xTB only. Barriers, branched chains and a DFT
+  cross-check come with M2c.
 
 ## Limits and next steps
 

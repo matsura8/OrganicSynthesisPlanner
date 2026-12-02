@@ -11,6 +11,10 @@ level for the five reaction classes of OSP-RXN-02, checked against textbook
 mechanisms from the Strata knowledge base. Later milestones:
 - **M2:** transition-state optimisation, frequencies and IRC; PySCF DFT; Psi4
   SAPT along the approach.
+- **M2c (after M2b; owner, 2026-12-02):** truncate molecules before the
+  computation. Shorten unbranched saturated chains away from the reacting
+  atoms, cap with H, keep a cut only if the xTB barrier of the full molecule
+  is reproduced (proposed limit 2 kJ/mol), and record every cut.
 - **M3:** metadynamics for unknown mechanisms; optional CP2K
   explicit-solvent dynamics.
 - **M4:** barriers as rxnmodel descriptors; `osp_cli` integration; viewer.

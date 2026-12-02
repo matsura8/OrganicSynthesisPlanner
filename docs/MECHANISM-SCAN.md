@@ -6,7 +6,7 @@ indices and bond orders. Let bonds break and form freely. Can that give the
 mechanism (concerted or stepwise, transition states, intermediates) and
 barriers that rank reactions correctly?
 
-M1 is the first of four milestones (M1 and M2 are done). M1 covers relaxed scans at the GFN2-xTB
+M1 is the first of five milestones (M1 and M2 are done). M1 covers relaxed scans at the GFN2-xTB
 level for the five reaction classes of OSP-RXN-02, checked against textbook
 mechanisms from the Strata knowledge base. Later milestones:
 - **M2:** transition-state optimisation, frequencies and IRC; PySCF DFT; Psi4
@@ -14,6 +14,8 @@ mechanisms from the Strata knowledge base. Later milestones:
 - **M3:** metadynamics for unknown mechanisms; optional CP2K
   explicit-solvent dynamics.
 - **M4:** barriers as rxnmodel descriptors; `osp_cli` integration; viewer.
+- **M5:** output a visual diagram (picture) of a completed mechanism
+  (owner request, 2026-12-02).
 
 ## Owner decisions (2026-12-01)
 

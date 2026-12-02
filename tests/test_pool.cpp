@@ -625,7 +625,7 @@ TEST_CASE(pool_pyscfprops_policy) {
 }
 
 TEST_CASE(pool_pyscfprops_runner_refusals) {
-    std::mutex gpu;
+    GpuPlaces gpu;
     std::atomic<int> failures{0};
     ResearchRunOptions opt;   // no Python, no runner script
     CalcRequest r = dft_request("MP2/cc-pVDZ", "gas");
@@ -646,4 +646,14 @@ TEST_CASE(pool_pyscfprops_runner_refusals) {
     // The combined engine run refuses pyscfprops when PySCF is not installed.
     const EngineRun run = make_pyscf_engine_run(opt, false);
     CHECK(run(r).status == CalcStatus::EngineUnavailable);
+}
+
+TEST_CASE(pool_gpu_places_limit_concurrent_jobs) {
+    GpuPlaces g(2);
+    CHECK(g.try_lock());
+    CHECK(g.try_lock());
+    CHECK(!g.try_lock());
+    g.unlock();
+    CHECK(g.try_lock());
+    CHECK(GpuPlaces::default_places() >= 1);
 }

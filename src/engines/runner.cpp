@@ -373,7 +373,7 @@ std::optional<ParamSet> pyscfprops_params(const CalcRequest& req, bool gpu, int 
 // One structure at a time, each with the job's whole thread budget (DFT is
 // far heavier than xtb, so structures are not run side by side).
 CalcResult run_pyscfprops(const CalcRequest& req, const ResearchRunOptions& opt, bool gpu_usable,
-                          std::mutex& gpu_lock, std::atomic<int>& gpu_failures) {
+                          GpuPlaces& gpu_lock, std::atomic<int>& gpu_failures) {
     CalcResult out;
     out.request_id = req.request_id;
     out.engine = req.engine;
@@ -396,7 +396,7 @@ CalcResult run_pyscfprops(const CalcRequest& req, const ResearchRunOptions& opt,
     int on_gpu = 0;
     for (std::size_t k = 0; k < req.structures.size(); ++k) {
         const ResearchInput in{req.structures[k], charge, mult, req.species_ids[k]};
-        std::unique_lock<std::mutex> gpu(gpu_lock, std::defer_lock);
+        std::unique_lock<GpuPlaces> gpu(gpu_lock, std::defer_lock);
         const bool use_gpu = gpu_usable && gpu_failures.load() < 2 && gpu.try_lock();
         ResearchResult r = run_pyscf(in, *pyscfprops_params(req, use_gpu, opt.threads, why), opt);
         if (use_gpu && !r.ok && r.device != "cpu") {
@@ -442,9 +442,9 @@ CalcResult run_pyscfprops(const CalcRequest& req, const ResearchRunOptions& opt,
 }
 
 EngineRun make_pyscf_engine_run(const ResearchRunOptions& opt, bool gpu_usable) {
-    // One GPU per runner: the first slot to find it free runs on the GPU,
-    // the others run on the CPU at the same time.
-    auto gpu_lock = std::make_shared<std::mutex>();
+    // One GPU per runner, shared by up to GpuPlaces jobs; further slots run on
+    // the CPU at the same time.
+    auto gpu_lock = std::make_shared<GpuPlaces>();
     // GPU failures in a row whose CPU repeat worked: after two the GPU is
     // treated as unusable (e.g. no kernels for its architecture).
     auto gpu_failures = std::make_shared<std::atomic<int>>(0);
@@ -474,7 +474,7 @@ EngineRun make_pyscf_engine_run(const ResearchRunOptions& opt, bool gpu_usable) 
             const auto xyz = species_xyz(sp);
             if (!xyz) return refuse("no reference geometry for species '" + sp + "' on this runner");
             const ResearchInput in{*xyz, charge, mult, sp};
-            std::unique_lock<std::mutex> gpu(*gpu_lock, std::defer_lock);
+            std::unique_lock<GpuPlaces> gpu(*gpu_lock, std::defer_lock);
             const bool use_gpu = gpu_usable && gpu_failures->load() < 2 && gpu.try_lock();
             ResearchResult r = run_pyscf(in, *pyscf_params_for_job(req, use_gpu, opt.threads, why), opt);
             if (use_gpu && !r.ok && r.device != "cpu") {

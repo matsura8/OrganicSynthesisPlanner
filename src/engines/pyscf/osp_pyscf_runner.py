@@ -17,6 +17,14 @@ import sys
 import time
 
 HARTREE_EV = 27.211386245988
+# GPUs under WSL2 (/dev/dxg, also in Docker Desktop containers) have no
+# concurrent managed-memory access. GPU4PySCF's GPU libxc keeps its functional
+# parameters in managed memory and reads them on the CPU while kernels run, which
+# is a segmentation fault there. Synchronous launches avoid it; the variable
+# must be set before CUDA starts, i.e. before CuPy is imported (OSP-COMPUTE-10).
+if os.path.exists("/dev/dxg"):
+    os.environ.setdefault("CUDA_LAUNCH_BLOCKING", "1")
+
 # The GPU4PySCF wheels ship kernels for Volta (sm_70) and newer only: on a
 # Pascal GPU (sm_60/61) they fail with "no kernel image is available".
 MIN_GPU4PYSCF_CC = 70
@@ -65,11 +73,13 @@ def version_info(geometric_=True, dispersion=True, gpu=True, solvents=True):
             rt = cupy.cuda.runtime
             managed = int(rt.deviceGetAttribute(rt.cudaDevAttrConcurrentManagedAccess, 0))
             info["gpu_concurrent_managed_access"] = bool(managed)
-        info["gpu4pyscf_usable"] = n > 0 and cc >= MIN_GPU4PYSCF_CC and managed == 1
+        blocking = os.environ.get("CUDA_LAUNCH_BLOCKING") == "1"
+        info["gpu_launch_blocking"] = blocking
+        info["gpu4pyscf_usable"] = n > 0 and cc >= MIN_GPU4PYSCF_CC and (managed == 1 or blocking)
         if n > 0 and cc < MIN_GPU4PYSCF_CC:
             info["gpu_note"] = (f"GPU4PySCF needs compute capability {MIN_GPU4PYSCF_CC // 10}."
                                 f"{MIN_GPU4PYSCF_CC % 10} or newer; this GPU is sm_{cc}")
-        elif n > 0 and managed != 1:
+        elif n > 0 and managed != 1 and not blocking:
             info["gpu_note"] = ("this GPU has no concurrent managed-memory access (typical under WSL2 "
                                 "or Docker Desktop on Windows); GPU4PySCF's DFT functionals crash "
                                 "there, so PySCF runs on the CPU")

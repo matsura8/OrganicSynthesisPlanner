@@ -94,7 +94,13 @@ class Pool:
             lab = label(sym, xyz, charge, method, solvent)
             labels.append(lab)
             mols.append({"id": lab, "xyz": xyz_block(sym, xyz)})
-        job = "mech-" + hashlib.sha1("".join(labels).encode()).hexdigest()[:10] + \
+        # Runners take their assigned batch parts first, in job-id order, and
+        # unassigned jobs last. An optimisation step waits for one structure at a
+        # time, so it goes in as a one-part batch (assigned) whose id sorts ahead
+        # of the Hessian batches ("mech-0-" < "mech-00..."). OSP_POOL_PRIORITY=0
+        # turns this off. It changes when and where a job runs, not the method.
+        first = len(items) == 1 and os.environ.get("OSP_POOL_PRIORITY", "1") != "0"
+        job = ("mech-0-" if first else "mech-") + hashlib.sha1("".join(labels).encode()).hexdigest()[:10] + \
               f"-{int(time.time() * 1000) % 100000000}"
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="ascii",
                                          dir=self._tmpdir()) as f:
@@ -104,7 +110,7 @@ class Pool:
             args = ["--worker-submit-xyz", self.host, self.port, job, self._cli_path(path),
                     "--engine", "pyscfprops",
                     "--method", method, "--solvent", solvent, "--charge-spin", f"{charge} / singlet"]
-            if len(items) > 1:
+            if len(items) > 1 or first:
                 args.append("--split")
             # Busy runners send no heartbeat, so a fully busy pool looks empty
             # and rejects submissions: wait for a runner instead of failing.

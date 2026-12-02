@@ -7,7 +7,7 @@ transition-state search. The 6N displaced gradients are independent, so the
 runner pool computes them in parallel.
 
 Frequencies: mass-weighted Hessian with translations and rotations projected
-out. Free energy: ideal-gas RRHO at 298.15 K and 1 atm (ASE IdealGasThermo),
+out. Free energy: ideal-gas RRHO at 298.15 K and 1 atm,
 with real modes below 100 cm-1 raised to 100 cm-1 (quasi-harmonic treatment
 of soft modes); imaginary modes are left out."""
 import numpy as np
@@ -89,14 +89,34 @@ def normal_modes(hes, xyz_ang, masses_amu):
     return [float(freqs[k]) for k in keep], modes
 
 
-def rrho_gibbs_eh(freqs_cm1, symbols, xyz_ang, temperature=298.15, pressure=101325.0, spin=0):
-    """Thermal free-energy correction (Eh) excluding the electronic energy."""
-    from ase import Atoms
-    from ase.thermochemistry import IdealGasThermo
-    real = [max(f, SOFT_CM1) for f in freqs_cm1 if f > 0]
-    vib_ev = [f / AU_CM1 * EV for f in real]
-    atoms = Atoms(symbols, positions=xyz_ang)
-    geom = "monatomic" if len(atoms) == 1 else ("linear" if len(real) == 3 * len(atoms) - 5 else "nonlinear")
-    th = IdealGasThermo(vib_energies=vib_ev, geometry=geom, atoms=atoms, symmetrynumber=1,
-                        spin=spin / 2.0, potentialenergy=0.0)
-    return th.get_gibbs_energy(temperature, pressure, verbose=False) / EV
+def rrho_gibbs_eh(freqs_cm1, symbols, xyz_ang, temperature=298.15, pressure=101325.0, spin=0,
+                  imag_cut=-50.0):
+    """Thermal free-energy correction (Eh) excluding the electronic energy:
+    ideal gas, rigid rotor, harmonic oscillator, symmetry number 1.
+    Modes below imag_cut (the reaction coordinate of a TS) are left out; small
+    imaginary modes above it are numerical noise of soft modes and are raised
+    to SOFT_CM1 like the real soft modes. spin = number of unpaired electrons."""
+    from ase.data import atomic_masses, atomic_numbers
+    kb, h, c = 1.380649e-23, 6.62607015e-34, 2.99792458e10
+    amu, eh = 1.66053906660e-27, 4.3597447222071e-18
+    kt = kb * temperature
+    m = np.array([atomic_masses[atomic_numbers[x]] for x in symbols]) * amu
+    x = np.asarray(xyz_ang, float) * 1e-10
+    q_trans = (2 * np.pi * m.sum() * kt / h ** 2) ** 1.5 * kt / pressure
+    g = -kt * np.log(q_trans)
+    if len(m) > 1:
+        r = x - (m[:, None] * x).sum(0) / m.sum()
+        inertia = (m * (r ** 2).sum(1)).sum() * np.eye(3) - (m[:, None] * r).T @ r
+        mom = np.linalg.eigvalsh(inertia)
+        if mom[0] < 1e-4 * mom[2]:                       # linear molecule
+            q_rot = 8 * np.pi ** 2 * mom[2] * kt / h ** 2
+        else:
+            q_rot = np.sqrt(np.pi * np.prod(8 * np.pi ** 2 * mom * kt / h ** 2))
+        g -= kt * np.log(q_rot)
+    for f in freqs_cm1:
+        if f < imag_cut:
+            continue
+        e = h * c * max(f, SOFT_CM1)
+        g += 0.5 * e + kt * np.log1p(-np.exp(-e / kt))
+    g -= kt * np.log(spin + 1)
+    return float(g / eh)

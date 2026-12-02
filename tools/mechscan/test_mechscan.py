@@ -193,5 +193,36 @@ class FdHessTest(unittest.TestCase):
             self.assertAlmostEqual(float(np.linalg.norm(d)), 1.0, places=6)
 
 
+class RrhoTest(unittest.TestCase):
+    W = ["O", "H", "H"]
+    X = [[0.0, 0.0, 0.0], [0.0, 0.757, 0.586], [0.0, -0.757, 0.586]]
+
+    def setUp(self):
+        try:
+            import ase  # noqa: F401
+        except ImportError:
+            self.skipTest("ase not installed")
+
+    def test_matches_ase_for_minima(self):
+        import fdhess
+        from ase import Atoms
+        from ase.thermochemistry import IdealGasThermo
+        for sym, xyz, freqs, geom in ((self.W, self.X, [1600.0, 3700.0, 3800.0], "nonlinear"),
+                                      (["N", "N"], [[0, 0, 0], [0, 0, 1.1]], [2350.0], "linear")):
+            ref = IdealGasThermo(vib_energies=[f / fdhess.AU_CM1 * fdhess.EV for f in freqs], geometry=geom,
+                                 atoms=Atoms(sym, positions=xyz), symmetrynumber=1, spin=0,
+                                 potentialenergy=0.0).get_gibbs_energy(298.15, 101325.0, verbose=False)
+            self.assertAlmostEqual(fdhess.rrho_gibbs_eh(freqs, sym, xyz), ref / fdhess.EV, places=6)
+
+    def test_ts_with_one_imaginary_mode(self):
+        import fdhess
+        g_ts = fdhess.rrho_gibbs_eh([-500.0, 3700.0, 3800.0], self.W, self.X)
+        g_min = fdhess.rrho_gibbs_eh([1600.0, 3700.0, 3800.0], self.W, self.X)
+        self.assertLess(g_ts, g_min)              # one mode fewer, no exception
+        # small imaginary modes count as soft modes
+        self.assertAlmostEqual(fdhess.rrho_gibbs_eh([-20.0, 3700.0, 3800.0], self.W, self.X),
+                               fdhess.rrho_gibbs_eh([60.0, 3700.0, 3800.0], self.W, self.X), places=10)
+
+
 if __name__ == "__main__":
     unittest.main()

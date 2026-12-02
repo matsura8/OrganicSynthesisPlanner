@@ -21,6 +21,7 @@ Hessian), which is only practical for small systems.
 
 Level: wB97X-D3BJ with def2-SVPD when any fragment is charged, def2-SVP
 otherwise; IEF-PCM with the solvent's dielectric constant."""
+import hashlib
 import json
 import os
 import time
@@ -236,10 +237,33 @@ def run(scan_dir, threads=8, step_index=None):
 
     def opt_and_thermo(key):
         s, x, c, order = jobs[key]
-        xo, conv, calls, _ = optimise(s, x, c, solvent, basis, order,
-                                      log=os.path.join(out, f"sella_{key}.log"))
-        th = thermo(s, xo, c, solvent, basis)
-        th.update({"converged": conv, "force_calls": calls, "xyz": xo.tolist()})
+        level = f"{dft.XC}/{basis}/{solvent}"
+        start = hashlib.sha1(np.round(np.asarray(x, float), 4).tobytes()).hexdigest()[:12]
+        point, geom = (os.path.join(out, f"{n}_{key}.json") for n in ("point", "opt"))
+
+        def saved(path):
+            if os.path.exists(path):
+                d = json.load(open(path))
+                if d.get("level") == level and d.get("start") == start:
+                    return d
+            return None
+
+        def save(path, d):
+            with open(path + ".tmp", "w", encoding="ascii") as f:
+                json.dump(dict(d, level=level, start=start), f)
+            os.replace(path + ".tmp", path)
+        th = saved(point)
+        if th:                        # finished in an earlier run
+            return key, th
+        o = saved(geom)
+        if not (o and o["converged"]):
+            xo, conv, calls, _ = optimise(s, x, c, solvent, basis, order,
+                                          log=os.path.join(out, f"sella_{key}.log"))
+            o = {"converged": conv, "force_calls": calls, "xyz": xo.tolist()}
+            save(geom, o)             # before the long Hessian batch
+        th = thermo(s, o["xyz"], c, solvent, basis)
+        th.update({k: o[k] for k in ("converged", "force_calls", "xyz")})
+        save(point, th)
         return key, th
     with ThreadPoolExecutor(4) as ex:
         pts = dict(ex.map(opt_and_thermo, list(jobs)))

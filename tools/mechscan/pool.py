@@ -17,6 +17,7 @@ import os
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 SOLVENT_WORDS = {"gas": "gas"}
 
@@ -105,7 +106,14 @@ class Pool:
                     "--method", method, "--solvent", solvent, "--charge-spin", f"{charge} / singlet"]
             if len(items) > 1:
                 args.append("--split")
-            code, out, err = self._run(args)
+            # Busy runners send no heartbeat, so a fully busy pool looks empty
+            # and rejects submissions: wait for a runner instead of failing.
+            t0 = time.time()
+            while True:
+                code, out, err = self._run(args)
+                if code == 0 or "no active runner" not in out + err                         or time.time() - t0 > self.timeout_s:
+                    break
+                time.sleep(15)
         finally:
             os.unlink(path)
         if code != 0:
@@ -114,7 +122,23 @@ class Pool:
 
     def wait(self, job, labels):
         t0 = time.time()
+        pause = self.poll_s
         while True:
+            # One status call per poll. --worker-result opens a connection per
+            # batch part, and the coordinator serves connections one at a time:
+            # polling with it starves the runners' heartbeats.
+            code, out, err = self._run(["--worker-status", self.host, self.port, job])
+            fields = dict(ln.split(": ", 1) for ln in out.splitlines() if ": " in ln)
+            if code != 0:
+                raise RuntimeError(f"pool status failed: {out or err}"[:400])
+            if fields.get("state") in ("cancelled", "expired"):
+                raise RuntimeError(f"pool job {job} was {fields['state']}")
+            if fields.get("state") != "done" and fields.get("batch_failed", "0") == "0":
+                if time.time() - t0 > self.timeout_s:
+                    raise TimeoutError(f"pool job {job} not done after {self.timeout_s} s")
+                time.sleep(pause)
+                pause = min(pause * 1.3, 20.0)
+                continue
             code, out, err = self._run(["--worker-result", self.host, self.port, job])
             doc = json.loads(out) if out.startswith("{") else {"error": out or err}
             if "error" in doc:
@@ -137,8 +161,11 @@ class Pool:
         jobs = [self.submit(items[i:i + chunk], charge, method, solvent)
                 for i in range(0, len(items), chunk)]
         out, ran = [], []
-        for job, labels in jobs:
-            props, r = self.wait(job, labels)
+        # Wait for all batches at once: the coordinator forgets a finished batch
+        # after 60 minutes, so an early finisher must be fetched straight away.
+        with ThreadPoolExecutor(len(jobs) or 1) as ex:
+            done = list(ex.map(lambda j: self.wait(*j), jobs))
+        for props, r in done:
             out += props
             ran.append(r)
         return out, "; ".join(x for x in ran if x)

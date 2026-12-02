@@ -129,6 +129,7 @@ void print_usage() {
         "                 [--method gfn2|gfn1] [--solvent gas|alpb(water)]  (xtb optimisation +\n"
         "                 properties for 3D structures on the runner pool)\n"
         "       osp_cli --worker-result <host> <port> <job>  (xtbprops/pyscfprops results as JSON)\n"
+        "       osp_cli --worker-cancel <host> <port> <job>  (cancel a job or the unfinished parts of a batch)\n"
         "       osp_cli --worker-pair <host> <port> list|approve CODE|reject CODE|pin|revoke ID\n"
         "                 [--token-file F]  (runner pairing: join requests, one-time PINs)\n"
         "       osp_cli --worker-clients <host> <port> [--token-file F]  (roster + discovered\n"
@@ -1565,6 +1566,38 @@ int run_worker_status(const std::string& host, int port, const std::string& job_
     return 0;
 }
 
+// Cancel one job, or every unfinished part of a divided batch. Finished parts
+// keep their results; a runner still computing a cancelled part has its
+// result rejected.
+int run_worker_cancel(const std::string& host, int port, const std::string& job_id) {
+    auto tc = remote_cfg(host, port);
+    tc.io_timeout = std::chrono::seconds(30);
+    osp::WorkerTcpTransport transport(tc);
+    auto client = remote_client(transport, "cli-submitter");
+    const auto top = client.status(job_id);
+    if (top.type != osp::MessageType::Ack) {
+        std::cout << "cancel rejected: " << reply_detail(top) << "\n";
+        return 1;
+    }
+    std::vector<std::string> parts;
+    const auto it = top.fields.find("batch_part_ids");
+    if (it != top.fields.end() && !it->second.empty()) {
+        std::istringstream is(it->second);
+        for (std::string id; std::getline(is, id, ',');)
+            if (!id.empty()) parts.push_back(id);
+    } else {
+        parts.push_back(job_id);
+    }
+    int cancelled = 0, kept = 0;
+    for (const auto& pid : parts) {
+        if (client.cancel(pid).type == osp::MessageType::Ack) ++cancelled;
+        else ++kept;
+    }
+    std::cout << job_id << ": cancelled " << cancelled << " part(s), " << kept
+              << " already finished or refused\n";
+    return 0;
+}
+
 // OSP-COMPUTE-09: submit 3D structures for xtb properties. The file is JSON:
 // {"molecules": [{"id": "m-<hex>", "xyz": "<XYZ block>"}, ...]} (1..64).
 // OSP-COMPUTE-10: --engine pyscfprops runs PySCF on them instead (method
@@ -2648,7 +2681,7 @@ int main(int argc, char** argv) {
             }
             return run_worker_clients(host, std::atoi(port.c_str()));
         }
-        if (a == "--worker-submit-xyz" || a == "--worker-result") {
+        if (a == "--worker-submit-xyz" || a == "--worker-result" || a == "--worker-cancel") {
             // OSP-COMPUTE-09: xtb properties for submitted structures.
             std::string host, port, job;
             if (!next(host) || !next(port) || !next(job)) return 2;
@@ -2659,6 +2692,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
             if (a == "--worker-result") return run_worker_result(host, p, job);
+            if (a == "--worker-cancel") return run_worker_cancel(host, p, job);
             std::string file;
             if (!next(file)) return 2;
             bool split = false;

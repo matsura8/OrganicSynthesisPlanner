@@ -42,7 +42,11 @@ import xtbio
 
 EV = 27.211386245988
 BOHR = 0.529177210903
-KICK_ANG = 0.15        # displacement along the imaginary mode for the downhill checks
+# Displacements along the imaginary mode for the downhill checks: the smallest
+# one that has lowered the energy by KICK_DROP_KJ is used. On a flat saddle a
+# short kick leaves forces below the optimiser's limit and it stops at the TS.
+KICKS_ANG = (0.15, 0.3, 0.45, 0.6, 0.8)
+KICK_DROP_KJ = 2.0
 
 
 def basis_for(charges):
@@ -148,10 +152,12 @@ def thermo(sym, xyz, charge, solvent, basis):
         disp = fdhess.displacements(xyz)
         props = pool_batch([(sym, xyz)] + [(sym, d) for d in disp], charge, solvent, basis)
         e = float(props[0]["energy"])
+        mayer = props[0].get("mayer")
         hes = fdhess.hessian_from_gradients([p["gradient"] for p in props[1:]], len(sym))
         source = "finite-difference Hessian from pool gradients (same solvent model)"
     else:
         from pyscf.hessian import thermo as th  # noqa: F401 - analytic Hessian path
+        mayer = None
         mf = _mf(sym, xyz, charge, solvent, basis)
         e = float(mf.kernel())
         gas = _mf(sym, xyz, charge, "gas", basis)
@@ -163,7 +169,7 @@ def thermo(sym, xyz, charge, solvent, basis):
     return {"energy_eh": e, "freqs_cm1": [round(f, 1) for f in freqs],
             "imaginary_cm1": [round(f, 1) for f in freqs if f < -refine.SOFT_CM1],
             "small_imaginary_cm1": [round(f, 1) for f in freqs if -refine.SOFT_CM1 <= f < -20.0],
-            "g_rrho_eh": g_rrho, "free_energy_eh": e + g_rrho, "hessian": source,
+            "g_rrho_eh": g_rrho, "free_energy_eh": e + g_rrho, "hessian": source, "mayer": mayer,
             "_lowest_mode": modes[0].tolist() if modes else None}
 
 
@@ -179,15 +185,27 @@ def _bonds_present(props, names):
 
 
 def verify_connection(sym, ts_xyz, mode, charge, solvent, basis, step, out):
-    """Downhill from TS +/- KICK along the imaginary mode; compare basins."""
+    """Downhill from TS +/- a kick along the imaginary mode; compare basins."""
     names = step["formed"] + step["broken"]
+    kicks = {1.0: KICKS_ANG[0], -1.0: KICKS_ANG[0]}
+    e_ts = None
+    if pool.enabled():
+        tries = [(sg, k) for sg in (1.0, -1.0) for k in KICKS_ANG]
+        props = pool_batch([(sym, np.asarray(ts_xyz, float))] +
+                           [(sym, np.asarray(ts_xyz) + sg * k * np.asarray(mode)) for sg, k in tries],
+                           charge, solvent, basis)
+        e_ts = float(props[0]["energy"])
+        drop = {t: (e_ts - float(p["energy"])) * xtbio.HARTREE_KJ for t, p in zip(tries, props[1:])}
+        for sg in kicks:
+            far = [k for k in KICKS_ANG if drop[(sg, k)] >= KICK_DROP_KJ]
+            kicks[sg] = far[0] if far else max(KICKS_ANG, key=lambda k: drop[(sg, k)])
 
     def down(sign):
-        x0 = np.asarray(ts_xyz) + sign * KICK_ANG * np.asarray(mode)
-        x, conv, calls, last = optimise(sym, x0, charge, solvent, basis, 0, fmax=0.05, steps=40,
+        x0 = np.asarray(ts_xyz) + sign * kicks[sign] * np.asarray(mode)
+        x, conv, calls, last = optimise(sym, x0, charge, solvent, basis, 0, fmax=0.02, steps=100,
                                         log=os.path.join(out, f"sella_down{'+' if sign > 0 else '-'}.log"))
         bonds = _bonds_present(last, names) if pool.enabled() else None
-        return {"converged": conv, "force_calls": calls, "bonds": bonds,
+        return {"converged": conv, "force_calls": calls, "bonds": bonds, "kick_ang": kicks[sign],
                 "energy_eh": (last or {}).get("energy"), "xyz": x.tolist()}
     with ThreadPoolExecutor(2) as ex:
         plus, minus = ex.map(down, (1.0, -1.0))
@@ -197,11 +215,13 @@ def verify_connection(sym, ts_xyz, mode, charge, solvent, basis, step, out):
     def score(e):
         return sum(e["bonds"][b] for b in step["formed"]) - sum(e["bonds"][b] for b in step["broken"])
     lo, hi = sorted((plus, minus), key=score)
-    return {"plus": plus, "minus": minus, "connects": score(hi) > score(lo),
+    # Both ends must have left the TS, or the comparison says nothing.
+    left = e_ts is None or all((e_ts - e["energy_eh"]) * xtbio.HARTREE_KJ >= KICK_DROP_KJ / 2 for e in (plus, minus))
+    return {"plus": plus, "minus": minus, "connects": bool(left and score(hi) > score(lo)), "left_ts": left,
             "reactant_side": "plus" if lo is plus else "minus"}
 
 
-def run(scan_dir, threads=8, step_index=None):
+def run(scan_dir, threads=8, step_index=None, step=None, tag=None):
     from pyscf import lib
     lib.num_threads(threads)
     r = json.load(open(os.path.join(scan_dir, "result.json")))
@@ -209,13 +229,16 @@ def run(scan_dir, threads=8, step_index=None):
     ix, q, solvent = r["indices"], r["charge"], r["solvent"]
     sym = xtbio.read_frames(os.path.join(scan_dir, "frames.xyz"))[0][1]
     basis = basis_for([q, ix["el_charge"], ix["nu_charge"]])
-    tag = "" if step_index is None else f"_step{step_index + 1}"
+    if tag is None:
+        tag = "" if step_index is None else f"_step{step_index + 1}"
     out = os.path.join(scan_dir, "dft_ts" + tag)
     os.makedirs(out, exist_ok=True)
     steps = [s for s in ref["steps"] if "ts_xyz" in s]
-    if not steps:
+    if not steps and step is None:
         raise RuntimeError("no xTB transition state to start from")
-    if step_index is not None:
+    if step is not None:
+        pass                          # guess supplied by the caller (dftscan.py)
+    elif step_index is not None:
         step = ref["steps"][step_index]
     else:   # rate-limiting verified step, else the highest one that has a TS guess
         ok = [s for s in steps if refine.status(s) == "verified"] or steps
@@ -278,11 +301,18 @@ def run(scan_dir, threads=8, step_index=None):
     g_sep = pts["el"]["free_energy_eh"] + pts["nu"]["free_energy_eh"]
     g_ts = (ts["free_energy_eh"] - g_sep) * kj + refine.STD_STATE_KJ
     g_rc = (pts["reactant_complex"]["free_energy_eh"] - g_sep) * kj + refine.STD_STATE_KJ
+    # The start from xTB can relax into the bonded side (seen for dinitro SNAr):
+    # then it is not a reactant complex and must not be used as one.
+    rc_ok = None
+    if pts["reactant_complex"].get("mayer"):
+        b = _bonds_present(pts["reactant_complex"], step["formed"] + step["broken"])
+        rc_ok = not any(b[x] for x in step["formed"]) and all(b[x] for x in step["broken"])
+    res["reactant_complex_has_reactant_bonds"] = rc_ok
     res.update({
         "points": pts,
-        "ts_from_separated_kj": round(g_ts, 1), "complex_from_separated_kj": round(g_rc, 1),
-        "span_kj": round(g_ts - min(0.0, g_rc), 1),
-        "dE_ts_from_complex_kj": round((ts["energy_eh"] - pts["reactant_complex"]["energy_eh"]) * kj, 1),
+        "ts_from_separated_kj": round(g_ts, 1), "complex_from_separated_kj": None if rc_ok is False else round(g_rc, 1),
+        "span_kj": round(g_ts - (0.0 if rc_ok is False else min(0.0, g_rc)), 1),
+        "dE_ts_from_complex_kj": None if rc_ok is False else round((ts["energy_eh"] - pts["reactant_complex"]["energy_eh"]) * kj, 1),
         "seconds": round(time.time() - t0, 1),
     })
     conn = res["connection"] or {}

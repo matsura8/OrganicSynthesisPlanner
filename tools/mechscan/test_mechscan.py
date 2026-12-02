@@ -224,5 +224,27 @@ class RrhoTest(unittest.TestCase):
                                fdhess.rrho_gibbs_eh([60.0, 3700.0, 3800.0], self.W, self.X), places=10)
 
 
+class DftScanTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            import sella  # noqa: F401
+        except ImportError:
+            self.skipTest("sella not installed")
+
+    def test_helpers(self):
+        import numpy as np
+        import dftscan
+        self.assertEqual(dftscan.bond_indices("C2-N18"), (1, 17))
+        self.assertEqual(dftscan.bond_indices("Cl1-C2"), (0, 1))
+        x = dftscan.set_bond([[0, 0, 0], [0, 0, 1.5], [0, 1, 2.0]], 0, 1, 2.5, {1, 2})
+        self.assertAlmostEqual(float(np.linalg.norm(x[1] - x[0])), 2.5)
+        self.assertAlmostEqual(float(np.linalg.norm(x[2] - x[1])), float(np.sqrt(1.25)))
+        self.assertTrue(1.5 < dftscan.bonded_length("C", "N") < 1.7)
+        self.assertTrue(1.9 < dftscan.bonded_length("C", "Cl") < 2.1)
+        self.assertEqual(dftscan.pick_ts([0.0, 2.0, 5.0, 1.0]), 2)
+        self.assertIsNone(dftscan.pick_ts([0.0, 1.0, 2.0]))      # monotonic: barrierless
+        self.assertIsNone(dftscan.pick_ts([3.0, 1.0, 2.0]))
+
+
 if __name__ == "__main__":
     unittest.main()

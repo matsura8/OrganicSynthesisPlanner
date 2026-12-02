@@ -44,13 +44,44 @@ REACTIONS = {
     "oa_ome": ("suzuki", "COc1ccc(Br)cc1", None),
     "oa_no2": ("suzuki", f"Brc1ccc(cc1){NO2}", None),
     "oa_i": ("suzuki", "Ic1ccccc1", None),
+    # Fauvarque 1981 Hammett series (aryl iodides, THF).
+    "oa_i_no2": ("suzuki", f"Ic1ccc(cc1){NO2}", None),
+    "oa_i_ome": ("suzuki", "COc1ccc(I)cc1", None),
 }
+
+# Abraham & Grellier 1976 Menshutkin series: Et3N + EtI, one entry per solvent.
+ET3N, ETI = "CCN(CC)CC", "CCI"
+MENSHUTKIN_K = {    # 10^6 k / (l mol-1 s-1) at 298 K, Table 2
+    "acetonitrile": 227.0, "dmf": 216.0, "dmso": 873.0, "acetone": 65.4, "thf": 11.7,
+    "ch2cl2": 79.9, "chcl3": 30.1, "toluene": 3.37, "benzene": 5.37}
+for _solv in MENSHUTKIN_K:
+    REACTIONS[f"men_{_solv}"] = ("n_alkyl", ETI, ET3N, _solv)
+
+# Nudelman 1984 SNAr series: piperidine + 2,4-dinitrochlorobenzene.
+PIPERIDINE, DNCB = "C1CCNCC1", f"Clc1ccc(cc1{NO2}){NO2}"
+SNAR_K = {          # 10^2 kA / (l mol-1 s-1) at 25 C, Table 3
+    "dmso": 193.0, "dmf": 112.0, "acetone": 49.1, "thf": 29.5, "chcl3": 8.65, "benzene": 7.83}
+for _solv in SNAR_K:
+    REACTIONS[f"snarpip_{_solv}"] = ("snar_cn", DNCB, PIPERIDINE, _solv)
 
 # Curated experimental kinetics. Each entry: the measured quantity with its
 # conditions and source, the derived Gibbs energy (Eyring, 1 M standard
 # state), and which computed reactions it is compared with. Values come from
 # primary or review literature read in full; nothing is taken from memory.
 KB_T = 1.380649e-23 * 293.15 / 6.62607015e-34      # kB*T/h at 20 C, s-1
+
+
+def eyring_kj(k_m_s, temperature=298.15):
+    """Gibbs energy of activation (kJ/mol, 1 M standard state) from a
+    second-order rate constant in l mol-1 s-1."""
+    import math
+    kbt_h = 1.380649e-23 * temperature / 6.62607015e-34
+    return round(8.314462618e-3 * temperature * math.log(kbt_h / k_m_s), 2)
+
+
+R_LN10_298 = 8.314462618e-3 * 298.15 * 2.302585093   # kJ/mol per log10 unit
+SIGMA_P = {"oa_i_no2": 0.78, "oa_i_ome": -0.27}        # Hammett sigma_para
+
 CURATED = [
     {"id": "jutand_pd_phx_dmf",
      "source": "A. Jutand, Eur. J. Inorg. Chem. 2003, 2017-2040 (microreview), p. 2021, citing ref. [10]",
@@ -65,6 +96,30 @@ CURATED = [
                "Pd(PMe3)2, so the comparison assumes the halide effect transfers between "
                "these phosphines."),
      "compare": {"kind": "ddG", "higher": "oa_h", "lower": "oa_i", "value_kj": 23.7}},
+    {"id": "abraham_menshutkin_solvents",
+     "source": ("M. H. Abraham, P. L. Grellier, J. Chem. Soc., Perkin Trans. 2 1976, 1735 "
+                "(Table 2: 10^6 k / l mol-1 s-1 at 298 K)"),
+     "system": "Et3N + EtI in aprotic solvents, 298 K",
+     "k_M_s": {s_: v * 1e-6 for s_, v in MENSHUTKIN_K.items()},
+     "notes": ("The paper's dG column is on the mol-fraction scale; here dG is recomputed "
+               "from k (Eyring, 1 M), which is what the model computes."),
+     "compare": {"kind": "absolute",
+                 "dG_kj": {f"men_{s_}": eyring_kj(v * 1e-6) for s_, v in MENSHUTKIN_K.items()}}},
+    {"id": "nudelman_snar_solvents",
+     "source": ("P. M. E. Mancini, R. D. Martinez, L. R. Vottero, N. S. Nudelman, J. Chem. Soc., "
+                "Perkin Trans. 2 1984, 1133 (Table 3: 10^2 kA / l mol-1 s-1 at 25 C)"),
+     "system": "piperidine + 2,4-dinitrochlorobenzene in aprotic solvents, 25 C; no base catalysis",
+     "k_M_s": {s_: v * 1e-2 for s_, v in SNAR_K.items()},
+     "notes": ("No base catalysis is observed, so nucleophilic addition is rate-limiting. "
+               "Extracted dS values lost their minus sign; dG is computed from k."),
+     "compare": {"kind": "absolute",
+                 "dG_kj": {f"snarpip_{s_}": eyring_kj(v * 1e-2) for s_, v in SNAR_K.items()}}},
+    {"id": "fauvarque_hammett_ari",
+     "source": "J.-F. Fauvarque, F. Pfluger, M. Troupel, J. Organomet. Chem. 1981, 208, 419 (Fig. 5)",
+     "system": "ArI + Pd0(PPh3)n in THF, 25 C, [PPh3] = 0.1 M; Hammett rho = +2; k(PhI) ~ 0.9 M-1 s-1",
+     "notes": "ddG = -2.303 RT rho sigma_p with rho = 2 (sigma_p: NO2 0.78, OMe -0.27).",
+     "compare": {"kind": "hammett", "reference": "oa_i",
+                 "ddG_kj": {rid: round(-R_LN10_298 * 2.0 * sg, 2) for rid, sg in SIGMA_P.items()}}},
 ]
 
 # kind "order": barrier(a) < barrier(b) for each pair.

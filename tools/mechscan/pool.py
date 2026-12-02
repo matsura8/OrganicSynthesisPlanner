@@ -54,8 +54,36 @@ class Pool:
         self.cli = cli or os.environ.get("OSP_CLI", "osp_cli")
         self.poll_s, self.timeout_s = poll_s, timeout_s
 
+    def _windows_cli_from_wsl(self):
+        return self.cli.lower().endswith(".exe") and os.name != "nt"
+
+    def _env(self):
+        env = dict(os.environ)
+        if self._windows_cli_from_wsl():
+            # A Windows osp_cli.exe started from WSL only sees variables listed
+            # in WSLENV; the token file is given as a Windows path already.
+            win = env.get("OSP_WORKER_TOKEN_FILE_WIN") or env.get("OSP_WORKER_TOKEN_FILE", "")
+            if win:
+                env["OSP_WORKER_TOKEN_FILE"] = win
+                env["WSLENV"] = ":".join(x for x in (env.get("WSLENV", ""), "OSP_WORKER_TOKEN_FILE") if x)
+        return env
+
+    def _tmpdir(self):
+        if self._windows_cli_from_wsl():
+            d = os.environ.get("OSP_POOL_TMP", "/mnt/c/workspace/scratch/osp-pool")
+            os.makedirs(d, exist_ok=True)
+            return d
+        return None
+
+    def _cli_path(self, path):
+        if self._windows_cli_from_wsl():
+            return subprocess.run(["wslpath", "-w", path], capture_output=True, text=True,
+                                  check=True).stdout.strip()
+        return path
+
     def _run(self, args):
-        p = subprocess.run([self.cli] + args, capture_output=True, text=True, timeout=120)
+        p = subprocess.run([self.cli] + args, capture_output=True, text=True, timeout=180,
+                           env=self._env())
         return p.returncode, p.stdout.strip(), p.stderr.strip()
 
     def submit(self, items, charge, method, solvent):
@@ -67,11 +95,13 @@ class Pool:
             mols.append({"id": lab, "xyz": xyz_block(sym, xyz)})
         job = "mech-" + hashlib.sha1("".join(labels).encode()).hexdigest()[:10] + \
               f"-{int(time.time() * 1000) % 100000000}"
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="ascii") as f:
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="ascii",
+                                         dir=self._tmpdir()) as f:
             json.dump({"molecules": mols}, f)
             path = f.name
         try:
-            args = ["--worker-submit-xyz", self.host, self.port, job, path, "--engine", "pyscfprops",
+            args = ["--worker-submit-xyz", self.host, self.port, job, self._cli_path(path),
+                    "--engine", "pyscfprops",
                     "--method", method, "--solvent", solvent, "--charge-spin", f"{charge} / singlet"]
             if len(items) > 1:
                 args.append("--split")
@@ -101,9 +131,17 @@ class Pool:
                 raise TimeoutError(f"pool job {job} not done after {self.timeout_s} s")
             time.sleep(self.poll_s)
 
-    def compute(self, items, charge, method, solvent):
-        job, labels = self.submit(items, charge, method, solvent)
-        return self.wait(job, labels)
+    def compute(self, items, charge, method, solvent, chunk=64):
+        """All results in order; batches above `chunk` structures are split
+        into several divided jobs that run at the same time."""
+        jobs = [self.submit(items[i:i + chunk], charge, method, solvent)
+                for i in range(0, len(items), chunk)]
+        out, ran = [], []
+        for job, labels in jobs:
+            props, r = self.wait(job, labels)
+            out += props
+            ran.append(r)
+        return out, "; ".join(x for x in ran if x)
 
 
 def enabled():

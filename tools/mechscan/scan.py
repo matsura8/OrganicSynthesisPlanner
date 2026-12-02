@@ -160,9 +160,9 @@ def _peak(frames, mech):
 
 
 def run_reaction(cls, el_smiles, nu_smiles, out, threads=2, workers=4, start=3.2,
-                 orientations=1):
+                 orientations=1, solvent=None):
     m = build.MECH[cls]
-    solvent = m["solvent"]
+    solvent = solvent or m["solvent"]
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     el, nu = build.species(cls, el_smiles, nu_smiles)

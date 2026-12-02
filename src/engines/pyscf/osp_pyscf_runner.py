@@ -56,10 +56,23 @@ def version_info(geometric_=True, dispersion=True, gpu=True, solvents=True):
         info["gpu_devices"] = n
         cc = int(cupy.cuda.Device(0).compute_capability) if n > 0 else 0
         info["gpu_compute_capability"] = cc
-        info["gpu4pyscf_usable"] = n > 0 and cc >= MIN_GPU4PYSCF_CC
+        # GPU4PySCF's GPU libxc (every GGA, meta-GGA and hybrid functional)
+        # needs concurrent managed-memory access. GPUs under WSL2 (including
+        # Docker Desktop on Windows) lack it, and the XC kernels then crash
+        # with a segmentation fault; HF and LDA would still run (OSP-COMPUTE-10).
+        managed = 0
+        if n > 0:
+            rt = cupy.cuda.runtime
+            managed = int(rt.deviceGetAttribute(rt.cudaDevAttrConcurrentManagedAccess, 0))
+            info["gpu_concurrent_managed_access"] = bool(managed)
+        info["gpu4pyscf_usable"] = n > 0 and cc >= MIN_GPU4PYSCF_CC and managed == 1
         if n > 0 and cc < MIN_GPU4PYSCF_CC:
             info["gpu_note"] = (f"GPU4PySCF needs compute capability {MIN_GPU4PYSCF_CC // 10}."
                                 f"{MIN_GPU4PYSCF_CC % 10} or newer; this GPU is sm_{cc}")
+        elif n > 0 and managed != 1:
+            info["gpu_note"] = ("this GPU has no concurrent managed-memory access (typical under WSL2 "
+                                "or Docker Desktop on Windows); GPU4PySCF's DFT functionals crash "
+                                "there, so PySCF runs on the CPU")
     except Exception as e:  # noqa: BLE001 - optional GPU stack
         info["gpu4pyscf"] = None
         info["gpu4pyscf_usable"] = False

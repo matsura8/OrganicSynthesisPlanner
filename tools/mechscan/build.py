@@ -22,7 +22,7 @@ PD_CATALYST = "Pd(PMe3)2"
 # approach: where the attacking atom comes from (see place()).
 # form_end: length of the forming bond at the end of the first scan (A).
 MECH = {
-    "n_alkyl": {"el": "[CX4:1]Br", "nu": "[NX3;H1,H2,H3;!$(NC=[O,S,N]);!$(N-a):1]",
+    "n_alkyl": {"el": "[CX4:1][Br,I]", "nu": "[NX3;H0,H1,H2,H3;!$(NC=[O,S,N]);!$(N-a);!$(N=*):1]",
                 "approach": "backside", "solvent": "acetonitrile", "form_end": 1.48,
                 "charge": 0, "label": "amine + alkyl bromide (SN2)"},
     "williamson": {"el": "[CX4:1]Br", "nu": "c[OX1-:1]", "nu_prep": "[c:1][OX2H1]>>[c:1][O-]",

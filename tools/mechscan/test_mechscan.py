@@ -161,5 +161,37 @@ class RefineParseTest(unittest.TestCase):
         self.assertAlmostEqual(g[1, 2], 0.002)
 
 
+class FdHessTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            import numpy  # noqa: F401
+        except ImportError:
+            self.skipTest("numpy not installed")
+
+    def test_hessian_from_gradients_recovers_quadratic(self):
+        import numpy as np
+        import fdhess
+        rng = np.random.default_rng(3)
+        a = rng.normal(size=(6, 6))
+        h_true = a @ a.T                      # Eh/bohr^2
+        x0 = rng.normal(size=(2, 3))
+        grads = [h_true @ ((d - x0).ravel() / fdhess.BOHR) for d in fdhess.displacements(x0)]
+        h = fdhess.hessian_from_gradients(grads, 2)
+        self.assertTrue(np.allclose(h, h_true, atol=1e-8))
+
+    def test_modes_count_and_tr_removed(self):
+        import numpy as np
+        import fdhess
+        xyz = np.array([[0.0, 0.0, 0.0], [0.0, 0.757, 0.586], [0.0, -0.757, 0.586]])
+        rng = np.random.default_rng(5)
+        a = rng.normal(size=(9, 9))
+        freqs, modes = fdhess.normal_modes(a @ a.T, xyz, [16.0, 1.008, 1.008])
+        self.assertEqual(len(freqs), 3)          # 3N - 6 for a bent triatomic
+        self.assertEqual(len(modes), 3)
+        self.assertEqual(freqs, sorted(freqs))
+        for d in modes:
+            self.assertAlmostEqual(float(np.linalg.norm(d)), 1.0, places=6)
+
+
 if __name__ == "__main__":
     unittest.main()

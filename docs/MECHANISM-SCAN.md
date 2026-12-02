@@ -351,6 +351,86 @@ bond forms):
 - For SNAr, dispersion equals electrostatics from 3.2 to 2.8 Å: the amine
   stacks over the π system before electrostatics takes over.
 
+## M2b: anions, DFT on the pool, curated kinetics (in progress, 2026-12-02)
+
+### DFT on the runner pool (OSP-COMPUTE-10)
+
+- **The `pyscfprops` pool job** carries its own structures and runs PySCF
+  single points with gradients, Mayer orders and charges. See
+  [RUNNER-DOCKER.md](RUNNER-DOCKER.md).
+- **Pool client.** `pool.py` submits the jobs; `dft.py` and `dfts.py` use it
+  when `OSP_DFT_POOL=host:port` is set. From WSL it calls the Windows
+  `osp_cli.exe` (set `OSP_CLI`, `OSP_WORKER_TOKEN_FILE_WIN`, and
+  optionally `OSP_POOL_TMP`).
+- **Rollout (2026-12-01):** the coordinator on Apache and all four runners
+  run it. Pool results match local PySCF to 1e-10 Eh. An 8-structure
+  ωB97X-D3BJ/def2-SVPD gradient batch took 52 s across the pool, against
+  155 s per structure on Apache.
+- **Functional name.** `wB97X-D3BJ` is the Najibi-Goerigk functional.
+  Plain `wB97X` plus `d3bj` is a different functional (0.18 Eh apart for
+  phenoxide), so the pool refuses plain `wB97X`.
+
+### GPUs
+
+- **GPU4PySCF's GPU libxc** (every GGA, meta-GGA and hybrid functional) needs
+  concurrent managed-memory access.
+- **GPUs under WSL2, including Docker Desktop on Windows, lack it.** On
+  zen5 (RTX 4080, sm_89) the XC kernels crashed with a segmentation fault;
+  HF and LDA still ran.
+- **The PySCF runner now checks** `cudaDevAttrConcurrentManagedAccess` and
+  reports the GPU as unusable, with a note, instead of crashing and
+  falling back on every job.
+- **Usable GPU for DFT today:** only Strata's A4000 (native Linux).
+  winserver's P4000 is below sm_70.
+
+### DFT transition states (`dfts.py`)
+
+- **Search.** Sella with DFT forces, each force call one pool job. The TS,
+  the reactant complex and both separated reactants are optimised in
+  parallel.
+- **Starting Hessian.** Saddle searches start from a finite-difference DFT
+  Hessian built in one parallel pool batch (`fdhess.py`, 6N gradients).
+  Without it, Sella's serial curvature exploration took about 45 min for
+  25 atoms.
+- **Frequencies and thermochemistry.** Finite-difference Hessians at every
+  stationary point, in the same solvent model. RRHO at 298.15 K with soft
+  modes raised to 100 cm⁻¹, 1 M standard state.
+- **Verification.**
+  1. Sella converged.
+  2. Exactly one imaginary mode under -50 cm⁻¹.
+  3. Short downhill optimisations from TS ± 0.15 Å along that mode end in
+     basins that differ in the bonds the step forms and breaks.
+- **Resume.** Sella trajectories are saved (`*.traj`), and a rerun
+  continues from the last geometry.
+- **Anions** use def2-SVPD (diffuse functions) automatically.
+
+### CCSD(T) check (`ccsdt.py`)
+
+- **Method.** DF-CCSD(T)/aug-cc-pVDZ (Psi4) against ωB97X-D3BJ on
+  identical xTB geometries, gas phase.
+- **Resume.** Each finished point is cached (`ccsdt/points-cache.json`) and
+  skipped on reruns.
+- **Status.** The phenoxide + CH3Br TS point took 5.8 h on Apache; the
+  other three points are pending.
+
+### Curated experimental kinetics (`refs.CURATED`)
+
+ΔG‡ values are computed from the published rate constants (Eyring, 1 M):
+
+| Dataset | System | Use |
+|---|---|---|
+| Jutand, Eur. J. Inorg. Chem. 2003, 2017 | PhX + Pd(PPh3)4, DMF, 20 °C | ΔΔG‡(PhBr − PhI) = 23.7 kJ/mol |
+| Abraham & Grellier, Perkin Trans. 2 1976, 1735 (Table 2) | Et3N + EtI in 9 solvents, 298 K | absolute Menshutkin barriers and solvent trend (90.5–104.3 kJ/mol) |
+| Mancini, Martinez, Vottero & Nudelman, Perkin Trans. 2 1984, 1133 (Table 3) | piperidine + 2,4-dinitrochlorobenzene in 6 solvents, 25 °C | absolute SNAr barriers and solvent trend (71.4–79.3 kJ/mol); no base catalysis, so addition is rate-limiting |
+| Fauvarque, Pflüger & Troupel, J. Organomet. Chem. 1981, 208, 419 | ArI + Pd0(PPh3)n, THF, 25 °C | Hammett ρ = +2 (4-NO2 −8.9, 4-OMe +3.1 kJ/mol vs PhI) |
+
+**First result.** PhBr vs PhI: DFT 31.3 kJ/mol (+7.6), verified xTB TS
+12.0 (−11.7), against 23.7 measured.
+
+**Source texts.** The papers are in the Strata knowledge base (collection
+`organic-chemistry-literature`, 32 PDFs). Values are cited, not copied.
+The phenoxide reference (Cook et al. 1966) is not among them.
+
 ## Limits and next steps
 
 - **Absolute barriers are not yet validated.** The checks are orderings and

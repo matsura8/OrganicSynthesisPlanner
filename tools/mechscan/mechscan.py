@@ -172,7 +172,8 @@ def main():
     ids = a.only.split(",") if a.only else list(refs.REACTIONS)
     results = {}
     for rid in ids:
-        cls, el, nu = refs.REACTIONS[rid]
+        cls, el, nu, *rest = refs.REACTIONS[rid]
+        solvent = rest[0] if rest else None   # per-reaction solvent override
         t0 = time.time()
         res_path = os.path.join(a.out, rid, "result.json")
         try:
@@ -180,7 +181,7 @@ def main():
                 r = json.load(open(res_path))
             else:
                 r = scan.run_reaction(cls, el, nu, os.path.join(a.out, rid), a.threads,
-                                      a.workers, orientations=a.orientations)
+                                      a.workers, orientations=a.orientations, solvent=solvent)
                 r["seconds"] = round(time.time() - t0, 1)
                 print(f"[{rid}] scan {r['seconds']} s")
                 show(r)
@@ -195,18 +196,55 @@ def main():
     finish(results, os.path.join(a.out, "benchmark.json"))
 
 
+def _series_stats(pairs):
+    """pairs: [(experiment, computed)]. Mean signed/absolute error, the slope
+    and correlation of computed vs experiment, and the spread of each."""
+    import statistics as st
+    ex = [p[0] for p in pairs]
+    co = [p[1] for p in pairs]
+    out = {"n": len(pairs), "mse_kj": round(st.mean(c - e for e, c in pairs), 1),
+           "mae_kj": round(st.mean(abs(c - e) for e, c in pairs), 1),
+           "exp_range_kj": round(max(ex) - min(ex), 1), "comp_range_kj": round(max(co) - min(co), 1)}
+    if len(pairs) >= 3 and st.pstdev(ex) > 0 and st.pstdev(co) > 0:
+        mx, my = st.mean(ex), st.mean(co)
+        sxy = sum((e - mx) * (c - my) for e, c in pairs)
+        out["slope"] = round(sxy / sum((e - mx) ** 2 for e in ex), 2)
+        out["r"] = round(sxy / (len(ex) * st.pstdev(ex) * st.pstdev(co)), 2)
+    return out
+
+
 def curated(results):
     """Compare computed barriers with the curated experimental data."""
     rows = []
     for c in refs.CURATED:
         cmp_ = c["compare"]
-        row = {"id": c["id"], "source": c["source"], "experiment_kj": cmp_["value_kj"],
-               "kind": cmp_["kind"], "computed": {}}
-        for lv, fn in LEVELS.items():
-            hi, lo = fn(results.get(cmp_["higher"], {})), fn(results.get(cmp_["lower"], {}))
-            if hi is not None and lo is not None:
-                row["computed"][lv] = {"value_kj": round(hi - lo, 1),
-                                       "error_kj": round(hi - lo - cmp_["value_kj"], 1)}
+        row = {"id": c["id"], "source": c["source"], "kind": cmp_["kind"], "computed": {}}
+        if cmp_["kind"] == "ddG":
+            row["experiment_kj"] = cmp_["value_kj"]
+            for lv, fn in LEVELS.items():
+                hi, lo = fn(results.get(cmp_["higher"], {})), fn(results.get(cmp_["lower"], {}))
+                if hi is not None and lo is not None:
+                    row["computed"][lv] = {"value_kj": round(hi - lo, 1),
+                                           "error_kj": round(hi - lo - cmp_["value_kj"], 1)}
+        elif cmp_["kind"] == "absolute":
+            exp = cmp_["dG_kj"]
+            row["experiment_kj"] = exp
+            for lv, fn in LEVELS.items():
+                pairs = [(exp[rid], fn(results.get(rid, {}))) for rid in exp
+                         if fn(results.get(rid, {})) is not None]
+                if pairs:
+                    row["computed"][lv] = _series_stats(pairs)
+        elif cmp_["kind"] == "hammett":
+            ref = cmp_["reference"]
+            row["experiment_kj"] = cmp_["ddG_kj"]
+            for lv, fn in LEVELS.items():
+                b0 = fn(results.get(ref, {}))
+                if b0 is None:
+                    continue
+                pairs = [(v, fn(results.get(rid, {})) - b0) for rid, v in cmp_["ddG_kj"].items()
+                         if fn(results.get(rid, {})) is not None]
+                if pairs:
+                    row["computed"][lv] = _series_stats(pairs)
         rows.append(row)
     return rows
 
@@ -229,8 +267,12 @@ def finish(results, path):
             if row["checked"]:
                 print(f"[{lv}] {row['id']}: {row['agreed']}/{row['checked']} agree")
     for row in report["curated"]:
-        got = ", ".join(f"{lv} {v['value_kj']} ({v['error_kj']:+})" for lv, v in row["computed"].items())
-        print(f"[curated] {row['id']}: experiment {row['experiment_kj']} kJ/mol; computed {got or 'n/a'}")
+        if row["kind"] == "ddG":
+            got = ", ".join(f"{lv} {v['value_kj']} ({v['error_kj']:+})" for lv, v in row["computed"].items())
+            print(f"[curated] {row['id']}: experiment {row['experiment_kj']} kJ/mol; computed {got or 'n/a'}")
+        else:
+            for lv, v in row["computed"].items():
+                print(f"[curated] {row['id']} [{lv}]: " + ", ".join(f"{k}={x}" for k, x in v.items()))
 
 
 if __name__ == "__main__":

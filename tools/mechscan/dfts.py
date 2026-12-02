@@ -1,38 +1,51 @@
 # Organic Synthesis Planner - transition states optimised with DFT
-# (OSP-MECH-02b). See docs/MECHANISM-SCAN.md.
+# (OSP-MECH-02c). See docs/MECHANISM-SCAN.md.
 # SPDX-License-Identifier: Apache-2.0
 """DFT-level saddle points, for systems where xTB is unreliable (anions,
 Pd) and where DFT single points on xTB geometries give no barrier.
 
-Starting from the verified xTB TS of the rate-limiting step, Sella optimises
-a first-order saddle point with PySCF forces. The reactant-side minimum and
-the separated reactants are optimised at the same level. A DFT Hessian gives
-frequencies (one imaginary mode at the TS, none at minima) and the RRHO
-free-energy correction at 298.15 K.
+Starting from a verified (or the highest) xTB TS of a step, Sella optimises a
+first-order saddle point with DFT forces; the reactant side and the separated
+reactants are optimised at the same level, all at the same time.
 
-Level: wB97X-D3BJ with def2-SVPD (diffuse functions) when any fragment is
-charged, def2-SVP otherwise; IEF-PCM with the solvent's dielectric constant."""
+With OSP_DFT_POOL set, every force call is a pyscfprops "+grad" job on the
+runner pool, and each stationary point gets a finite-difference Hessian from
+6N pool gradients in one parallel batch (fdhess.py): DFT frequencies and RRHO
+free energies in the same solvent model. A TS is verified when Sella
+converged, exactly one imaginary mode is left, and short downhill
+optimisations started +/- along that mode end in basins that differ in the
+bonds the step forms and breaks.
+
+Without the pool the same runs locally (PySCF forces; analytic gas-phase
+Hessian), which is only practical for small systems.
+
+Level: wB97X-D3BJ with def2-SVPD when any fragment is charged, def2-SVP
+otherwise; IEF-PCM with the solvent's dielectric constant."""
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from ase import Atoms
 from ase.calculators.calculator import Calculator, all_changes
+from ase.data import atomic_masses, atomic_numbers
 from sella import Sella
 
+import analyze
 import dft
+import fdhess
 import pool
 import refine
 import xtbio
 
 EV = 27.211386245988
 BOHR = 0.529177210903
+KICK_ANG = 0.15        # displacement along the imaginary mode for the downhill checks
 
 
 def basis_for(charges):
-    """Diffuse functions whenever a reacting fragment carries charge."""
-    return "def2-svpd" if any(q != 0 for q in charges) else dft.BASIS
+    return dft.basis_for(charges)
 
 
 def _mf(sym, xyz, charge, solvent, basis):
@@ -48,72 +61,146 @@ def _mf(sym, xyz, charge, solvent, basis):
     return mf
 
 
-class PySCF(Calculator):
-    """Energy and forces from PySCF; reuses the last density as a guess."""
+def pool_batch(items, charge, solvent, basis):
+    """Energies, gradients and Mayer orders for many structures at once."""
+    props, _ = pool.Pool().compute([(s, x) for s, x in items], charge,
+                                   pool.method_string("wB97X-D3BJ", basis, gradient=True),
+                                   pool.solvent_string(solvent))
+    return props
+
+
+class DFT(Calculator):
+    """Energy and forces: one pool job per call, or local PySCF."""
     implemented_properties = ["energy", "forces"]
 
     def __init__(self, charge, solvent, basis, **kw):
         super().__init__(**kw)
         self.charge, self.solvent, self.basis = charge, solvent, basis
-        self.dm, self.calls = None, 0
+        self.dm, self.calls, self.last = None, 0, None
 
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
         super().calculate(atoms, properties, system_changes)
+        self.calls += 1
+        sym = atoms.get_chemical_symbols()
         if pool.enabled():
-            # One "+grad" pyscfprops job per force call on the runner pool
-            # (GPU runners make each call seconds instead of minutes).
-            self.calls += 1
-            props, _ = pool.Pool().compute(
-                [(atoms.get_chemical_symbols(), atoms.positions)], self.charge,
-                pool.method_string("wB97X-D3BJ", self.basis, gradient=True),
-                pool.solvent_string(self.solvent))
-            g = np.array(props[0]["gradient"]).reshape(-1, 3)
-            self.results = {"energy": float(props[0]["energy"]) * EV, "forces": -g * EV / BOHR}
+            p = pool_batch([(sym, atoms.positions.copy())], self.charge, self.solvent, self.basis)[0]
+            self.last = p
+            g = np.array(p["gradient"]).reshape(-1, 3)
+            self.results = {"energy": float(p["energy"]) * EV, "forces": -g * EV / BOHR}
             return
-        mf = _mf(atoms.get_chemical_symbols(), atoms.positions, self.charge, self.solvent, self.basis)
+        mf = _mf(sym, atoms.positions, self.charge, self.solvent, self.basis)
         e = mf.kernel(dm0=self.dm) if self.dm is not None and self.dm.shape[0] == mf.mol.nao \
             else mf.kernel()
         if not mf.converged:
             mf = mf.newton()
             e = mf.kernel()
-        self.dm, self.calls = mf.make_rdm1(), self.calls + 1
+        self.dm = mf.make_rdm1()
         g = mf.nuc_grad_method().kernel()
+        self.last = {"energy": float(e)}
         self.results = {"energy": float(e) * EV, "forces": -np.asarray(g) * EV / BOHR}
 
 
-def thermo(sym, xyz, charge, solvent, basis):
-    """Energy in solvent; frequencies and the RRHO correction from an
-    analytic gas-phase Hessian at the same geometry (the PCM Hessian is
-    about 100x slower and changes thermal corrections little)."""
-    from pyscf.hessian import thermo as th
-    mf = _mf(sym, xyz, charge, solvent, basis)
-    e = float(mf.kernel())
-    out = {"energy_eh": e}
-    try:
-        gas = _mf(sym, xyz, charge, "gas", basis)
-        e_gas = float(gas.kernel())
-        h = gas.Hessian().kernel()
-        mf, e_ref = gas, e_gas
-        fr = th.harmonic_analysis(mf.mol, h)
-        t = th.thermo(mf, fr["freq_au"], 298.15, 101325)
-        freqs = [float(np.real(f)) if np.isreal(f) else -float(abs(np.imag(f)))
-                 for f in fr["freq_wavenumber"]]
-        g_rrho = float(t["G_tot"][0]) - e_ref
-        out.update({"freqs_cm1": freqs, "imaginary_cm1": [f for f in freqs if f < -20.0],
-                    "g_rrho_eh": g_rrho, "free_energy_eh": e + g_rrho})
-    except Exception as ex:  # noqa: BLE001 - no Hessian for this setup
-        out["hessian_error"] = f"{type(ex).__name__}: {ex}"[:200]
-    return out
+def fd_hessian_ev(sym, xyz, charge, solvent, basis):
+    """Finite-difference DFT Hessian (eV/A^2) from one parallel pool batch."""
+    disp = fdhess.displacements(np.asarray(xyz, float))
+    props = pool_batch([(sym, d) for d in disp], charge, solvent, basis)
+    hes = fdhess.hessian_from_gradients([p["gradient"] for p in props], len(sym))
+    return hes * EV / BOHR ** 2
 
 
 def optimise(sym, xyz, charge, solvent, basis, order, fmax=0.02, steps=80, log=None):
+    traj = log[:-4] + ".traj" if log and log.endswith(".log") else None
+    if traj and os.path.exists(traj) and os.path.getsize(traj) > 0:
+        try:   # resume from the last geometry of an interrupted run
+            from ase.io import read
+            last = read(traj, index=-1)
+            if last.get_chemical_symbols() == list(sym):
+                xyz = last.positions.copy()
+        except Exception:  # noqa: BLE001 - unreadable trajectory: start fresh
+            pass
     a = Atoms(sym, positions=xyz)
-    a.calc = PySCF(charge, solvent, basis)
-    conv = bool(Sella(a, order=order, internal=True, logfile=log).run(fmax=fmax, steps=steps))
-    return a.positions.copy(), conv, a.calc.calls
+    a.calc = DFT(charge, solvent, basis)
+    conv = False
+    kw = {}
+    if order == 1 and pool.enabled():
+        # Saddle searches start from an exact DFT Hessian built in parallel on
+        # the pool; otherwise Sella explores the curvature with one serial
+        # gradient call after another (most of an hour for 25 atoms).
+        kw = {"hessian_function": lambda at: fd_hessian_ev(at.get_chemical_symbols(), at.positions,
+                                                           charge, solvent, basis),
+              "diag_every_n": None}
+    for internal in (True, False):
+        try:
+            conv = bool(Sella(a, order=order, internal=internal, logfile=log, trajectory=traj,
+                              append_trajectory=True, **kw).run(fmax=fmax, steps=steps))
+            break
+        except Exception:  # noqa: BLE001 - retry in Cartesian coordinates
+            a.positions = np.asarray(xyz, float)
+    return a.positions.copy(), conv, a.calc.calls, a.calc.last
 
 
-def run(scan_dir, threads=8):
+def thermo(sym, xyz, charge, solvent, basis):
+    """Energy, frequencies (+ modes) and RRHO free energy at one geometry."""
+    xyz = np.asarray(xyz, float)
+    masses = [atomic_masses[atomic_numbers[s]] for s in sym]
+    if pool.enabled():
+        disp = fdhess.displacements(xyz)
+        props = pool_batch([(sym, xyz)] + [(sym, d) for d in disp], charge, solvent, basis)
+        e = float(props[0]["energy"])
+        hes = fdhess.hessian_from_gradients([p["gradient"] for p in props[1:]], len(sym))
+        source = "finite-difference Hessian from pool gradients (same solvent model)"
+    else:
+        from pyscf.hessian import thermo as th  # noqa: F401 - analytic Hessian path
+        mf = _mf(sym, xyz, charge, solvent, basis)
+        e = float(mf.kernel())
+        gas = _mf(sym, xyz, charge, "gas", basis)
+        gas.kernel()
+        hes = gas.Hessian().kernel().transpose(0, 2, 1, 3).reshape(3 * len(sym), 3 * len(sym))
+        source = "analytic gas-phase Hessian (local)"
+    freqs, modes = fdhess.normal_modes(hes, xyz, masses)
+    g_rrho = fdhess.rrho_gibbs_eh(freqs, sym, xyz)
+    return {"energy_eh": e, "freqs_cm1": [round(f, 1) for f in freqs],
+            "imaginary_cm1": [round(f, 1) for f in freqs if f < -refine.SOFT_CM1],
+            "small_imaginary_cm1": [round(f, 1) for f in freqs if -refine.SOFT_CM1 <= f < -20.0],
+            "g_rrho_eh": g_rrho, "free_energy_eh": e + g_rrho, "hessian": source,
+            "_lowest_mode": modes[0].tolist() if modes else None}
+
+
+def _bonds_present(props, names):
+    bo = {(i, j): b for i, j, b in (props or {}).get("mayer", [])}
+    out = {}
+    for name in names:
+        a, b = name.split("-")
+        i = int("".join(c for c in a if c.isdigit())) - 1
+        j = int("".join(c for c in b if c.isdigit())) - 1
+        out[name] = bo.get((min(i, j), max(i, j)), 0.0) >= analyze.BOND
+    return out
+
+
+def verify_connection(sym, ts_xyz, mode, charge, solvent, basis, step, out):
+    """Downhill from TS +/- KICK along the imaginary mode; compare basins."""
+    names = step["formed"] + step["broken"]
+
+    def down(sign):
+        x0 = np.asarray(ts_xyz) + sign * KICK_ANG * np.asarray(mode)
+        x, conv, calls, last = optimise(sym, x0, charge, solvent, basis, 0, fmax=0.05, steps=40,
+                                        log=os.path.join(out, f"sella_down{'+' if sign > 0 else '-'}.log"))
+        bonds = _bonds_present(last, names) if pool.enabled() else None
+        return {"converged": conv, "force_calls": calls, "bonds": bonds,
+                "energy_eh": (last or {}).get("energy"), "xyz": x.tolist()}
+    with ThreadPoolExecutor(2) as ex:
+        plus, minus = ex.map(down, (1.0, -1.0))
+    if plus["bonds"] is None:
+        return {"plus": plus, "minus": minus, "connects": None}
+
+    def score(e):
+        return sum(e["bonds"][b] for b in step["formed"]) - sum(e["bonds"][b] for b in step["broken"])
+    lo, hi = sorted((plus, minus), key=score)
+    return {"plus": plus, "minus": minus, "connects": score(hi) > score(lo),
+            "reactant_side": "plus" if lo is plus else "minus"}
+
+
+def run(scan_dir, threads=8, step_index=None):
     from pyscf import lib
     lib.num_threads(threads)
     r = json.load(open(os.path.join(scan_dir, "result.json")))
@@ -121,47 +208,73 @@ def run(scan_dir, threads=8):
     ix, q, solvent = r["indices"], r["charge"], r["solvent"]
     sym = xtbio.read_frames(os.path.join(scan_dir, "frames.xyz"))[0][1]
     basis = basis_for([q, ix["el_charge"], ix["nu_charge"]])
-    out = os.path.join(scan_dir, "dft_ts")
+    tag = "" if step_index is None else f"_step{step_index + 1}"
+    out = os.path.join(scan_dir, "dft_ts" + tag)
     os.makedirs(out, exist_ok=True)
-    ok = [s for s in ref["steps"] if refine.status(s) == "verified"]
-    if not ok:
-        raise RuntimeError("no verified xTB transition state to start from")
-    step = max(ok, key=lambda s: s["dG_span_kj"])
+    steps = [s for s in ref["steps"] if "ts_xyz" in s]
+    if not steps:
+        raise RuntimeError("no xTB transition state to start from")
+    if step_index is not None:
+        step = ref["steps"][step_index]
+    else:   # rate-limiting verified step, else the highest one that has a TS guess
+        ok = [s for s in steps if refine.status(s) == "verified"] or steps
+        step = max(ok, key=lambda s: s.get("dG_span_kj", s.get("dG_barrier_kj", 0)))
     t0 = time.time()
     res = {"method": f"{dft.XC}/{basis} (DF), IEF-PCM eps={dft.EPS.get(solvent)} ({solvent}); "
-                     "Sella TS, analytic Hessian, RRHO 298.15 K, 1 M",
-           "basis": basis, "step": {"formed": step["formed"], "broken": step["broken"]}}
-    ts_xyz, conv, calls = optimise(sym, np.array(step["ts_xyz"]), q, solvent, basis, 1,
-                                   log=os.path.join(out, "sella_ts.log"))
-    res["ts"] = thermo(sym, ts_xyz, q, solvent, basis)
-    res["ts"].update({"converged": conv, "force_calls": calls, "xyz": ts_xyz.tolist()})
-    rc_xyz, conv_rc, _ = optimise(sym, np.array(step["reactant_side"]["xyz"]), q, solvent, basis, 0,
-                                  log=os.path.join(out, "sella_rc.log"))
-    res["reactant_complex"] = thermo(sym, rc_xyz, q, solvent, basis)
-    res["reactant_complex"]["converged"] = conv_rc
-    sep = {}
-    for part in ("el", "nu"):
-        f = xtbio.read_frames(os.path.join(scan_dir, "refine", f"sep_{part}", "xtbopt.xyz"))[-1]
-        x, c, _ = optimise(f[1], f[2], ix[f"{part}_charge"], solvent, basis, 0,
-                           log=os.path.join(out, f"sella_{part}.log"))
-        sep[part] = thermo(f[1], x, ix[f"{part}_charge"], solvent, basis)
-        sep[part]["converged"] = c
-    res["separated"] = sep
+                     "Sella TS; RRHO 298.15 K (soft modes raised to 100 cm-1), 1 M",
+           "basis": basis, "computed_on": "pool" if pool.enabled() else "local",
+           "step": {"formed": step["formed"], "broken": step["broken"]}}
+
+    seps = {p: xtbio.read_frames(os.path.join(scan_dir, "refine", f"sep_{p}", "xtbopt.xyz"))[-1]
+            for p in ("el", "nu")}
+    jobs = {
+        "ts": (sym, np.array(step["ts_xyz"]), q, 1),
+        "reactant_complex": (sym, np.array(step["reactant_side"]["xyz"]), q, 0),
+        "el": (seps["el"][1], seps["el"][2], ix["el_charge"], 0),
+        "nu": (seps["nu"][1], seps["nu"][2], ix["nu_charge"], 0),
+    }
+
+    def opt_and_thermo(key):
+        s, x, c, order = jobs[key]
+        xo, conv, calls, _ = optimise(s, x, c, solvent, basis, order,
+                                      log=os.path.join(out, f"sella_{key}.log"))
+        th = thermo(s, xo, c, solvent, basis)
+        th.update({"converged": conv, "force_calls": calls, "xyz": xo.tolist()})
+        return key, th
+    with ThreadPoolExecutor(4) as ex:
+        pts = dict(ex.map(opt_and_thermo, list(jobs)))
+    ts = pts["ts"]
+    mode = ts.pop("_lowest_mode")
+    for k in pts:
+        pts[k].pop("_lowest_mode", None)
+    res["one_imaginary_mode"] = len(ts["imaginary_cm1"]) == 1
+    res["connection"] = verify_connection(sym, ts["xyz"], mode, q, solvent, basis, step, out) \
+        if res["one_imaginary_mode"] else None
     kj = xtbio.HARTREE_KJ
-    key = "free_energy_eh" if all("free_energy_eh" in d for d in (res["ts"], res["reactant_complex"],
-                                                                    sep["el"], sep["nu"])) else "energy_eh"
-    g_sep = sep["el"][key] + sep["nu"][key]
-    shift = refine.STD_STATE_KJ if key == "free_energy_eh" else 0.0
-    g_ts = (res["ts"][key] - g_sep) * kj + shift
-    g_rc = (res["reactant_complex"][key] - g_sep) * kj + shift
+    g_sep = pts["el"]["free_energy_eh"] + pts["nu"]["free_energy_eh"]
+    g_ts = (ts["free_energy_eh"] - g_sep) * kj + refine.STD_STATE_KJ
+    g_rc = (pts["reactant_complex"]["free_energy_eh"] - g_sep) * kj + refine.STD_STATE_KJ
     res.update({
-        "quantity": "dG" if key == "free_energy_eh" else "dE (no Hessian)",
+        "points": pts,
         "ts_from_separated_kj": round(g_ts, 1), "complex_from_separated_kj": round(g_rc, 1),
         "span_kj": round(g_ts - min(0.0, g_rc), 1),
-        "one_imaginary_mode": len(res["ts"].get("imaginary_cm1", [])) == 1,
+        "dE_ts_from_complex_kj": round((ts["energy_eh"] - pts["reactant_complex"]["energy_eh"]) * kj, 1),
         "seconds": round(time.time() - t0, 1),
     })
-    res["verified"] = res["ts"]["converged"] and res["one_imaginary_mode"]
+    conn = res["connection"] or {}
+    res["verified"] = bool(ts["converged"] and res["one_imaginary_mode"] and conn.get("connects"))
     with open(os.path.join(out, "dft_ts.json"), "w", encoding="ascii") as f:
         json.dump(res, f, indent=1)
     return res
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description="DFT transition state for one scanned reaction")
+    ap.add_argument("scan_dir")
+    ap.add_argument("--step", type=int, help="1-based step to refine (default: rate-limiting)")
+    ap.add_argument("--threads", type=int, default=8)
+    a = ap.parse_args()
+    r = run(a.scan_dir, a.threads, None if a.step is None else a.step - 1)
+    print(json.dumps({k: v for k, v in r.items() if k != "points"}, indent=1))
+    print("TS imaginary:", r["points"]["ts"]["imaginary_cm1"], "small:", r["points"]["ts"]["small_imaginary_cm1"])

@@ -63,12 +63,23 @@ def run(scan_dir, threads=8, basis="aug-cc-pvdz"):
     res = {"cc": f"DF-CCSD(T)/{basis} (Psi4, frozen core)", "dft": f"{dft.XC}/{dft_basis} (PySCF)",
            "geometries": "GFN2-xTB stationary points (verified TS, IRC reactant side, separated)",
            "points": {}}
+    out = os.path.join(scan_dir, "ccsdt")
+    os.makedirs(out, exist_ok=True)
+    cache_path = os.path.join(out, "points-cache.json")
+    cache = json.load(open(cache_path)) if os.path.exists(cache_path) else {}
     for k, (s, x, c) in pts.items():
+        if k in cache and cache[k].get("basis") == basis:   # finished in an earlier run
+            res["points"][k] = cache[k]
+            print(k, "cached", cache[k], flush=True)
+            continue
         t0 = time.time()
         e_cc = psi4_ccsdt(s, x, c, basis, threads)
         _, mf = dft.scf(s, x, c, "gas", basis=dft_basis)
         res["points"][k] = {"ccsdt_eh": e_cc, "dft_eh": float(mf.e_tot),
-                            "seconds": round(time.time() - t0, 1)}
+                            "seconds": round(time.time() - t0, 1), "basis": basis}
+        cache[k] = res["points"][k]
+        with open(cache_path, "w", encoding="ascii") as f:   # survive interruptions
+            json.dump(cache, f, indent=1)
         print(k, res["points"][k], flush=True)
     kj = xtbio.HARTREE_KJ
     p = res["points"]
@@ -78,8 +89,6 @@ def run(scan_dir, threads=8, basis="aug-cc-pvdz"):
         res[f"{m}_barrier_from_separated_kj"] = round((p["ts"][f"{m}_eh"] - sep) * kj, 1)
     res["dft_error_from_complex_kj"] = round(res["dft_barrier_from_complex_kj"]
                                              - res["ccsdt_barrier_from_complex_kj"], 1)
-    out = os.path.join(scan_dir, "ccsdt")
-    os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "ccsdt.json"), "w", encoding="ascii") as f:
         json.dump(res, f, indent=1)
     return res

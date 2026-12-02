@@ -30,7 +30,8 @@ import refine
 import xtbio
 
 EPS = {"water": 78.36, "acetonitrile": 35.69, "dmf": 37.22, "dmso": 46.83,
-       "ch2cl2": 8.93, "thf": 7.43, "methanol": 32.61, "toluene": 2.37}
+       "ch2cl2": 8.93, "thf": 7.43, "methanol": 32.61, "toluene": 2.37,
+       "acetone": 20.49, "benzene": 2.27, "chcl3": 4.71}
 XC, BASIS = "wb97x-d3bj", "def2-svp"
 ECP_ELEMENTS = {"Pd", "Pt", "Rh", "Ru", "Ag", "I", "Sn"}
 

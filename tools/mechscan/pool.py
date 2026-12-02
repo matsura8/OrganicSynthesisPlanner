@@ -47,7 +47,7 @@ def xyz_block(sym, xyz, comment="osp mechscan"):
 
 
 class Pool:
-    def __init__(self, address=None, cli=None, poll_s=3.0, timeout_s=7200):
+    def __init__(self, address=None, cli=None, poll_s=3.0, timeout_s=86400):
         address = address or os.environ.get("OSP_DFT_POOL", "")
         if ":" not in address:
             raise ValueError("pool address must be host:port")

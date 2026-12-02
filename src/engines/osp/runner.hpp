@@ -24,6 +24,7 @@
 
 #include <atomic>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -77,6 +78,13 @@ struct RunnerProbeOptions {
 // retried on the CPU,
 // and after two such failures in a row the GPU is no longer used.
 [[nodiscard]] EngineRun make_pyscf_engine_run(const ResearchRunOptions& opt, bool gpu_usable);
+// OSP-COMPUTE-10: PySCF single points (with gradient for "+grad" methods) and
+// properties for submitted structures; the result's per-species properties
+// are the PySCF runner's JSON document (energy, homo_ev, lumo_ev,
+// dipole_debye, mulliken, mayer [[i,j,order]], gradient in Eh/bohr).
+[[nodiscard]] CalcResult run_pyscfprops(const CalcRequest& req, const ResearchRunOptions& opt,
+                                        bool gpu_usable, std::mutex& gpu_lock,
+                                        std::atomic<int>& gpu_failures);
 
 // OSP-COMPUTE-09: parse an xtb --vfukui single point (stdout) and its
 // "charges" file into the xtbprops properties JSON; nullopt with `why`.

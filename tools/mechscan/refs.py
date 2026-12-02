@@ -31,6 +31,8 @@ REACTIONS = {
     "wil_me": ("williamson", "CBr", PHENOL),
     "wil_et": ("williamson", "CCBr", PHENOL),
     "wil_ipr": ("williamson", "CC(C)Br", PHENOL),
+    "wilk_me": ("williamson_k", "CBr", PHENOL),
+    "wilk_et": ("williamson_k", "CCBr", PHENOL),
     "snar_h": ("snar_cn", "Clc1ccccc1", DMA),
     "snar_m": ("snar_cn", f"Clc1cccc(c1){NO2}", DMA),
     "snar_o": ("snar_cn", f"Clc1ccccc1{NO2}", DMA),
@@ -41,7 +43,29 @@ REACTIONS = {
     "oa_h": ("suzuki", "Brc1ccccc1", None),
     "oa_ome": ("suzuki", "COc1ccc(Br)cc1", None),
     "oa_no2": ("suzuki", f"Brc1ccc(cc1){NO2}", None),
+    "oa_i": ("suzuki", "Ic1ccccc1", None),
 }
+
+# Curated experimental kinetics. Each entry: the measured quantity with its
+# conditions and source, the derived Gibbs energy (Eyring, 1 M standard
+# state), and which computed reactions it is compared with. Values come from
+# primary or review literature read in full; nothing is taken from memory.
+KB_T = 1.380649e-23 * 293.15 / 6.62607015e-34      # kB*T/h at 20 C, s-1
+CURATED = [
+    {"id": "jutand_pd_phx_dmf",
+     "source": "A. Jutand, Eur. J. Inorg. Chem. 2003, 2017-2040 (microreview), p. 2021, citing ref. [10]",
+     "system": "PhX + Pd0(PPh3)4 (2 mM) in DMF, 20 C; apparent second-order rate constants",
+     "k_M_s": {"PhI": 17.0, "PhOTf": 0.0017, "PhBr": 0.001},
+     "derived": {
+         "ddG_PhBr_minus_PhI_kj": 23.7,
+         "dG_app_PhI_kj": 64.9, "dG_app_PhBr_kj": 88.6,
+     },
+     "notes": ("Apparent constants include the PPh3 dissociation pre-equilibrium at the "
+               "experimental [PPh3], so only the PhBr/PhI ratio is compared. The model uses "
+               "Pd(PMe3)2, so the comparison assumes the halide effect transfers between "
+               "these phosphines."),
+     "compare": {"kind": "ddG", "higher": "oa_h", "lower": "oa_i", "value_kj": 23.7}},
+]
 
 # kind "order": barrier(a) < barrier(b) for each pair.
 # kind "mechanism": verdict starts with "concerted" or "stepwise".

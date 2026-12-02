@@ -118,6 +118,8 @@ def build_mean_field(mol, p, method, info):
         cls = {"restricted": dft.RKS, "unrestricted": dft.UKS, "restricted-open": dft.ROKS}[ref]
         mf = cls(mol)
         mf.xc = str(p.get("xc", "B3LYP"))
+        if any(tag in mf.xc.lower() for tag in ("-d3", "-d4")):
+            import pyscf.dispersion  # noqa: F401 - dispersion named inside the functional
         mf.grids.level = num(p, "grid_level", int, 3)
     else:
         cls = {"restricted": scf.RHF, "unrestricted": scf.UHF, "restricted-open": scf.ROHF}[ref]
@@ -163,6 +165,38 @@ def build_mean_field(mol, p, method, info):
     return mf
 
 
+def ecp_spec(atoms, basis):
+    """def2 basis sets use effective core potentials beyond Kr (OSP-COMPUTE-10)."""
+    from pyscf.data import elements
+    if not isinstance(basis, str) or not basis.lower().startswith("def2"):
+        return {}
+    return {el: basis for el in {a[0] for a in atoms} if elements.charge(el) > 36}
+
+
+def mayer_bond_orders(mf, threshold=0.05):
+    """Mayer bond orders [[i, j, order], ...] (0-based atoms) above threshold."""
+    import numpy as np
+    mol = mf.mol
+    s = mol.intor("int1e_ovlp")
+    dm = mf.make_rdm1()
+    if getattr(dm, "ndim", 2) == 3:          # unrestricted: alpha and beta
+        mats = [2.0 * (d @ s) for d in dm]
+    else:
+        mats = [dm @ s]
+    sl = mol.aoslice_by_atom()
+    out = []
+    for i in range(mol.natm):
+        a0, a1 = sl[i][2], sl[i][3]
+        for j in range(i + 1, mol.natm):
+            c0, c1 = sl[j][2], sl[j][3]
+            b = sum(float(np.sum(ps[a0:a1, c0:c1] * ps[c0:c1, a0:a1].T)) for ps in mats)
+            if len(mats) == 2:
+                b /= 2.0
+            if b >= threshold:
+                out.append([i, j, round(b, 4)])
+    return out
+
+
 def frontier(mf):
     import numpy as np
     e, occ = mf.mo_energy, mf.mo_occ
@@ -184,6 +218,7 @@ def run(job):
     lib.num_threads(num(p, "threads", int, 1))
     atoms = parse_xyz(job["xyz"])
     mol = gto.M(atom=[(a[0], a[1:]) for a in atoms], unit="Angstrom", basis=basis_spec(p),
+                ecp=ecp_spec(atoms, basis_spec(p)),
                 charge=int(job["charge"]), spin=int(job["multiplicity"]) - 1,
                 symmetry=flag(p, "symmetry"), max_memory=num(p, "memory_mb", int, 4000),
                 verbose=4)
@@ -277,6 +312,12 @@ def run(job):
         out["mulliken"] = [float(q) for q in mf.mulliken_pop(verbose=0)[1]]
     except Exception:  # noqa: BLE001 - optional properties
         pass
+    # OSP-COMPUTE-10: bond orders and gradients for the mechanism scans.
+    if flag(p, "mayer"):
+        out["mayer"] = mayer_bond_orders(mf)
+    if task == "gradient" and method not in ("MP2", "CCSD", "CCSD(T)"):
+        g = mf.nuc_grad_method().kernel()
+        out["gradient"] = [round(float(v), 10) for v in g.ravel()]   # Eh/bohr, atom-major
     out.update(info)
     out["versions"] = version_info(geometric_=p.get("task") == "optimize",
                                    dispersion=p.get("dispersion", "none") != "none",

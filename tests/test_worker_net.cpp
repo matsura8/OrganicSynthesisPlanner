@@ -513,7 +513,7 @@ TEST_CASE(worker_net_allowlist_unit_checks) {
     CHECK(!worker_engine_allowlisted(EngineKind::Rdkit));
     CHECK(worker_engine_allowlisted(EngineKind::Pyscf));
     CHECK(worker_engine_allowlisted(EngineKind::XtbProps));
-    CHECK_EQ(worker_allowlisted_engines().size(), 6u);
+    CHECK_EQ(worker_allowlisted_engines().size(), 7u);
 }
 
 TEST_CASE(worker_net_detail_field_dual_spelling_compat) {

@@ -28,6 +28,12 @@ MECH = {
     "williamson": {"el": "[CX4:1]Br", "nu": "c[OX1-:1]", "nu_prep": "[c:1][OX2H1]>>[c:1][O-]",
                    "approach": "backside", "solvent": "dmf", "form_end": 1.43,
                    "charge": -1, "label": "phenoxide + alkyl bromide (SN2)"},
+    # Potassium phenoxide as an ion pair: K+ sits on the oxygen (counterion
+    # model for Williamson conditions such as K2CO3 or KOtBu in DMF).
+    "williamson_k": {"el": "[CX4:1]Br", "nu": "c[OX1-:1]", "nu_prep": "[c:1][OX2H1]>>[c:1][O-]",
+                     "counterion": ("K", 2.55, 120.0),
+                     "approach": "backside", "solvent": "dmf", "form_end": 1.43,
+                     "charge": 0, "label": "potassium phenoxide ion pair + alkyl bromide (SN2)"},
     "snar_cn": {"el": "[c:1]Cl", "nu": "[NX3;H1,H2;!$(NC=[O,S,N]);!$(N-a):1]",
                 "approach": "ring_normal", "solvent": "dmso", "form_end": 1.50,
                 "charge": 0, "label": "amine + aryl chloride (SNAr)"},
@@ -35,7 +41,7 @@ MECH = {
               "nu": "[NX3;H2,H1;!$(NC=[O,S,N]);!$(Na):1]",
               "approach": "burgi_dunitz", "solvent": "ch2cl2", "form_end": 1.50,
               "charge": 0, "label": "amine + activated acid (acyl chloride model)"},
-    "suzuki": {"el": "[c:1]Br", "nu": None, "approach": "side_on", "solvent": "thf",
+    "suzuki": {"el": "[c:1][Br,I]", "nu": None, "approach": "side_on", "solvent": "thf",
                "form_end": 2.05, "charge": 0,
                "label": "aryl bromide + Pd(PMe3)2 (oxidative addition step)"},
 }
@@ -105,7 +111,29 @@ def species(cls, el_smiles, nu_smiles):
         nu = {"sym": ns, "xyz": nx, "atom": ia, "charge": Chem.GetFormalCharge(nm),
               "nb": [n.GetIdx() for n in nm.GetAtomWithIdx(ia).GetNeighbors()],
               "smiles": Chem.MolToSmiles(Chem.RemoveHs(nm))}
+        if m.get("counterion"):
+            add_counterion(nu, *m["counterion"])
     return el, nu
+
+
+def add_counterion(nu, element, dist, angle_deg):
+    """Put a +1 counterion on the reacting atom, in the plane of its first
+    neighbour's ring, at `angle_deg` from the neighbour-atom bond. The free
+    lone pair (along the bond axis, away from the neighbour) stays open."""
+    x, ia = np.array(nu["xyz"]), nu["atom"]
+    nb = nu["nb"][0]
+    u = _unit(x[ia] - x[nb])
+    others = [j for j in range(len(x)) if j not in (ia, nb)]
+    ref = x[min(others, key=lambda j: np.linalg.norm(x[j] - x[nb]))] - x[nb]
+    n = np.cross(u, ref)
+    n = _unit(n) if np.linalg.norm(n) > 1e-6 else _unit(np.cross(u, [0, 0, 1.0]))
+    p = _unit(np.cross(n, u))
+    a = math.radians(180.0 - angle_deg)
+    pos = x[ia] + dist * (math.cos(a) * u + math.sin(a) * p)
+    nu["sym"] = list(nu["sym"]) + [element]
+    nu["xyz"] = np.vstack([x, pos])
+    nu["charge"] += 1
+    nu["smiles"] += f".[{element}+]"
 
 
 def _unit(v):

@@ -195,9 +195,26 @@ def main():
     finish(results, os.path.join(a.out, "benchmark.json"))
 
 
+def curated(results):
+    """Compare computed barriers with the curated experimental data."""
+    rows = []
+    for c in refs.CURATED:
+        cmp_ = c["compare"]
+        row = {"id": c["id"], "source": c["source"], "experiment_kj": cmp_["value_kj"],
+               "kind": cmp_["kind"], "computed": {}}
+        for lv, fn in LEVELS.items():
+            hi, lo = fn(results.get(cmp_["higher"], {})), fn(results.get(cmp_["lower"], {}))
+            if hi is not None and lo is not None:
+                row["computed"][lv] = {"value_kj": round(hi - lo, 1),
+                                       "error_kj": round(hi - lo - cmp_["value_kj"], 1)}
+        rows.append(row)
+    return rows
+
+
 def finish(results, path):
     report = {"results": results,
-              "expectations": {lv: evaluate(results, fn) for lv, fn in LEVELS.items()}}
+              "expectations": {lv: evaluate(results, fn) for lv, fn in LEVELS.items()},
+              "curated": curated(results)}
     with open(path, "w", encoding="ascii") as f:
         json.dump(report, f, indent=2)
     for rid, r in results.items():
@@ -211,6 +228,9 @@ def finish(results, path):
         for row in rows:
             if row["checked"]:
                 print(f"[{lv}] {row['id']}: {row['agreed']}/{row['checked']} agree")
+    for row in report["curated"]:
+        got = ", ".join(f"{lv} {v['value_kj']} ({v['error_kj']:+})" for lv, v in row["computed"].items())
+        print(f"[curated] {row['id']}: experiment {row['experiment_kj']} kJ/mol; computed {got or 'n/a'}")
 
 
 if __name__ == "__main__":

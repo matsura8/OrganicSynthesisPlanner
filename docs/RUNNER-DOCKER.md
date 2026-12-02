@@ -266,6 +266,7 @@ reports the engines it executes in its `jobs` capability.
 | xtb, tblite | `gfn1`, `gfn2` | gas, ALPB(water) |
 | pyscf (OSP-COMPUTE-08) | `<method>/<basis>[/<dispersion>]` | gas, CPCM(water) |
 | xtbprops (OSP-COMPUTE-09) | `gfn2`, `gfn1` | gas, ALPB(water) |
+| pyscfprops (OSP-COMPUTE-10) | `<method>/<basis>[/<dispersion>][+grad]` (HF or a functional) | gas, `pcm(<solvent>)` |
 
 **PySCF methods** (case-insensitive; anything else is refused by the
 coordinator's policy):
@@ -337,6 +338,57 @@ Measured on 3,774 molecules (2026-12-01): 10 local xtb processes took
 work on the fastest, none recomputed locally. Energies matched the local
 results to a median of 1e-5 kJ/mol. 25 flexible molecules optimised to a
 slightly different minimum (at most 4.5 kJ/mol apart).
+
+**pyscfprops: PySCF for any molecule (OSP-COMPUTE-10).** Like xtbprops, a
+pyscfprops job carries its own structures (`m-<hex>` labels), but each one gets a
+PySCF single point instead of xtb. The mechanism scans
+([MECHANISM-SCAN.md](MECHANISM-SCAN.md)) use it for their DFT points and, with
+`+grad`, for DFT transition-state searches.
+
+- *Methods:* HF or a functional from the PySCF worker list, with these
+  additions: `wB97X-D3BJ` (the Najibi-Goerigk functional, dispersion built in)
+  and the diffuse bases `def2-SVPD` and `def2-TZVPD`. MP2 and CCSD are refused
+  (no gradients or properties there). Plain `wB97X` is not offered, because
+  `wB97X/.../d3bj` is a different functional from `wB97X-D3BJ` (0.18 Eh apart
+  for phenoxide).
+- *`+grad`* adds the analytic nuclear gradient, for example
+  `wB97X-D3BJ/def2-SVPD+grad`.
+- *Solvents:* `gas` or IEF-PCM as `pcm(<name>)`, with the solvent's dielectric
+  constant. Names: water, methanol, acetonitrile, dmso, dmf, acetone, thf,
+  ch2cl2, chcl3, toluene, benzene, hexane.
+- *Structures:* the xtbprops checks, plus Li, Na, K and Pd (counterions and
+  palladium catalysts; def2 bases use effective core potentials beyond Kr).
+  At most 80 atoms.
+- *Charge:* any allowlisted `"<charge> / <mult>"`, the same for every
+  structure in a job.
+- *Result per structure:* the PySCF runner's JSON document. It holds
+  `energy` (Eh), `converged`, `homo_ev`, `lumo_ev`, `dipole_debye`,
+  `mulliken`, `mayer` (`[[i, j, order], ...]`, 0-based, order >= 0.05),
+  `gradient` (Eh/bohr, atom-major, `+grad` only), `nao`, `device` and
+  `wall_seconds`.
+- *Execution:* structures run one after another, each with the job's whole
+  thread budget. GPU runners use GPU4PySCF for jobs of 150 or more basis
+  functions, as for pyscf jobs.
+
+Runners with PySCF list `pyscfprops` in their `jobs` capability. A runner can
+also use a PySCF in WSL (`OSP_PYSCF_PYTHON=wsl:<distro>:<python>`): the
+capability probe now launches the runner script the same way as real jobs.
+
+```bash
+osp_cli --worker-submit-xyz <host> 7411 dft1 molecules.json --engine pyscfprops         --method "wB97X-D3BJ/def2-SVPD+grad" --solvent "pcm(dmf)" --charge-spin "-1 / singlet" --split
+osp_cli --worker-result <host> 7411 dft1
+```
+
+Verified (2026-12-01) on a private test coordinator on Apache with one
+runner using the WSL PySCF environment:
+- Two neutral structures in a divided job: energies, orbitals, dipoles,
+  charges and Mayer orders (O-H 0.9996 for water).
+- Phenoxide anion, `wB97X-D3BJ/def2-SVPD+grad` in `pcm(dmf)`: a converged
+  energy, a 36-component gradient and Mulliken charges summing to -1.000. The
+  energy matches a local PySCF run of the same input to within 1e-10 Eh. It
+  took 155 s on Apache's CPU.
+- Refusals: MP2, unknown solvents, non-allowlisted elements, more than 80
+  atoms, and submissions when no active runner has pyscfprops.
 
 **Failed parts and unreliable runners.** A part that fails goes back into
 the queue for a *different* runner, up to 3 attempts in total, as long as

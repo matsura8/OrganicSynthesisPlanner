@@ -22,6 +22,10 @@ mechanisms from the Strata knowledge base. Later milestones:
   2026-12-03): compare the barriers of rival paths from the same reactants
   (substitution or elimination, different sites) and report which is favoured
   and whether the difference exceeds the expected error.
+  The comparison runs at the **reaction temperature** (owner, 2026-12-03),
+  because the favoured path can change with heating. `temperature.py` gives the
+  barrier, activation enthalpy and entropy and the rate at any temperature from
+  the frequencies saved by `dfts.py`; the solvent model stays at 25 C.
   **Method selection** (owner, 2026-12-03): the sensitivity rules of M2b decide
   which calculations each reaction needs. Order: finish M2b, then M3.
 - **M4:** barriers as rxnmodel descriptors; `osp_cli` integration; viewer.

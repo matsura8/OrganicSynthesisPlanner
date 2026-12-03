@@ -285,5 +285,50 @@ class PoolRetryTest(unittest.TestCase):
             p.wait("j", ["a"])
 
 
+class TemperatureTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            import ase  # noqa: F401
+        except ImportError:
+            self.skipTest("ase not installed")
+
+    def test_standard_state_matches_refine(self):
+        import refine
+        import temperature
+        self.assertAlmostEqual(temperature.std_state_kj(298.15), refine.STD_STATE_KJ, places=1)
+
+    def test_rate_round_trip_with_curated_eyring(self):
+        import refs
+        import temperature
+        for k in (1e-4, 1.93, 50.0):
+            self.assertAlmostEqual(temperature.rate_constant(refs.eyring_kj(k), 298.15) / k, 1.0, places=2)
+
+    def test_activation_entropy_matches_ase(self):
+        """dS of joining two molecules against ASE's ideal-gas entropies."""
+        import math
+        import fdhess
+        import temperature
+        from ase import Atoms
+        from ase.thermochemistry import IdealGasThermo
+        mono = {"energy_eh": -76.0, "freqs_cm1": [1600.0, 3700.0, 3800.0],
+                "xyz": [[0, 0, 0], [0, 0.757, 0.586], [0, -0.757, 0.586]]}
+        pair = {"energy_eh": -151.98, "xyz": mono["xyz"] + [[x, y, z + 3.0] for x, y, z in mono["xyz"]],
+                "freqs_cm1": [110.0, 120.0, 130.0, 140.0, 150.0, 160.0, 1600.0, 1600.0, 3700.0, 3700.0, 3800.0, 3800.0]}
+        o = ["O", "H", "H"]
+        t = 298.15
+        dg, dh, ds = temperature.activation({"ts": pair, "el": mono, "nu": mono},
+                                            {"ts": o + o, "el": o, "nu": o}, t)
+
+        def entropy(p, sym):
+            th = IdealGasThermo(vib_energies=[f / fdhess.AU_CM1 * fdhess.EV for f in p["freqs_cm1"]],
+                                geometry="nonlinear", atoms=Atoms(sym, positions=p["xyz"]), symmetrynumber=1,
+                                spin=0, potentialenergy=0.0)
+            return th.get_entropy(t, 101325.0, verbose=False) * 96485.33212          # J/(mol K)
+        r = 8.314462618
+        ref = entropy(pair, o + o) - 2 * entropy(mono, o) + r * math.log(0.082057366 * t) + r  # 1 atm -> 1 M
+        self.assertAlmostEqual(ds, ref, delta=0.2)
+        self.assertAlmostEqual(dg, dh - t * ds / 1000.0, places=6)
+
+
 if __name__ == "__main__":
     unittest.main()

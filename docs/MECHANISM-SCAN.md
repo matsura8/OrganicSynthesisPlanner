@@ -448,6 +448,38 @@ bond forms):
 `organic-chemistry-literature`, 32 PDFs). Values are cited, not copied.
 The phenoxide reference (Cook et al. 1966) is not among them.
 
+## Functional choice: first evidence (M2b, 2026-12-03)
+
+Two independent checks agree. Both are small, so the rule below is provisional.
+
+**Against measured barriers** (5 verified DFT transition states from two
+reactions: Et3N + EtI in DMSO and THF, piperidine + DNCB in DMSO, DMF and
+acetone; def2-TZVPD single points on the wB97X-D3BJ/def2-SVP geometries,
+thermal corrections from the optimisation level, `optsens.py`):
+
+| Functional | Mean error | MAE (kJ/mol) |
+|---|---|---|
+| M06-2X | 0.0 | 1.9 |
+| wB97X-D3BJ | +7.9 | 7.9 |
+| PBE0-D3 | -9.5 | 9.5 |
+| B3LYP-D3 | -12.9 | 12.9 |
+
+**Against DF-CCSD(T)/aug-cc-pVDZ** (phenoxide + CH3Br and sn2_me, gas phase,
+same basis and xTB geometries, barriers from the complex and from the separated
+reactants, `ccfunc.py`): MAE M06-2X 2.5, PBE0-D3 3.7, wB97X-D3BJ 9.5 (always too
+high), B3LYP-D3 11.5 kJ/mol.
+
+Other findings on optimised transition states: def2-SVP puts SNAr barriers
+23-25 kJ/mol too low (def2-TZVP and TZVPD agree within 1.2 kJ/mol); the
+piperidine activation entropy matches experiment (-168.7 against -167.8
+J/(mol K)); SMD does not shrink the exaggerated Menshutkin solvent spread
+obtained on xTB geometries.
+
+**Provisional rule (main-group reactions, no metals):** optimise with
+wB97X-D3BJ/def2-SVP (def2-SVPD when charged), then M06-2X/def2-TZVPD single
+points. Not yet tested for Pd, anions against experiment, or other reaction
+classes; the measured points cover only two reactions.
+
 ## Truncation and charge (pilot for M2c, 2026-12-02)
 
 Error in the GFN2-xTB reaction energy (kJ/mol) when a straight chain is

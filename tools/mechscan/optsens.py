@@ -7,7 +7,7 @@ no longer in question.
 
   python optsens.py <bench dir> [--only substring]
 
-For each verified dft_ts*.json: single points with the larger basis sets at the
+For each verified dft_ts*.json: single points with larger basis sets and other functionals at the
 optimised geometries. barrier(new) = barrier(dfts) + change of the electronic
 barrier; the thermal corrections stay those of the optimisation level. Results
 go next to it as optsens.json and are reused."""
@@ -21,7 +21,15 @@ import pool
 import xtbio
 
 KJ = xtbio.HARTREE_KJ
-BASES = ("def2-tzvp", "def2-tzvpd")
+# name: (functional, basis, dispersion). The first two keep the functional of the
+# optimisation; the others keep the large basis and change the functional.
+LEVELS = {
+    "def2-tzvp": ("wB97X-D3BJ", "def2-tzvp", None),
+    "def2-tzvpd": ("wB97X-D3BJ", "def2-tzvpd", None),
+    "m06-2x/tzvpd": ("M06-2X", "def2-tzvpd", None),
+    "pbe0-d3/tzvpd": ("PBE0", "def2-tzvpd", "d3bj"),
+    "b3lyp-d3/tzvpd": ("B3LYP", "def2-tzvpd", "d3bj"),
+}
 
 
 def electronic_barrier(e):
@@ -34,7 +42,7 @@ def check(path, scan_dir):
     if not r.get("verified"):
         return None
     res = json.load(open(out)) if os.path.exists(out) else {}
-    if set(BASES) <= set(res.get("barrier_kj", {})):
+    if set(LEVELS) <= set(res.get("barrier_kj", {})):
         return res
     meta = json.load(open(os.path.join(scan_dir, "result.json")))
     sym = xtbio.read_frames(os.path.join(scan_dir, "frames.xyz"))[0][1]
@@ -43,14 +51,17 @@ def check(path, scan_dir):
            ("nu", sym[ix["n_el"]:], p["nu"]["xyz"], ix["nu_charge"]),
            ("ts", sym, p["ts"]["xyz"], meta["charge"])]
     e0 = {k: p[k]["energy_eh"] for k, *_ in pts}
-    res = {"optimised_at": r["basis"], "barrier_kj": {"optimised level": r["ts_from_separated_kj"]}}
+    res = {"optimised_at": r["basis"],
+           "barrier_kj": dict(res.get("barrier_kj", {}), **{"optimised level": r["ts_from_separated_kj"]})}
     groups = {}
     for x in pts:
         groups.setdefault(x[3], []).append(x)
-    for b in BASES:
+    for b, (xc, basis, disp) in LEVELS.items():
+        if b in res["barrier_kj"]:
+            continue
         e = {}
         for q, items in groups.items():
-            props, _ = pool.Pool().compute([(x[1], x[2]) for x in items], q, pool.method_string("wB97X-D3BJ", b),
+            props, _ = pool.Pool().compute([(x[1], x[2]) for x in items], q, pool.method_string(xc, basis, disp),
                                            pool.solvent_string(meta["solvent"]))
             for x, pr in zip(items, props):
                 if not pr.get("converged"):

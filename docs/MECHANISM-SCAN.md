@@ -18,7 +18,12 @@ mechanisms from the Strata knowledge base. Later milestones:
   compare with prior full results first, and truncate only where the effect
   is negligible. See "Truncation and charge" below.
 - **M3:** metadynamics for unknown mechanisms; optional CP2K
-  explicit-solvent dynamics.
+  explicit-solvent dynamics. Includes a **competition step** (owner,
+  2026-12-03): compare the barriers of rival paths from the same reactants
+  (substitution or elimination, different sites) and report which is favoured
+  and whether the difference exceeds the expected error.
+  **Method selection** (owner, 2026-12-03): the sensitivity rules of M2b decide
+  which calculations each reaction needs. Order: finish M2b, then M3.
 - **M4:** barriers as rxnmodel descriptors; `osp_cli` integration; viewer.
 - **M5:** output a visual diagram (picture) of a completed mechanism
   (owner request, 2026-12-02).

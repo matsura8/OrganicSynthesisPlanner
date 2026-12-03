@@ -301,7 +301,19 @@ def run(job):
         mf = on_device(build_mean_field(mol, p, method if method == "DFT" else "HF", info))
 
     e_tot = mf.kernel()
+    want_grad = task == "gradient" and method not in ("MP2", "CCSD", "CCSD(T)")
+    gradient = None
     if gpu:
+        if want_grad and mf.converged:
+            # Before to_cpu(): the gradient is most of the work, and after the
+            # conversion it would run on the CPU (it did until 2026-12-02).
+            try:
+                g = mf.nuc_grad_method().kernel()
+                gradient = g.get() if hasattr(g, "get") else g
+                info["gradient_device"] = "gpu"
+            except Exception as e:  # noqa: BLE001 - fall back to the CPU gradient
+                info["gradient_device"] = "cpu"
+                info["gpu_gradient_error"] = f"{type(e).__name__}: {e}"[:200]
         mf = mf.to_cpu()  # properties and post-HF on the CPU
     out["scf_converged"] = bool(mf.converged)
     out["scf_cycles"] = getattr(mf, "cycles", None)
@@ -338,9 +350,10 @@ def run(job):
     # OSP-COMPUTE-10: bond orders and gradients for the mechanism scans.
     if flag(p, "mayer"):
         out["mayer"] = mayer_bond_orders(mf)
-    if task == "gradient" and method not in ("MP2", "CCSD", "CCSD(T)"):
-        g = mf.nuc_grad_method().kernel()
-        out["gradient"] = [round(float(v), 10) for v in g.ravel()]   # Eh/bohr, atom-major
+    if want_grad:
+        if gradient is None:
+            gradient = mf.nuc_grad_method().kernel()
+        out["gradient"] = [round(float(v), 10) for v in gradient.ravel()]   # Eh/bohr, atom-major
     out.update(info)
     out["versions"] = version_info(geometric_=p.get("task") == "optimize",
                                    dispersion=p.get("dispersion", "none") != "none",

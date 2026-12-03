@@ -1,5 +1,31 @@
 # Organic Synthesis Planner
 
+## Primary research goal
+
+Develop AI-guided computational method selection across open-source chemistry
+suites. Choose calculation recipes according to the molecule, reaction class,
+available evidence, and accuracy needed for the decision. Compare inexpensive
+screening with higher-level calculations where reference data justify the
+additional cost.
+
+1. **Advance retrosynthetic planning.** Use reaction precedents and computed
+   evidence to evaluate candidate disconnections and rank multistep routes.
+2. **Determine mechanisms.** Compare candidate pathways, intermediates,
+   transition states, and activation barriers against appropriate evidence.
+3. **Reduce thermodynamic and process energy costs.** Use calculated
+   thermodynamic quantities to screen alternatives, and evaluate batch heating
+   and cooling duties under comparable conditions.
+4. **Increase yields.** Evaluate whether computed descriptors and model-guided
+   method choices improve the prioritization of higher-yield candidates on
+   held-out experimental data.
+5. **Find novel reactions.** Propose and rank candidate transformations for
+   experimental validation, with provenance and uncertainty attached.
+
+Evaluate method selection against fixed computational recipes. Track accuracy,
+runtime, convergence, uncertainty, and the experimental or numerical references
+used to judge each result. Use the calibration milestone below to define
+when a method choice is supported.
+
 ## Project and first draft
 
 Build a cross-platform, local-first C++20/CMake application in its own folder on the Windows build host. Keep all project source in this new Git repository. Use Qt 6 Widgets and RDKit C++ for the desktop workbench. Plan Apache-2.0 source licensing and publish a dependency and data license manifest. Keep the core buildable with no network and make GUI/scientific dependencies optional at configure time. Only use curated low-risk educational examples throughout development.

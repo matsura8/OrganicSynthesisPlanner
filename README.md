@@ -1,15 +1,32 @@
 # Organic Synthesis Planner
 
-Local-first C++20 application scaffold for comparing multi-step organic
-synthesis routes. This repository implements the **first draft** defined in
-`PLAN.md`: a dependency-light core, a command-line demo, CTest checks and a
-configure-optional Qt 6 shell.
+Local-first C++20 workbench for organic synthesis research and route comparison.
 
-> **Important - data status.** Every molecule, reagent, cost, energy and
-> hazard value in this milestone is **illustrative synthetic fixture data**
-> (`src/core/fixtures.cpp`, dataset `synthetic-fixture-v1`). Nothing here is
-> a chemistry prediction, a real catalog price or a real toxicology result,
-> and no placeholder is presented as a prediction.
+## Primary research goal
+
+OSP aims to guide computational method selection with AI across open-source
+chemistry suites. It will choose and benchmark calculation recipes for each
+chemical question against experimental and reference data, with reproducible
+settings, uncertainty, and computational cost recorded.
+
+- **Retrosynthesis.** Evaluate candidate disconnections and compare multistep
+  routes using reaction precedents and calculated evidence.
+- **Mechanisms.** Compare plausible pathways and characterize intermediates,
+  transition states, and barriers.
+- **Energy costs.** Screen for energetically favorable routes and estimate
+  process heating and cooling demand under defined conditions.
+- **Yields.** Prioritize candidate reactions and routes with stronger evidence
+  for higher yields.
+- **Novel reactions.** Propose and rank new transformations for experimental
+  validation.
+
+The first draft described below implements the scaffold in [PLAN.md](PLAN.md)
+with a dependency-light core, a command-line demo, CTest checks, and an
+optional Qt 6 shell.
+
+> **First-draft data.** The examples in this milestone use illustrative
+> synthetic fixture data from `src/core/fixtures.cpp` and the
+> `synthetic-fixture-v1` dataset.
 
 ## What the first draft does
 

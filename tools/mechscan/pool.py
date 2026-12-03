@@ -97,9 +97,10 @@ class Pool:
         # Runners take their assigned batch parts first, in job-id order, and
         # unassigned jobs last. An optimisation step waits for one structure at a
         # time, so it goes in as a one-part batch (assigned) whose id sorts ahead
-        # of the Hessian batches ("mech-0-" < "mech-00..."). OSP_POOL_PRIORITY=0
+        # of the Hessian batches ("mech-0-" < "mech-00..."). Small batches of up to
+        # 8 structures (single-point sets) go ahead too. OSP_POOL_PRIORITY=0
         # turns this off. It changes when and where a job runs, not the method.
-        first = len(items) == 1 and os.environ.get("OSP_POOL_PRIORITY", "1") != "0"
+        first = len(items) <= 8 and os.environ.get("OSP_POOL_PRIORITY", "1") != "0"
         job = ("mech-0-" if first else "mech-") + hashlib.sha1("".join(labels).encode()).hexdigest()[:10] + \
               f"-{int(time.time() * 1000) % 100000000}"
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="ascii",

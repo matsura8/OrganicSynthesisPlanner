@@ -249,5 +249,41 @@ class DftScanTest(unittest.TestCase):
         self.assertIsNone(dftscan.pick_ts([v / 2625.5 for v in (0.0, 8.1, 12.9, 12.5, 14.1)]))
 
 
+class PoolRetryTest(unittest.TestCase):
+    """A dropped coordinator call must not lose hours of work."""
+
+    def setUp(self):
+        import pool
+        self.pool = pool
+        self.sleep, pool.time.sleep = pool.time.sleep, lambda s: None
+
+    def tearDown(self):
+        self.pool.time.sleep = self.sleep
+
+    def make(self, replies):
+        p = self.pool.Pool.__new__(self.pool.Pool)
+        p.host, p.port, p.cli, p.poll_s, p.timeout_s = "h", "1", "osp_cli", 0.0, 100
+        calls = []
+
+        def run(args):
+            calls.append(args[0])
+            return replies.pop(0)
+        p._run = run
+        return p, calls
+
+    def test_wait_survives_transport_errors(self):
+        bad = (1, "status rejected: transport: recv() failed or timed out", "")
+        res = '{"state":"done","results":[{"id":"a","properties":{"energy":1.0}}],"failures":[],"ran":"x"}'
+        p, calls = self.make([bad, (0, "state: done", ""), (1, '{"error":"transport: timed out"}', ""),
+                              (0, "state: done", ""), (0, res, "")])
+        got, ran = p.wait("j", ["a"])
+        self.assertEqual((got[0]["energy"], ran), (1.0, "x"))
+
+    def test_real_errors_still_raise(self):
+        p, _ = self.make([(1, "status rejected: no such job: j", "")])
+        with self.assertRaises(RuntimeError):
+            p.wait("j", ["a"])
+
+
 if __name__ == "__main__":
     unittest.main()

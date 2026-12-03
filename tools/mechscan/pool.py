@@ -118,6 +118,15 @@ class Pool:
             t0 = time.time()
             while True:
                 code, out, err = self._run(args)
+                if code != 0 and "transport:" in out + err:
+                    # No answer: the job may have arrived. Ask before resending.
+                    time.sleep(10)
+                    c2, o2, e2 = self._run(["--worker-status", self.host, self.port, job])
+                    if c2 == 0:
+                        code = 0
+                        break
+                    if time.time() - t0 <= self.timeout_s:
+                        continue
                 if code == 0 or "no active runner" not in out + err                         or time.time() - t0 > self.timeout_s:
                     break
                 time.sleep(15)
@@ -136,6 +145,9 @@ class Pool:
             # polling with it starves the runners' heartbeats.
             code, out, err = self._run(["--worker-status", self.host, self.port, job])
             fields = dict(ln.split(": ", 1) for ln in out.splitlines() if ": " in ln)
+            if code != 0 and "transport:" in out + err and time.time() - t0 <= self.timeout_s:
+                time.sleep(15)                   # busy or restarting coordinator
+                continue
             if code != 0:
                 raise RuntimeError(f"pool status failed: {out or err}"[:400])
             if fields.get("state") in ("cancelled", "expired"):
@@ -148,6 +160,9 @@ class Pool:
                 continue
             code, out, err = self._run(["--worker-result", self.host, self.port, job])
             doc = json.loads(out) if out.startswith("{") else {"error": out or err}
+            if "transport:" in str(doc.get("error", "")) and time.time() - t0 <= self.timeout_s:
+                time.sleep(15)
+                continue
             if "error" in doc:
                 raise RuntimeError(f"pool result failed: {doc['error']}"[:400])
             if doc["failures"]:

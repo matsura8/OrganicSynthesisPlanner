@@ -4,10 +4,14 @@ Local-first C++20 workbench for organic synthesis research and route comparison.
 
 ## Primary research goal
 
-OSP aims to guide computational method selection with AI across open-source
-chemistry suites. It will choose and benchmark calculation recipes for each
-chemical question against experimental and reference data, with reproducible
-settings, uncertainty, and computational cost recorded.
+OSP aims to use AI to choose and combine methods from open-source
+computational chemistry suites for the question at hand. The workflow will
+record reaction conditions, products, byproducts, and mechanisms documented in
+the research literature. It will benchmark methods against experimental and
+reference data and record calculation settings, uncertainty, and runtime. OSP
+will use pattern recognition across these records to choose more efficient
+methods for future calculations, future reactions, and build confidence in
+calculations for novel reactions.
 
 - **Retrosynthesis.** Evaluate candidate disconnections and compare multistep
   routes using reaction precedents and calculated evidence.

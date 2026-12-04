@@ -68,6 +68,10 @@ def main():
     d = json.load(open(a.dft_ts))
     sym = split_symbols(os.path.dirname(os.path.dirname(os.path.abspath(a.dft_ts))))
     print(f"stored barrier at 25 C: {d['ts_from_separated_kj']} kJ/mol, verified: {d['verified']}")
+    refined = d.get("barrier_refinement", {})
+    if refined.get("status") == "refined":
+        print(f"calibrated barrier at 25 C: {refined['ts_from_separated_kj']} kJ/mol "
+              f"({refined['method']}); temperature sweep uses the original level.")
     print(f"{'T/C':>6s}{'dG':>8s}{'dH':>8s}{'dS':>9s}{'k / M-1 s-1':>14s}{'k/k(25 C)':>11s}")
     k25 = rate_constant(barrier(d["points"], sym, 298.15), 298.15)
     for c in (float(x) for x in a.temps.split(",")):

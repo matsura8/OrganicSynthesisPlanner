@@ -36,6 +36,7 @@ from sella import Sella
 import analyze
 import dft
 import fdhess
+import optsens
 import pool
 import refine
 import xtbio
@@ -317,8 +318,15 @@ def run(scan_dir, threads=8, step_index=None, step=None, tag=None):
     })
     conn = res["connection"] or {}
     res["verified"] = bool(ts["converged"] and res["one_imaginary_mode"] and conn.get("connects"))
-    with open(os.path.join(out, "dft_ts.json"), "w", encoding="ascii") as f:
+    result_path = os.path.join(out, "dft_ts.json")
+    with open(result_path, "w", encoding="ascii") as f:
         json.dump(res, f, indent=1)
+    refinement = optsens.calibrated_barrier(res, r, sym)
+    if refinement is not None:
+        res["barrier_refinement"] = refinement
+        with open(result_path + ".tmp", "w", encoding="ascii") as f:
+            json.dump(res, f, indent=1)
+        os.replace(result_path + ".tmp", result_path)
     return res
 
 

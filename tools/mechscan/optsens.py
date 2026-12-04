@@ -15,6 +15,7 @@ import argparse
 import glob
 import json
 import os
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 import pool
@@ -36,6 +37,73 @@ def electronic_barrier(e):
     return (e["ts"] - e["el"] - e["nu"]) * KJ
 
 
+def fixed_geometry_barrier(result, meta, symbols, level):
+    """Replace the electronic barrier while retaining the original RRHO correction."""
+    xc, basis, dispersion = LEVELS[level]
+    ix, points = meta["indices"], result["points"]
+    n_el = ix["n_el"]
+    groups = {}
+    for name, syms, charge in (
+        ("el", symbols[:n_el], ix["el_charge"]),
+        ("nu", symbols[n_el:], ix["nu_charge"]),
+        ("ts", symbols, meta["charge"]),
+    ):
+        groups.setdefault(charge, []).append((name, syms, points[name]["xyz"]))
+    original = {name: points[name]["energy_eh"] for name in ("el", "nu", "ts")}
+    energies = {}
+    method = pool.method_string(xc, basis, dispersion)
+    solvent = pool.solvent_string(meta["solvent"])
+    for charge, items in groups.items():
+        props, _ = pool.Pool().compute([(syms, xyz) for _, syms, xyz in items], charge, method, solvent)
+        if len(props) != len(items):
+            raise RuntimeError(f"{level}: incomplete pool result")
+        for (name, _, _), prop in zip(items, props):
+            if not prop.get("converged"):
+                raise RuntimeError(f"{level}: SCF of {name} not converged")
+            energies[name] = float(prop["energy"])
+    return round(result["ts_from_separated_kj"] + electronic_barrier(energies)
+                 - electronic_barrier(original), 1)
+
+
+def calibrated_level(result, meta):
+    """Recipe calibrated against Mancini et al. (1984), for exact covered conditions."""
+    if not result["verified"] or not result["method"].startswith("wb97x-d3bj/def2-svp "):
+        return None
+    if (meta.get("class"), meta.get("electrophile"), meta.get("partner")) != (
+        "snar_cn", "O=[N+]([O-])c1ccc(Cl)c([N+](=O)[O-])c1", "C1CCNCC1",
+    ):
+        return None
+    indices = meta["indices"]
+    if any((meta["charge"], indices["el_charge"], indices["nu_charge"])):
+        return None
+    if meta["solvent"] not in {"acetone", "dmf", "dmso", "thf"}:
+        return None
+    formed, broken = result["step"]["formed"], result["step"]["broken"]
+    if len(formed) != 1 or broken or {
+        atom.rstrip("0123456789") for atom in formed[0].split("-")
+    } != {"C", "N"}:
+        return None
+    return "m06-2x/tzvpd"
+
+
+def calibrated_barrier(result, meta, symbols):
+    """Return the documented refinement, or an explicit fallback after pool failure."""
+    if not pool.enabled():
+        return None
+    level = calibrated_level(result, meta)
+    if level is None:
+        return None
+    recipe = {"method": "M06-2X/def2-TZVPD",
+              "geometry_and_thermal_source": result["method"],
+              "reference": "10.1039/P29840001133"}
+    try:
+        barrier = fixed_geometry_barrier(result, meta, symbols, level)
+    except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        return dict(recipe, status="fallback", reason=str(exc)[:240],
+                    ts_from_separated_kj=result["ts_from_separated_kj"])
+    return dict(recipe, status="refined", ts_from_separated_kj=barrier)
+
+
 def check(path, scan_dir):
     out = os.path.join(os.path.dirname(path), "optsens.json")
     r = json.load(open(path))
@@ -46,28 +114,12 @@ def check(path, scan_dir):
         return res
     meta = json.load(open(os.path.join(scan_dir, "result.json")))
     sym = xtbio.read_frames(os.path.join(scan_dir, "frames.xyz"))[0][1]
-    ix, p = meta["indices"], r["points"]
-    pts = [("el", sym[:ix["n_el"]], p["el"]["xyz"], ix["el_charge"]),
-           ("nu", sym[ix["n_el"]:], p["nu"]["xyz"], ix["nu_charge"]),
-           ("ts", sym, p["ts"]["xyz"], meta["charge"])]
-    e0 = {k: p[k]["energy_eh"] for k, *_ in pts}
     res = {"optimised_at": r["basis"],
            "barrier_kj": dict(res.get("barrier_kj", {}), **{"optimised level": r["ts_from_separated_kj"]})}
-    groups = {}
-    for x in pts:
-        groups.setdefault(x[3], []).append(x)
-    for b, (xc, basis, disp) in LEVELS.items():
-        if b in res["barrier_kj"]:
+    for level in LEVELS:
+        if level in res["barrier_kj"]:
             continue
-        e = {}
-        for q, items in groups.items():
-            props, _ = pool.Pool().compute([(x[1], x[2]) for x in items], q, pool.method_string(xc, basis, disp),
-                                           pool.solvent_string(meta["solvent"]))
-            for x, pr in zip(items, props):
-                if not pr.get("converged"):
-                    raise RuntimeError(f"{b}: SCF of {x[0]} not converged")
-                e[x[0]] = float(pr["energy"])
-        res["barrier_kj"][b] = round(r["ts_from_separated_kj"] + electronic_barrier(e) - electronic_barrier(e0), 1)
+        res["barrier_kj"][level] = fixed_geometry_barrier(r, meta, sym, level)
         with open(out + ".tmp", "w", encoding="ascii") as f:
             json.dump(res, f, indent=1)
         os.replace(out + ".tmp", out)

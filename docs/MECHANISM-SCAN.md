@@ -480,6 +480,27 @@ wB97X-D3BJ/def2-SVP (def2-SVPD when charged), then M06-2X/def2-TZVPD single
 points. Not yet tested for Pd, anions against experiment, or other reaction
 classes; the measured points cover only two reactions.
 
+## Calibrated final barrier for piperidine SNAr (2026-12-03)
+
+A verified first C–N addition saddle for piperidine with
+2,4-dinitrochlorobenzene in acetone, DMF, DMSO, or THF gets an automatic
+M06-2X/def2-TZVPD single-point refinement when the pool is available. The
+workflow retains the original ωB97X-D3BJ/def2-SVP geometries and thermal
+corrections. The JSON records the result separately as
+`barrier_refinement`; `ts_from_separated_kj` preserves the original barrier
+and the temperature sweep uses the original level. If a refinement fails,
+the report retains the original value and records the failure.
+
+Across the four supported solvent conditions, the refined barriers
+(74.7, 74.2, 74.6, and 75.2 kJ/mol, respectively) had an absolute error
+of 0.1–3.2 kJ/mol against the rate-derived 298.15 K barriers
+([Mancini et al., 1984](https://doi.org/10.1039/P29840001133)). The
+original errors were 15.2–19.5 kJ/mol. Chloroform regressed with the
+same refinement. The calibration applies only to this pair of reactants,
+the verified addition step, and the tested solvents. Other reactions,
+charged fragments, metal-containing systems, and other solvents require
+their own evidence.
+
 ## Truncation and charge (pilot for M2c, 2026-12-02)
 
 Error in the GFN2-xTB reaction energy (kJ/mol) when a straight chain is

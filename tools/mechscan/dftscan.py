@@ -177,4 +177,6 @@ if __name__ == "__main__":
         print(json.dumps({k: t[k] for k in ("verified", "one_imaginary_mode",
                                             "reactant_complex_has_reactant_bonds", "ts_from_separated_kj",
                                             "complex_from_separated_kj", "span_kj")}))
+        if "barrier_refinement" in t:
+            print("Calibrated barrier:", json.dumps(t["barrier_refinement"]))
         print("TS imaginary:", t["points"]["ts"]["imaginary_cm1"])

@@ -330,5 +330,43 @@ class TemperatureTest(unittest.TestCase):
         self.assertAlmostEqual(dg, dh - t * ds / 1000.0, places=6)
 
 
+
+class CalibratedBarrierTests(unittest.TestCase):
+    def setUp(self):
+        import optsens
+        self.optsens = optsens
+        self.result = {"verified": True, "method": "wb97x-d3bj/def2-svp (DF)",
+                       "step": {"formed": ["C2-N20"], "broken": []},
+                       "ts_from_separated_kj": 56.6}
+        self.meta = {"class": "snar_cn", "electrophile": "O=[N+]([O-])c1ccc(Cl)c([N+](=O)[O-])c1",
+                     "partner": "C1CCNCC1", "solvent": "thf", "charge": 0,
+                     "indices": {"el_charge": 0, "nu_charge": 0}}
+
+    def test_refines_only_calibrated_addition(self):
+        for solvent in ("acetone", "dmf", "dmso", "thf"):
+            self.assertEqual(self.optsens.calibrated_level(self.result, dict(self.meta, solvent=solvent)),
+                             "m06-2x/tzvpd")
+        for solvent in ("benzene", "chcl3", "gas"):
+            self.assertIsNone(self.optsens.calibrated_level(self.result, dict(self.meta, solvent=solvent)))
+        self.assertIsNone(self.optsens.calibrated_level(self.result, dict(self.meta, charge=-1)))
+        self.assertIsNone(self.optsens.calibrated_level(self.result, dict(self.meta, partner="CNC")))
+        self.assertIsNone(self.optsens.calibrated_level(dict(self.result, verified=False), self.meta))
+        departure = {"formed": [], "broken": ["C2-Cl1"]}
+        self.assertIsNone(self.optsens.calibrated_level(dict(self.result, step=departure), self.meta))
+
+    def test_pool_failure_preserves_original_barrier(self):
+        from subprocess import TimeoutExpired
+        from unittest.mock import patch
+
+        with patch.object(self.optsens.pool, "enabled", return_value=True):
+            with patch.object(self.optsens, "fixed_geometry_barrier", return_value=75.2):
+                record = self.optsens.calibrated_barrier(self.result, self.meta, [])
+                self.assertEqual((record["status"], record["ts_from_separated_kj"]), ("refined", 75.2))
+            with patch.object(self.optsens, "fixed_geometry_barrier", side_effect=TimeoutExpired("osp_cli", 180)):
+                record = self.optsens.calibrated_barrier(self.result, self.meta, [])
+                self.assertEqual((record["status"], record["ts_from_separated_kj"]), ("fallback", 56.6))
+        self.assertEqual(self.result["ts_from_separated_kj"], 56.6)
+
+
 if __name__ == "__main__":
     unittest.main()

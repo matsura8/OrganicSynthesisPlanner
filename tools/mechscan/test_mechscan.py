@@ -411,5 +411,24 @@ class DFTProvenanceTests(unittest.TestCase):
         self.assertIsNone(dfts.identify_endpoints(dict(reactant, converged=False), product, step))
 
 
+class PoolTransportTests(unittest.TestCase):
+    def test_recovers_wsl_status_timeout_without_resubmission(self):
+        import json
+        from unittest.mock import patch
+        import pool
+
+        client = pool.Pool(address="127.0.0.1:7411")
+        done = json.dumps({"failures": [], "state": "done",
+                           "results": [{"id": "a", "properties": {"energy": -1.0}}]})
+        with patch.object(client, "_run", side_effect=[
+            (1, "", "WSL ERROR: UtilAcceptVsock:281: accept4 failed 110"),
+            (0, "state: done", ""),
+            (0, done, ""),
+        ]) as calls, patch.object(pool.time, "sleep"):
+            self.assertEqual(client.wait("known-job", ["a"])[0], [{"energy": -1.0}])
+            self.assertEqual([c.args[0][0] for c in calls.call_args_list],
+                             ["--worker-status", "--worker-status", "--worker-result"])
+
+
 if __name__ == "__main__":
     unittest.main()

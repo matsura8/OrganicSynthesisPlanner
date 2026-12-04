@@ -22,6 +22,10 @@ from concurrent.futures import ThreadPoolExecutor
 SOLVENT_WORDS = {"gas": "gas"}
 
 
+def transient_transport(message):
+    return "transport:" in message or ("UtilAcceptVsock" in message and "failed 110" in message)
+
+
 def method_string(xc, basis, dispersion=None, gradient=False):
     """pyscfprops method. wB97X-D3BJ carries its dispersion in the name (the
     Najibi-Goerigk functional, same as the local runs); others may add one."""
@@ -83,8 +87,11 @@ class Pool:
         return path
 
     def _run(self, args):
-        p = subprocess.run([self.cli] + args, capture_output=True, text=True, timeout=180,
-                           env=self._env())
+        try:
+            p = subprocess.run([self.cli] + args, capture_output=True, text=True, timeout=180,
+                               env=self._env())
+        except subprocess.TimeoutExpired:
+            return 1, "", "transport: local pool client timed out"
         return p.returncode, p.stdout.strip(), p.stderr.strip()
 
     def submit(self, items, charge, method, solvent):
@@ -118,7 +125,7 @@ class Pool:
             t0 = time.time()
             while True:
                 code, out, err = self._run(args)
-                if code != 0 and "transport:" in out + err:
+                if code != 0 and transient_transport(out + err):
                     # No answer: the job may have arrived. Ask before resending.
                     time.sleep(10)
                     c2, o2, e2 = self._run(["--worker-status", self.host, self.port, job])
@@ -145,7 +152,7 @@ class Pool:
             # polling with it starves the runners' heartbeats.
             code, out, err = self._run(["--worker-status", self.host, self.port, job])
             fields = dict(ln.split(": ", 1) for ln in out.splitlines() if ": " in ln)
-            if code != 0 and "transport:" in out + err and time.time() - t0 <= self.timeout_s:
+            if code != 0 and transient_transport(out + err) and time.time() - t0 <= self.timeout_s:
                 time.sleep(15)                   # busy or restarting coordinator
                 continue
             if code != 0:
@@ -160,7 +167,7 @@ class Pool:
                 continue
             code, out, err = self._run(["--worker-result", self.host, self.port, job])
             doc = json.loads(out) if out.startswith("{") else {"error": out or err}
-            if "transport:" in str(doc.get("error", "")) and time.time() - t0 <= self.timeout_s:
+            if transient_transport(str(doc.get("error", "")) + err) and time.time() - t0 <= self.timeout_s:
                 time.sleep(15)
                 continue
             if "error" in doc:

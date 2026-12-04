@@ -316,6 +316,12 @@ intermediate). The highest span is the rate-limiting barrier.
 | Verified xTB TS | 17/19 | 89 % |
 | DFT (subset) | 12/14 | 86 % |
 
+The historic DFT row used DFT for barrier ordering and inherited the scan
+verdict for mechanism labels. New reports count a mechanism in the DFT
+column only when independently verified DFT pathway evidence is present.
+Scores over the original mixed-evidence cohort should retain that label
+when reproduced for comparison.
+
 Transition-state steps: 16 of 19 verified (84 %), 1 barrierless, 2 failed.
 
 The two misses are the same at every level:
@@ -500,6 +506,16 @@ same refinement. The calibration applies only to this pair of reactants,
 the verified addition step, and the tested solvents. Other reactions,
 charged fragments, metal-containing systems, and other solvents require
 their own evidence.
+
+## Dipole orientation on saved transition states
+
+Run dipole_orientation.py with a verified dft_ts.json and an output path.
+The calculation reports the DFT dipole of the transition state, the dipoles
+of the neutral fragments at their frozen positions, their angle, and the
+dipole change projected along each forming or breaking bond. The calculation
+uses a common coordinate frame and the geometry recipe's solvent and basis.
+It records the descriptors alongside the mechanism evidence and leaves the
+barrier evaluation to the electronic-energy calculations.
 
 ## Truncation and charge (pilot for M2c, 2026-12-02)
 

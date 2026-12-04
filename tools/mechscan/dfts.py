@@ -72,6 +72,14 @@ def pool_batch(items, charge, solvent, basis):
     props, _ = pool.Pool().compute([(s, x) for s, x in items], charge,
                                    pool.method_string("wB97X-D3BJ", basis, gradient=True),
                                    pool.solvent_string(solvent))
+    if len(props) != len(items) or any(
+        not prop.get("converged")
+        or not np.isfinite(prop.get("energy", np.nan))
+        or np.asarray(prop.get("gradient", [])).size != 3 * len(symbols)
+        or not np.isfinite(prop["gradient"]).all()
+        for (symbols, _), prop in zip(items, props)
+    ):
+        raise RuntimeError("Pool returned an unconverged or incomplete DFT gradient")
     return props
 
 
@@ -185,6 +193,19 @@ def _bonds_present(props, names):
     return out
 
 
+def identify_endpoints(plus, minus, step):
+    """Identify the reactant side only when all declared bond changes match."""
+    formed, broken = step["formed"], step["broken"]
+    reactant = {**dict.fromkeys(formed, False), **dict.fromkeys(broken, True)}
+    product = {**dict.fromkeys(formed, True), **dict.fromkeys(broken, False)}
+    if not reactant or reactant == product or not all(e.get("converged") for e in (plus, minus)):
+        return None
+    for direction, first, second in (("plus", plus, minus), ("minus", minus, plus)):
+        if first.get("bonds") == reactant and second.get("bonds") == product:
+            return direction
+    return None
+
+
 def verify_connection(sym, ts_xyz, mode, charge, solvent, basis, step, out):
     """Downhill from TS +/- a kick along the imaginary mode; compare basins."""
     names = step["formed"] + step["broken"]
@@ -213,13 +234,13 @@ def verify_connection(sym, ts_xyz, mode, charge, solvent, basis, step, out):
     if plus["bonds"] is None:
         return {"plus": plus, "minus": minus, "connects": None}
 
-    def score(e):
-        return sum(e["bonds"][b] for b in step["formed"]) - sum(e["bonds"][b] for b in step["broken"])
-    lo, hi = sorted((plus, minus), key=score)
-    # Both ends must have left the TS, or the comparison says nothing.
-    left = e_ts is None or all((e_ts - e["energy_eh"]) * xtbio.HARTREE_KJ >= KICK_DROP_KJ / 2 for e in (plus, minus))
-    return {"plus": plus, "minus": minus, "connects": bool(left and score(hi) > score(lo)), "left_ts": left,
-            "reactant_side": "plus" if lo is plus else "minus"}
+    left = e_ts is not None and all(
+        e["energy_eh"] is not None and (e_ts - e["energy_eh"]) * xtbio.HARTREE_KJ >= KICK_DROP_KJ / 2
+        for e in (plus, minus)
+    )
+    side = identify_endpoints(plus, minus, step) if left else None
+    return {"plus": plus, "minus": minus, "connects": side is not None, "left_ts": left,
+            "reactant_side": side}
 
 
 def run(scan_dir, threads=8, step_index=None, step=None, tag=None):

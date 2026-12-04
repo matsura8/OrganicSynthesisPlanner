@@ -368,5 +368,48 @@ class CalibratedBarrierTests(unittest.TestCase):
         self.assertEqual(self.result["ts_from_separated_kj"], 56.6)
 
 
+class DFTProvenanceTests(unittest.TestCase):
+    def test_score_requires_dft_pathway_for_dft_mechanism(self):
+        from unittest.mock import patch
+        import mechscan
+
+        expected = {"id": "mechanism", "kind": "mechanism", "claim": "",
+                    "reactions": ["example"], "verdict": "concerted"}
+        bare = {"mechanism": {"verdict": "concerted from scan"}, "dft": {"dG_span_kj": 42.0}}
+        with patch.object(mechscan.refs, "EXPECT", [expected]), patch.object(mechscan.refs, "cite", return_value={}):
+            self.assertEqual(mechscan.evaluate({"example": bare})[0]["checked"], 1)
+            rows = mechscan.evaluate({"example": bare}, mechanism_verdict=mechscan.dft_verdict)
+            self.assertEqual(rows[0]["checked"], 0)
+            bare["dft_pathway"] = {"verified": True, "verdict": "concerted, one connected DFT saddle"}
+            rows = mechscan.evaluate({"example": bare}, mechanism_verdict=mechscan.dft_verdict)
+            self.assertEqual((rows[0]["agreed"], rows[0]["checked"]), (1, 1))
+
+    def test_frozen_fragment_projection_rotates_with_geometry(self):
+        import numpy as np
+        import dipole_orientation as dip
+
+        rotation = np.array([[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]])
+        ts, el, nu = (np.array(v) for v in ([2., 1., 0.], [1., 0., 0.], [0., 1., 0.]))
+        coords = np.array([[0., 0., 0.], [1., 0., 0.]])
+        base = dip.direction_report(ts, el, nu, ["C1-N2"], coords)
+        rotated = dip.direction_report(ts @ rotation, el @ rotation, nu @ rotation, ["C1-N2"],
+                                       coords @ rotation + [5., -3., 2.])
+        self.assertAlmostEqual(rotated["fragment_angle_degrees"], 90.0)
+        self.assertEqual(rotated["bond_projections_debye"], base["bond_projections_debye"])
+
+
+    def test_dft_endpoint_signatures_require_converged_complete_paths(self):
+        import dfts
+
+        step = {"formed": ["C1-N2"], "broken": ["C1-Br3"]}
+        reactant = {"converged": True, "bonds": {"C1-N2": False, "C1-Br3": True}}
+        product = {"converged": True, "bonds": {"C1-N2": True, "C1-Br3": False}}
+        partial = {"converged": True, "bonds": {"C1-N2": True, "C1-Br3": True}}
+        self.assertEqual(dfts.identify_endpoints(reactant, product, step), "plus")
+        self.assertEqual(dfts.identify_endpoints(product, reactant, step), "minus")
+        self.assertIsNone(dfts.identify_endpoints(reactant, partial, step))
+        self.assertIsNone(dfts.identify_endpoints(dict(reactant, converged=False), product, step))
+
+
 if __name__ == "__main__":
     unittest.main()

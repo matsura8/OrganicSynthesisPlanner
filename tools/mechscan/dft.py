@@ -185,6 +185,9 @@ def run(scan_dir, threads=8):
         else:
             k = len(ref["steps"]) - 1 if label == "product_complex" else int(label[12:]) - 1
             g_rrho[label] = ref["steps"][k]["product_side"]["g_rrho_eh"]
+    for label, point_result in pts.items():
+        if not point_result["converged"] or not np.isfinite(point_result["energy_eh"]):
+            raise RuntimeError(f"DFT calculation for {label} did not return a converged finite energy")
     kj = xtbio.HARTREE_KJ
     e = {k: v["energy_eh"] for k, v in pts.items()}
     g = {k: e[k] + (g_rrho.get(k) or 0.0) for k in e}

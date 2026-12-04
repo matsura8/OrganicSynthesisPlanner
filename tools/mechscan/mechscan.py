@@ -34,7 +34,17 @@ def show(r):
               f"formed {s['formed']}, broken {s['broken']}, partial {s['partial_bonds_at_ts']}")
 
 
-def evaluate(results, barrier=lambda r: r.get("mechanism", {}).get("overall_barrier_kj")):
+def scan_verdict(result):
+    return result.get("mechanism", {}).get("verdict")
+
+
+def dft_verdict(result):
+    path = result.get("dft_pathway") or {}
+    return path.get("verdict") if path.get("verified") is True else None
+
+
+def evaluate(results, barrier=lambda r: r.get("mechanism", {}).get("overall_barrier_kj"),
+             mechanism_verdict=scan_verdict):
     out = []
     for ex in refs.EXPECT:
         row = {"id": ex["id"], "claim": ex["claim"], "kind": ex["kind"], "citation": refs.cite(ex)}
@@ -46,7 +56,7 @@ def evaluate(results, barrier=lambda r: r.get("mechanism", {}).get("overall_barr
                 checks.append({"lower": a, "higher": b, "barriers_kj": [ba, bb], "agrees": ok})
         else:
             for rid in ex["reactions"]:
-                v = results.get(rid, {}).get("mechanism", {}).get("verdict")
+                v = mechanism_verdict(results.get(rid, {}))
                 checks.append({"reaction": rid, "verdict": v,
                                "agrees": None if v is None else v.startswith(ex["verdict"])})
         row["checks"] = checks
@@ -66,7 +76,7 @@ LEVELS = {
 def attach(rid, d, r):
     """Add refine/dft/sapt results found in a reaction folder."""
     for key, rel in (("refine", ("refine", "refine.json")), ("dft", ("dft", "dft.json")),
-                     ("sapt", ("sapt", "sapt.json"))):
+                     ("sapt", ("sapt", "sapt.json")), ("dft_pathway", ("dft", "pathway.json"))):
         p = os.path.join(d, rid, *rel)
         if os.path.exists(p):
             r[key] = json.load(open(p))
@@ -251,7 +261,10 @@ def curated(results):
 
 def finish(results, path):
     report = {"results": results,
-              "expectations": {lv: evaluate(results, fn) for lv, fn in LEVELS.items()},
+              "expectations": {
+                  lv: evaluate(results, fn, dft_verdict if lv == "dft" else scan_verdict)
+                  for lv, fn in LEVELS.items()
+              },
               "curated": curated(results)}
     with open(path, "w", encoding="ascii") as f:
         json.dump(report, f, indent=2)

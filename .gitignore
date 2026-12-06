@@ -62,3 +62,15 @@ docker/runner/secrets/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Private SSH and deployment material.
+.env.*
+!.env.example
+.ssh/
+id_rsa
+id_ecdsa
+id_ed25519
+*.pem
+*.key
+*.pfx
+*.p12

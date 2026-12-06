@@ -14,3 +14,15 @@ docker/runner/secrets
 **/worker-token
 **/*.token
 .env
+
+# Private SSH and deployment material.
+**/.env
+**/.env.*
+**/.ssh
+**/id_rsa
+**/id_ecdsa
+**/id_ed25519
+**/*.pem
+**/*.key
+**/*.pfx
+**/*.p12

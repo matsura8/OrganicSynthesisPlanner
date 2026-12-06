@@ -74,6 +74,8 @@ For M2b pathway quality, track forming and breaking contacts by distance and bon
 
 For the local-to-ACCESS comparison, record workflow and case versions, fresh starts or checkpoint resumes, pathway verification, gradient calls, elapsed time and Anvil billed units where applicable. Compare identical workflows across hosts to measure throughput. Compare baseline and refined workflows on paired cases to measure pathway recovery and compute cost.
 
+The [SSH/Slurm connector](docs/EXTERNAL-SLURM.md) provides job staging, scheduling, status, cancellation and retrieval for external resources. The first site milestone is a small authenticated run on the intended allocation, followed by a matched local-to-ACCESS benchmark with verified outputs and billed units.
+
 ## M3 reaction feasibility and training data
 
 Given reactants and stated conditions, OSP should propose chemically plausible products, identify competing sites and pathways, and show the evidence behind each assessment. Use the same assessment for proposed steps in route search. Start with the curated SN2, E2, SNAr and acyl-substitution scope. Use the first ACCESS award for calculations, benchmark validation and data refinement. Model training is a later milestone.

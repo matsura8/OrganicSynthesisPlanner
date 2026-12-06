@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <charconv>
 #include <csignal>
 #include <map>
 #include <mutex>
@@ -57,11 +58,76 @@
 #include "core/osp/discovery.hpp"
 #include "engines/osp/research_engines.hpp"
 #include "engines/osp/runner.hpp"
+#include "engines/osp/slurm.hpp"
 #include "reactions/osp/precedent_routes.hpp"
 #include "reactions/osp/reaction_db.hpp"
 #include <filesystem>
 
 namespace {
+
+int run_slurm_cli(int argc, char** argv) {
+    const std::string_view command = argv[0];
+    auto usage = [] {
+        std::cerr << "Invalid Slurm command. See osp_cli --help or docs/EXTERNAL-SLURM.md.\n";
+        return 2;
+    };
+    if (argc < 2) return usage();
+    if (command == "--slurm-probe" ? argc != 2 : argc < 4) return usage();
+    const osp::SlurmConnector connector({argv[1], argc >= 4 ? argv[2] : ""});
+    osp::SlurmResult result;
+    if (command == "--slurm-probe") {
+        result = connector.probe();
+    } else if (command == "--slurm-submit") {
+        if (argc < 5) return usage();
+        osp::SlurmSubmission request;
+        request.key = argv[3];
+        request.script = argv[4];
+        auto positive = [](std::string_view value, int& number) {
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
+            return parsed.ec == std::errc() && parsed.ptr == value.data() + value.size() && number > 0;
+        };
+        for (int i = 5; i < argc; i += 2) {
+            if (i + 1 == argc) return usage();
+            const std::string_view flag = argv[i];
+            const char* value = argv[i + 1];
+            if (flag == "--account") request.account = value;
+            else if (flag == "--partition") request.partition = value;
+            else if (flag == "--input") request.inputs.emplace_back(value);
+            else if (flag == "--time") {
+                if (!positive(value, request.wall_minutes)) return usage();
+            } else if (flag == "--cpus") {
+                if (!positive(value, request.cpus_per_task)) return usage();
+            } else {
+                return usage();
+            }
+        }
+        result = connector.submit(request);
+    } else if (command == "--slurm-status" && argc == 4) {
+        result = connector.status(argv[3]);
+    } else if (command == "--slurm-cancel" && argc == 4) {
+        result = connector.cancel(argv[3]);
+    } else if (command == "--slurm-fetch" && argc == 6) {
+        result = connector.fetch(argv[3], argv[4], argv[5]);
+    } else {
+        return usage();
+    }
+    if (!result.ok) {
+        std::cerr << result.detail << '\n';
+        return 1;
+    }
+    std::cout << "{\"state\":" << osp::json_quote(result.state);
+    auto field = [](std::string_view name, const std::string& value) {
+        if (!value.empty()) std::cout << ',' << osp::json_quote(name) << ':' << osp::json_quote(value);
+    };
+    field("job_id", result.job_id);
+    field("exit_code", result.exit_code);
+    field("elapsed_seconds", result.elapsed_seconds);
+    field("allocated_cpus", result.allocated_cpus);
+    field("detail", result.detail);
+    std::cout << "}\n";
+    return 0;
+}
+
 
 void print_usage() {
     std::cout <<
@@ -120,6 +186,13 @@ void print_usage() {
         "                 [--announce-to ip,...] [--no-announce] [--threads N] [--slots N]\n"
         "                 (compute runner: finds the coordinator by discovery when no\n"
         "                 --server is given; reports CPUs, CUDA GPUs and engines)\n"
+        "       osp_cli --slurm-probe HOST\n"
+        "       osp_cli --slurm-submit HOST ROOT KEY SCRIPT --account A --time MIN\n"
+        "                 [--partition P] [--cpus N] [--input FILE]...\n"
+        "       osp_cli --slurm-status HOST ROOT KEY\n"
+        "       osp_cli --slurm-cancel HOST ROOT KEY\n"
+        "       osp_cli --slurm-fetch HOST ROOT KEY FILE DEST_DIR\n"
+
         "       osp_cli --discover [seconds]  (list coordinators and runners on the LAN)\n"
         "       osp_cli --worker-submit <host> <port> <job> <engine> <method> <sp1,sp2,...> [--split]\n"
         "                 (--split divides up to 64 species across the runner pool by speed;\n"
@@ -2167,6 +2240,7 @@ int main(int argc, char** argv) {
         if (a == "--list-licensed-sources") {
             return run_list_licensed_sources();
         }
+        if (a.starts_with("--slurm-")) return run_slurm_cli(argc - i, argv + i);
         if (a == "--compute-capabilities") {
             print_compute_capabilities();
             return 0;

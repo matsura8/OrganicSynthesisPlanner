@@ -41,6 +41,10 @@ enum class EngineKind : std::uint8_t {
     // OSP-COMPUTE-09: GFN2-xTB optimisation + properties (energy, frontier
     // orbitals, charges, Fukui indices) for submitted 3D structures.
     XtbProps,
+    // OSP-COMPUTE-10: PySCF single point (optionally with gradient) plus
+    // properties (orbitals, dipole, Mulliken charges, Mayer bond orders)
+    // for submitted 3D structures, with IEF-PCM in a named solvent.
+    PyscfProps,
 };
 
 [[nodiscard]] constexpr std::string_view to_string(EngineKind e) noexcept {
@@ -52,6 +56,7 @@ enum class EngineKind : std::uint8_t {
         case EngineKind::Psi4:   return "psi4";
         case EngineKind::Pyscf:  return "pyscf";
         case EngineKind::XtbProps: return "xtbprops";
+        case EngineKind::PyscfProps: return "pyscfprops";
     }
     return "invalid";
 }
@@ -103,7 +108,7 @@ struct CalcRequest {
     std::string solvent_model;      // e.g. "gas", "ALPB(water)"
     std::vector<std::string> species_ids;
     std::string request_id;         // caller-assigned, echoed in the result
-    // OSP-COMPUTE-09 (engine xtbprops only): one XYZ block per species id,
+    // OSP-COMPUTE-09/10 (engines xtbprops, pyscfprops): one XYZ block per species id,
     // validated strictly by the worker policy. Empty for every other engine.
     std::vector<std::string> structures;
 };

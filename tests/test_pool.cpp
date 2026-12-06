@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <numeric>
 #include <string>
+#include <atomic>
+#include <mutex>
 #include <thread>
 
 #include "core/osp/worker.hpp"
@@ -552,4 +554,106 @@ TEST_CASE(pool_every_runner_keeps_a_share_and_restart_resets_speed) {
     // ... and a restart with other capabilities starts it afresh.
     join(t, "tiny", "bench=120;slots=2;engines=xtb");
     CHECK_EQ(source("tiny"), std::string("benchmark"));
+}
+
+// ---------- OSP-COMPUTE-10: pyscfprops structures on the pool ----------
+
+namespace {
+CalcRequest dft_request(const std::string& method, const std::string& solvent) {
+    CalcRequest r = props_request(2);
+    r.engine = EngineKind::PyscfProps;
+    r.method = method;
+    r.solvent_model = solvent;
+    r.charge_spin = "-1 / singlet";
+    return r;
+}
+}  // namespace
+
+TEST_CASE(pool_pyscfprops_policy) {
+    // Methods: HF or DFT with an allowlisted basis, optional d3bj, optional +grad.
+    CHECK(validate_worker_calc(dft_request("wB97X-D3BJ/def2-SVPD", "pcm(dmf)")).empty());
+    CHECK(validate_worker_calc(dft_request("wB97X-D3BJ/def2-SVP+grad", "gas")).empty());
+    CHECK(validate_worker_calc(dft_request("HF/def2-SVP", "PCM(Acetonitrile)")).empty());
+    CHECK(!validate_worker_calc(dft_request("MP2/cc-pVDZ", "gas")).empty());       // no post-HF
+    CHECK(!validate_worker_calc(dft_request("wB97X-D3BJ/6-31+G*", "gas")).empty());     // basis
+    CHECK(!validate_worker_calc(dft_request("wB97X-D3BJ/def2-SVP+grad+grad", "gas")).empty());
+    const auto m = parse_pyscfprops_method("wB97X-D3BJ/def2-SVPD+grad");
+    CHECK(m.has_value() && m->gradient && m->xc == "wb97x-d3bj" && m->basis == "def2-svpd" &&
+          m->dispersion.empty());
+    CHECK(!parse_pyscfprops_method("wB97X-D3BJ/def2-SVP")->gradient);
+    // Plain wB97X is not offered: it is easily confused with wB97X-D3BJ.
+    CHECK(!parse_pyscfprops_method("wB97X/def2-SVP/d3bj"));
+    // Solvents: gas or pcm(<listed name>); the xtb-style vocabulary is refused.
+    CHECK_EQ(pyscfprops_solvent("pcm(DMSO)").value_or(""), std::string("dmso"));
+    CHECK_EQ(pyscfprops_solvent("gas").value_or(""), std::string("gas"));
+    CHECK(!pyscfprops_solvent("pcm(octanol)"));
+    CHECK(!pyscfprops_solvent("alpb(water)"));
+    CHECK(!pyscfprops_solvent("pcm(water"));
+    CHECK(!validate_worker_calc(dft_request("wB97X-D3BJ/def2-SVP", "alpb(water)")).empty());
+    // pyscfprops is not allowed to use the xtb solvent words, and xtbprops not the PCM ones.
+    CalcRequest x = props_request(1);
+    x.solvent_model = "pcm(dmf)";
+    CHECK(!validate_worker_calc(x).empty());
+    // Elements: K, Na, Li and Pd only for pyscfprops.
+    const std::string kpd = "2\nion pair\nK 0 0 0\nPd 0 0 2.5\n";
+    CHECK(!validate_worker_xyz(kpd).empty());
+    CHECK(validate_worker_xyz(kpd, true).empty());
+    CalcRequest withk = dft_request("wB97X-D3BJ/def2-SVPD", "pcm(dmf)");
+    withk.structures[0] = "2\nKOPh fragment\nK 0 0 0\nO 0 0 2.5\n";
+    CHECK(validate_worker_calc(withk).empty());
+    CalcRequest xk = props_request(1);
+    xk.structures[0] = withk.structures[0];
+    CHECK(!validate_worker_calc(xk).empty());
+    // Atom limit: 80 for DFT structures.
+    std::string big = "81\nbig\n";
+    for (int i = 0; i < 81; ++i) big += "H 0 0 " + std::to_string(i) + ".0\n";
+    CalcRequest b = dft_request("wB97X-D3BJ/def2-SVP", "gas");
+    b.structures[0] = big;
+    const auto issues = validate_worker_calc(b);
+    CHECK(!issues.empty() && issues.front().message.find("80 atoms") != std::string::npos);
+    // Labels as for xtbprops; structures required one per label.
+    CalcRequest l = dft_request("wB97X-D3BJ/def2-SVP", "gas");
+    l.species_ids[0] = "bench-h2o";
+    CHECK(!validate_worker_calc(l).empty());
+    l = dft_request("wB97X-D3BJ/def2-SVP", "gas");
+    l.structures.pop_back();
+    CHECK(!validate_worker_calc(l).empty());
+    // Wire codes round-trip.
+    CHECK_EQ(std::string(to_string(EngineKind::PyscfProps)), std::string("pyscfprops"));
+    const auto dec = decode_calc_request(encode_calc_request(withk));
+    CHECK(dec.has_value() && dec->engine == EngineKind::PyscfProps && dec->structures == withk.structures);
+}
+
+TEST_CASE(pool_pyscfprops_runner_refusals) {
+    GpuPlaces gpu;
+    std::atomic<int> failures{0};
+    ResearchRunOptions opt;   // no Python, no runner script
+    CalcRequest r = dft_request("MP2/cc-pVDZ", "gas");
+    CalcResult out = run_pyscfprops(r, opt, false, gpu, failures);
+    CHECK(out.status == CalcStatus::EngineUnavailable);
+    CHECK(out.detail.find("not an allowlisted pyscfprops method") != std::string::npos);
+    r = dft_request("wB97X-D3BJ/def2-SVP", "pcm(octanol)");
+    out = run_pyscfprops(r, opt, false, gpu, failures);
+    CHECK(out.status == CalcStatus::EngineUnavailable);
+    r = dft_request("wB97X-D3BJ/def2-SVP", "gas");
+    r.structures[1] = "1\nx\nU 0 0 0\n";
+    out = run_pyscfprops(r, opt, false, gpu, failures);
+    CHECK(out.status == CalcStatus::EngineUnavailable && out.detail.find("not allowed") != std::string::npos);
+    // A valid request on a runner without the PySCF script fails cleanly.
+    r = dft_request("wB97X-D3BJ/def2-SVP", "gas");
+    out = run_pyscfprops(r, opt, false, gpu, failures);
+    CHECK(out.status == CalcStatus::Failed && out.energies.empty());
+    // The combined engine run refuses pyscfprops when PySCF is not installed.
+    const EngineRun run = make_pyscf_engine_run(opt, false);
+    CHECK(run(r).status == CalcStatus::EngineUnavailable);
+}
+
+TEST_CASE(pool_gpu_places_limit_concurrent_jobs) {
+    GpuPlaces g(2);
+    CHECK(g.try_lock());
+    CHECK(g.try_lock());
+    CHECK(!g.try_lock());
+    g.unlock();
+    CHECK(g.try_lock());
+    CHECK(GpuPlaces::default_places() >= 1);
 }

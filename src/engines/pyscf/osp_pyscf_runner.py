@@ -17,6 +17,14 @@ import sys
 import time
 
 HARTREE_EV = 27.211386245988
+# GPUs under WSL2 (/dev/dxg, also in Docker Desktop containers) have no
+# concurrent managed-memory access. GPU4PySCF's GPU libxc keeps its functional
+# parameters in managed memory and reads them on the CPU while kernels run, which
+# is a segmentation fault there. Synchronous launches avoid it; the variable
+# must be set before CUDA starts, i.e. before CuPy is imported (OSP-COMPUTE-10).
+if os.path.exists("/dev/dxg"):
+    os.environ.setdefault("CUDA_LAUNCH_BLOCKING", "1")
+
 # The GPU4PySCF wheels ship kernels for Volta (sm_70) and newer only: on a
 # Pascal GPU (sm_60/61) they fail with "no kernel image is available".
 MIN_GPU4PYSCF_CC = 70
@@ -56,10 +64,25 @@ def version_info(geometric_=True, dispersion=True, gpu=True, solvents=True):
         info["gpu_devices"] = n
         cc = int(cupy.cuda.Device(0).compute_capability) if n > 0 else 0
         info["gpu_compute_capability"] = cc
-        info["gpu4pyscf_usable"] = n > 0 and cc >= MIN_GPU4PYSCF_CC
+        # GPU4PySCF's GPU libxc (every GGA, meta-GGA and hybrid functional)
+        # needs concurrent managed-memory access. GPUs under WSL2 (including
+        # Docker Desktop on Windows) lack it, and the XC kernels then crash
+        # with a segmentation fault; HF and LDA would still run (OSP-COMPUTE-10).
+        managed = 0
+        if n > 0:
+            rt = cupy.cuda.runtime
+            managed = int(rt.deviceGetAttribute(rt.cudaDevAttrConcurrentManagedAccess, 0))
+            info["gpu_concurrent_managed_access"] = bool(managed)
+        blocking = os.environ.get("CUDA_LAUNCH_BLOCKING") == "1"
+        info["gpu_launch_blocking"] = blocking
+        info["gpu4pyscf_usable"] = n > 0 and cc >= MIN_GPU4PYSCF_CC and (managed == 1 or blocking)
         if n > 0 and cc < MIN_GPU4PYSCF_CC:
             info["gpu_note"] = (f"GPU4PySCF needs compute capability {MIN_GPU4PYSCF_CC // 10}."
                                 f"{MIN_GPU4PYSCF_CC % 10} or newer; this GPU is sm_{cc}")
+        elif n > 0 and managed != 1 and not blocking:
+            info["gpu_note"] = ("this GPU has no concurrent managed-memory access (typical under WSL2 "
+                                "or Docker Desktop on Windows); GPU4PySCF's DFT functionals crash "
+                                "there, so PySCF runs on the CPU")
     except Exception as e:  # noqa: BLE001 - optional GPU stack
         info["gpu4pyscf"] = None
         info["gpu4pyscf_usable"] = False
@@ -118,6 +141,8 @@ def build_mean_field(mol, p, method, info):
         cls = {"restricted": dft.RKS, "unrestricted": dft.UKS, "restricted-open": dft.ROKS}[ref]
         mf = cls(mol)
         mf.xc = str(p.get("xc", "B3LYP"))
+        if any(tag in mf.xc.lower() for tag in ("-d3", "-d4")):
+            import pyscf.dispersion  # noqa: F401 - dispersion named inside the functional
         mf.grids.level = num(p, "grid_level", int, 3)
     else:
         cls = {"restricted": scf.RHF, "unrestricted": scf.UHF, "restricted-open": scf.ROHF}[ref]
@@ -163,6 +188,38 @@ def build_mean_field(mol, p, method, info):
     return mf
 
 
+def ecp_spec(atoms, basis):
+    """def2 basis sets use effective core potentials beyond Kr (OSP-COMPUTE-10)."""
+    from pyscf.data import elements
+    if not isinstance(basis, str) or not basis.lower().startswith("def2"):
+        return {}
+    return {el: basis for el in {a[0] for a in atoms} if elements.charge(el) > 36}
+
+
+def mayer_bond_orders(mf, threshold=0.05):
+    """Mayer bond orders [[i, j, order], ...] (0-based atoms) above threshold."""
+    import numpy as np
+    mol = mf.mol
+    s = mol.intor("int1e_ovlp")
+    dm = mf.make_rdm1()
+    if getattr(dm, "ndim", 2) == 3:          # unrestricted: alpha and beta
+        mats = [2.0 * (d @ s) for d in dm]
+    else:
+        mats = [dm @ s]
+    sl = mol.aoslice_by_atom()
+    out = []
+    for i in range(mol.natm):
+        a0, a1 = sl[i][2], sl[i][3]
+        for j in range(i + 1, mol.natm):
+            c0, c1 = sl[j][2], sl[j][3]
+            b = sum(float(np.sum(ps[a0:a1, c0:c1] * ps[c0:c1, a0:a1].T)) for ps in mats)
+            if len(mats) == 2:
+                b /= 2.0
+            if b >= threshold:
+                out.append([i, j, round(b, 4)])
+    return out
+
+
 def frontier(mf):
     import numpy as np
     e, occ = mf.mo_energy, mf.mo_occ
@@ -184,6 +241,7 @@ def run(job):
     lib.num_threads(num(p, "threads", int, 1))
     atoms = parse_xyz(job["xyz"])
     mol = gto.M(atom=[(a[0], a[1:]) for a in atoms], unit="Angstrom", basis=basis_spec(p),
+                ecp=ecp_spec(atoms, basis_spec(p)),
                 charge=int(job["charge"]), spin=int(job["multiplicity"]) - 1,
                 symmetry=flag(p, "symmetry"), max_memory=num(p, "memory_mb", int, 4000),
                 verbose=4)
@@ -243,7 +301,19 @@ def run(job):
         mf = on_device(build_mean_field(mol, p, method if method == "DFT" else "HF", info))
 
     e_tot = mf.kernel()
+    want_grad = task == "gradient" and method not in ("MP2", "CCSD", "CCSD(T)")
+    gradient = None
     if gpu:
+        if want_grad and mf.converged:
+            # Before to_cpu(): the gradient is most of the work, and after the
+            # conversion it would run on the CPU (it did until 2026-12-02).
+            try:
+                g = mf.nuc_grad_method().kernel()
+                gradient = g.get() if hasattr(g, "get") else g
+                info["gradient_device"] = "gpu"
+            except Exception as e:  # noqa: BLE001 - fall back to the CPU gradient
+                info["gradient_device"] = "cpu"
+                info["gpu_gradient_error"] = f"{type(e).__name__}: {e}"[:200]
         mf = mf.to_cpu()  # properties and post-HF on the CPU
     out["scf_converged"] = bool(mf.converged)
     out["scf_cycles"] = getattr(mf, "cycles", None)
@@ -277,6 +347,13 @@ def run(job):
         out["mulliken"] = [float(q) for q in mf.mulliken_pop(verbose=0)[1]]
     except Exception:  # noqa: BLE001 - optional properties
         pass
+    # OSP-COMPUTE-10: bond orders and gradients for the mechanism scans.
+    if flag(p, "mayer"):
+        out["mayer"] = mayer_bond_orders(mf)
+    if want_grad:
+        if gradient is None:
+            gradient = mf.nuc_grad_method().kernel()
+        out["gradient"] = [round(float(v), 10) for v in gradient.ravel()]   # Eh/bohr, atom-major
     out.update(info)
     out["versions"] = version_info(geometric_=p.get("task") == "optimize",
                                    dispersion=p.get("dispersion", "none") != "none",

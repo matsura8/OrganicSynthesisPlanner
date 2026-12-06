@@ -255,6 +255,7 @@ std::optional<EngineKind> engine_kind_from_code(std::string_view s) {
     if (s == "psi4") return EngineKind::Psi4;
     if (s == "pyscf") return EngineKind::Pyscf;
     if (s == "xtbprops") return EngineKind::XtbProps;
+    if (s == "pyscfprops") return EngineKind::PyscfProps;
     return std::nullopt;
 }
 std::string calc_status_code(CalcStatus s) { return std::string(to_string(s)); }
@@ -467,13 +468,14 @@ bool is_kebab_tail(std::string_view s) noexcept {
 
 std::vector<EngineKind> worker_allowlisted_engines() {
     return {EngineKind::Tblite, EngineKind::Xtb, EngineKind::Cp2k,
-            EngineKind::Psi4, EngineKind::Pyscf, EngineKind::XtbProps};
+            EngineKind::Psi4, EngineKind::Pyscf, EngineKind::XtbProps, EngineKind::PyscfProps};
 }
 
 bool worker_engine_allowlisted(EngineKind engine) noexcept {
     return engine == EngineKind::Tblite || engine == EngineKind::Xtb ||
            engine == EngineKind::Cp2k || engine == EngineKind::Psi4 ||
-           engine == EngineKind::Pyscf || engine == EngineKind::XtbProps;
+           engine == EngineKind::Pyscf || engine == EngineKind::XtbProps ||
+           engine == EngineKind::PyscfProps;
 }
 
 // ---------- PySCF worker methods (OSP-COMPUTE-08) ----------
@@ -487,9 +489,14 @@ std::string ascii_lower(std::string_view s) {
 }
 constexpr std::string_view kPyscfWavefunction[] = {"hf", "mp2", "ccsd"};
 constexpr std::string_view kPyscfFunctionals[] = {"b3lyp", "pbe",     "pbe0",   "tpss",
-                                                  "m06-2x", "wb97x-v", "r2scan", "b97-d"};
+                                                  "m06-2x", "wb97x-v", "r2scan", "b97-d", "wb97x-d3bj"};
 constexpr std::string_view kPyscfBases[] = {"sto-3g",   "3-21g",    "6-31g*",  "6-31g**", "6-311g**",
-                                            "def2-svp", "def2-tzvp", "cc-pvdz", "cc-pvtz", "aug-cc-pvdz"};
+                                            "def2-svp", "def2-tzvp", "cc-pvdz", "cc-pvtz", "aug-cc-pvdz",
+                                            "def2-svpd", "def2-tzvpd"};
+// OSP-COMPUTE-10: solvents for pyscfprops IEF-PCM (names as in tblite/xtb).
+constexpr std::string_view kPyscfPropsSolvents[] = {"water",  "methanol", "acetonitrile", "dmso",
+                                                    "dmf",    "acetone",  "thf",          "ch2cl2",
+                                                    "chcl3",  "toluene",  "benzene",      "hexane"};
 constexpr std::string_view kPyscfDispersion[] = {"d3bj", "d4"};
 template <std::size_t N>
 bool in_list(const std::string_view (&list)[N], std::string_view v) {
@@ -529,6 +536,29 @@ std::optional<PyscfWorkerMethod> parse_pyscf_worker_method(std::string_view meth
     return m;
 }
 
+std::optional<PyscfWorkerMethod> parse_pyscfprops_method(std::string_view method) {
+    bool grad = false;
+    constexpr std::string_view kGrad = "+grad";
+    if (method.size() > kGrad.size() && method.substr(method.size() - kGrad.size()) == kGrad) {
+        grad = true;
+        method.remove_suffix(kGrad.size());
+    }
+    auto m = parse_pyscf_worker_method(method);
+    if (!m || (m->method != "DFT" && m->method != "HF")) return std::nullopt;
+    m->gradient = grad;
+    return m;
+}
+
+std::optional<std::string> pyscfprops_solvent(std::string_view solvent) {
+    const std::string s = ascii_lower(solvent);
+    if (s == "gas") return std::string("gas");
+    if (s.size() > 5 && s.substr(0, 4) == "pcm(" && s.back() == ')') {
+        const std::string name = s.substr(4, s.size() - 5);
+        if (in_list(kPyscfPropsSolvents, name)) return name;
+    }
+    return std::nullopt;
+}
+
 std::vector<std::string> worker_allowlisted_methods(EngineKind engine) {
     switch (engine) {
         case EngineKind::Tblite:
@@ -544,6 +574,11 @@ std::vector<std::string> worker_allowlisted_methods(EngineKind engine) {
             // Examples; the full vocabulary is parse_pyscf_worker_method.
             return {"HF/def2-SVP", "B3LYP/def2-SVP", "B3LYP/def2-SVP/d3bj", "PBE0/def2-TZVP",
                     "MP2/cc-pVDZ", "CCSD/cc-pVDZ"};
+        case EngineKind::PyscfProps:
+            // Examples; the full vocabulary is parse_pyscfprops_method.
+            // wB97X-D3BJ is the Najibi-Goerigk functional (dispersion built in).
+            return {"wB97X-D3BJ/def2-SVP", "wB97X-D3BJ/def2-SVPD", "wB97X-D3BJ/def2-SVPD+grad",
+                    "B3LYP/def2-SVP/d3bj"};
         case EngineKind::Rdkit:
             return {};
     }
@@ -604,6 +639,8 @@ bool worker_method_allowlisted(EngineKind engine,
         }
         case EngineKind::Pyscf:
             return parse_pyscf_worker_method(method).has_value();
+        case EngineKind::PyscfProps:
+            return parse_pyscfprops_method(method).has_value();
         case EngineKind::Rdkit:
             return false;
     }
@@ -676,7 +713,7 @@ bool worker_structure_label_ok(std::string_view label) noexcept {
     return true;
 }
 
-std::string validate_worker_xyz(std::string_view xyz) {
+std::string validate_worker_xyz(std::string_view xyz, bool extended_elements) {
     if (xyz.empty() || xyz.size() > kWorkerMaxXyzBytes) return "XYZ block missing or larger than 16 KiB";
     std::vector<std::string_view> lines;
     for (std::size_t a = 0; a < xyz.size();) {
@@ -720,6 +757,8 @@ std::string validate_worker_xyz(std::string_view xyz) {
         if (f.size() != 4) return "coordinate line " + std::to_string(k - 1) + " is not 'Element x y z'";
         bool known = false;
         for (auto e : kElements) known = known || f[0] == e;
+        // OSP-COMPUTE-10: counterions and Pd for DFT mechanism structures.
+        if (extended_elements) known = known || f[0] == "Li" || f[0] == "Na" || f[0] == "K" || f[0] == "Pd";
         if (!known) return "element '" + std::string(f[0].substr(0, 4)) + "' is not allowed";
         for (int c = 1; c <= 3; ++c) {
             if (f[static_cast<std::size_t>(c)].size() > 24) return "coordinate too long";
@@ -743,7 +782,7 @@ std::vector<WorkerPolicyIssue> validate_worker_calc(
         issues.push_back(
             {"engine", "engine '" + std::string(to_string(req.engine)) +
                            "' is not allowlisted for worker execution "
-                           "(allowed: tblite, xtb, cp2k, psi4, pyscf, xtbprops)"});
+                           "(allowed: tblite, xtb, cp2k, psi4, pyscf, xtbprops, pyscfprops)"});
         return issues;  // method checks need an allowlisted engine
     }
     if (!worker_method_allowlisted(req.engine, req.method))
@@ -755,7 +794,13 @@ std::vector<WorkerPolicyIssue> validate_worker_calc(
         issues.push_back({"charge_spin", "charge/spin '" + req.charge_spin +
                                             "' is not in the allowlisted "
                                             "\"<charge> / <mult>\" vocabulary"});
-    if (!worker_solvent_allowlisted(req.solvent_model))
+    if (req.engine == EngineKind::PyscfProps) {
+        if (!pyscfprops_solvent(req.solvent_model))
+            issues.push_back({"solvent_model", "solvent '" + req.solvent_model +
+                                                    "' is not allowlisted for pyscfprops "
+                                                    "(gas or pcm(<water|methanol|acetonitrile|dmso|dmf|"
+                                                    "acetone|thf|ch2cl2|chcl3|toluene|benzene|hexane>))"});
+    } else if (!worker_solvent_allowlisted(req.solvent_model))
         issues.push_back({"solvent_model", "solvent '" + req.solvent_model +
                                                 "' is not allowlisted "
                                                 "(allowed: gas, alpb(water), "
@@ -766,17 +811,26 @@ std::vector<WorkerPolicyIssue> validate_worker_calc(
     else if (req.species_ids.size() > 8u)
         issues.push_back(
             {"species_ids", "at most 8 species per worker job"});
-    else if (req.engine == EngineKind::XtbProps) {
-        // OSP-COMPUTE-09: submitted structures, one per label, all validated.
+    else if (req.engine == EngineKind::XtbProps || req.engine == EngineKind::PyscfProps) {
+        // OSP-COMPUTE-09/10: submitted structures, one per label, all validated.
+        const bool dft = req.engine == EngineKind::PyscfProps;
+        const std::string eng(to_string(req.engine));
         if (req.structures.size() != req.species_ids.size())
-            issues.push_back({"structures", "xtbprops needs exactly one XYZ structure per species label"});
+            issues.push_back({"structures", eng + " needs exactly one XYZ structure per species label"});
         for (std::size_t k = 0; k < req.species_ids.size(); ++k) {
             if (!worker_structure_label_ok(req.species_ids[k])) {
-                issues.push_back({"species_ids", "xtbprops labels must be m-<8..64 hex digits>"});
+                issues.push_back({"species_ids", eng + " labels must be m-<8..64 hex digits>"});
                 break;
             }
             if (k < req.structures.size()) {
-                const std::string why = validate_worker_xyz(req.structures[k]);
+                std::string why = validate_worker_xyz(req.structures[k], dft);
+                if (why.empty() && dft) {
+                    const auto nl = req.structures[k].find('\n');
+                    std::size_t n = 0;
+                    for (char c : req.structures[k].substr(0, nl))
+                        if (c >= '0' && c <= '9') n = n * 10 + static_cast<std::size_t>(c - '0');
+                    if (n > kWorkerMaxDftAtoms) why = "pyscfprops structures are limited to 80 atoms";
+                }
                 if (!why.empty()) {
                     issues.push_back({"structures", req.species_ids[k] + ": " + why});
                     break;
@@ -784,7 +838,7 @@ std::vector<WorkerPolicyIssue> validate_worker_calc(
             }
         }
     } else if (!req.structures.empty()) {
-        issues.push_back({"structures", "structures are only accepted for engine xtbprops"});
+        issues.push_back({"structures", "structures are only accepted for engines xtbprops and pyscfprops"});
     } else {
         for (const auto& s : req.species_ids) {
             if (!worker_species_allowlisted(s)) {
@@ -805,8 +859,9 @@ std::vector<WorkerPolicyIssue> validate_worker_calc(
 }
 
 std::string_view worker_policy_provenance() noexcept {
-    return "worker-policy-v1 (OSP-COMPUTE-02/08/09): engines tblite|xtb|cp2k|psi4|pyscf|xtbprops "
-           "(xtbprops: validated XYZ structures, H B C N O F Si P S Cl Br I, <= 200 atoms) "
+    return "worker-policy-v1 (OSP-COMPUTE-02/08/09/10): engines tblite|xtb|cp2k|psi4|pyscf|xtbprops|pyscfprops "
+           "(xtbprops: validated XYZ structures, H B C N O F Si P S Cl Br I, <= 200 atoms; "
+           "pyscfprops: the same plus Li Na K Pd, <= 80 atoms, HF/DFT, gas or pcm(<solvent>)) "
            "(rdkit denied), reviewed method/solvent vocabularies, charge in "
            "[-5,5] with singlet..quintet, species demo-mol-a/b and bench-<kebab> "
            "educational ids only; every check explicit, never guessed";
@@ -1388,7 +1443,8 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                 if (!job->result->detail.empty())
                     r.fields["result_detail"] = job->result->detail;
                 // OSP-COMPUTE-09: the full result (per-species properties).
-                if (job->result->engine == EngineKind::XtbProps)
+                if (job->result->engine == EngineKind::XtbProps ||
+                    job->result->engine == EngineKind::PyscfProps)
                     r.fields["result_codec"] = calc_to_str(*job->result);
             }
             return r;
@@ -1428,7 +1484,9 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
             const CalcResult& res = *msg.result;
             // OSP-COMPUTE-09: an xtbprops result carries properties for
             // exactly the species it was asked about, each a bounded JSON object.
-            if (job->request && job->request->engine == EngineKind::XtbProps &&
+            if (job->request &&
+                (job->request->engine == EngineKind::XtbProps ||
+                 job->request->engine == EngineKind::PyscfProps) &&
                 res.status == CalcStatus::Completed) {
                 std::set<std::string> want(job->request->species_ids.begin(), job->request->species_ids.end());
                 std::set<std::string> got;
@@ -1436,12 +1494,12 @@ WorkerMessage WorkerService::handle(const WorkerMessage& msg) {
                     if (en.properties.empty() || en.properties.front() != '{' ||
                         en.properties.size() > kWorkerMaxPropertiesBytes)
                         return reject(msg.client_id, RejectReason::MalformedMessage,
-                                      "xtbprops result without valid properties - not accepted");
+                                      "structure result without valid properties - not accepted");
                     got.insert(en.species_id);
                 }
                 if (got != want)
                     return reject(msg.client_id, RejectReason::MalformedMessage,
-                                  "xtbprops result does not cover the requested species - not accepted");
+                                  "structure result does not cover the requested species - not accepted");
             }
             if (res.energies.size() > kWorkerMaxEnergies)
                 return reject(msg.client_id,

@@ -386,13 +386,23 @@ struct PyscfWorkerMethod {
     std::string xc;           // functional (DFT only), lower case
     std::string basis;        // lower case
     std::string dispersion;   // "" | "d3bj" | "d4"
+    bool gradient{false};     // OSP-COMPUTE-10 pyscfprops "+grad": also the nuclear gradient
 };
 [[nodiscard]] std::optional<PyscfWorkerMethod> parse_pyscf_worker_method(std::string_view method);
+// OSP-COMPUTE-10: pyscfprops methods: a PySCF worker method (HF or DFT only,
+// no post-HF), optionally followed by "+grad" for the analytic gradient.
+[[nodiscard]] std::optional<PyscfWorkerMethod> parse_pyscfprops_method(std::string_view method);
+// OSP-COMPUTE-10: pyscfprops solvents: "gas" or "pcm(<name>)" for a fixed list
+// of solvents. Returns "gas" or the solvent name; nullopt when not allowed.
+[[nodiscard]] std::optional<std::string> pyscfprops_solvent(std::string_view solvent);
+// OSP-COMPUTE-10: pyscfprops structures are limited to this many atoms (DFT cost).
+inline constexpr std::size_t kWorkerMaxDftAtoms = 80u;
 // OSP-COMPUTE-09: an XYZ block for xtbprops: atom count line (1..200), a
 // printable comment line, then exactly that many "Element x y z" lines with
 // allowed elements (H B C N O F Si P S Cl Br I) and finite coordinates within
 // 1000 Angstrom. "" when valid, else the reason.
-[[nodiscard]] std::string validate_worker_xyz(std::string_view xyz);
+// extended_elements (pyscfprops): also Li, Na, K and Pd.
+[[nodiscard]] std::string validate_worker_xyz(std::string_view xyz, bool extended_elements = false);
 // xtbprops species labels: "m-" followed by 8..64 lowercase hex digits.
 [[nodiscard]] bool worker_structure_label_ok(std::string_view label) noexcept;
 // Encoded CalcResult (the wire form used in Result messages; also returned

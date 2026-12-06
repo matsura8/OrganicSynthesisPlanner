@@ -302,8 +302,9 @@ const ResearchEngineInfo& pyscf_engine_info() {
                     "basis, grid, SCF and solvation";
         const ParamType I = ParamType::Integer, R = ParamType::Real;
         i.params = {
-            choice("task", "Task", "General", "energy", {"energy", "optimize"},
-                   "single-point energy, or geometry optimisation with geomeTRIC"),
+            choice("task", "Task", "General", "energy", {"energy", "optimize", "gradient"},
+                   "single-point energy, geometry optimisation with geomeTRIC, or energy plus "
+                   "analytic nuclear gradient"),
             choice("method", "Method", "General", "DFT", {"HF", "DFT", "MP2", "CCSD", "CCSD(T)"},
                    "electronic-structure method (MP2/CC use an HF reference)"),
             choice("reference", "Reference", "General", "auto",
@@ -342,6 +343,8 @@ const ResearchEngineInfo& pyscf_engine_info() {
                     "Newton (second-order) SCF solver"),
             boolean("symmetry", "Use point-group symmetry", "SCF", false,
                     "detect and use molecular symmetry"),
+            boolean("mayer", "Mayer bond orders", "Analysis", false,
+                    "report Mayer bond orders between atom pairs (order >= 0.05)"),
             boolean("frozen_core", "Frozen core", "Correlation", true,
                     "freeze core orbitals in MP2/CCSD"),
             choice("solvent_model", "Solvent model", "Solvation", "none",
@@ -897,6 +900,7 @@ ResearchResult parse_pyscf_output(std::string_view result_json, std::string_view
         r.program_version = v->str("pyscf");
     r.device = j->str("device");
     r.device_reason = j->str("device_reason");
+    r.raw_json = std::string(result_json);
     const JsonValue* ok = j->get("ok");
     r.ok = exit_code == 0 && ok && ok->is(JsonValue::Kind::Bool) && ok->boolean && r.energy_eh;
     if (r.ok) {
@@ -972,6 +976,31 @@ ResearchResult run_pyscf(const ResearchInput& in, const ParamSet& params,
 }
 
 // ---------- locating and probing ----------
+
+// OSP-COMPUTE-10: "--version" of the PySCF runner through the same launcher as
+// real jobs, so "wsl:<distro>:<python>" interpreters probe correctly too.
+std::string pyscf_runner_version_json(const std::string& python, const std::string& runner_script,
+                                      const std::string& scratch_root, long long timeout_ms) {
+    ResearchRunOptions o;
+    o.program = python;
+    o.runner_script = runner_script;
+    o.scratch_root = scratch_root;
+    ProcessSpec spec;
+    std::string err;
+    if (!python_process(o, {"--version"}, spec, err)) return {};
+    const fs::path dir = make_job_dir(o, "osp-pyscf-probe", err);
+    if (!err.empty()) return {};
+    spec.working_dir = dir.string();
+    spec.stdout_path = (dir / "version.out").string();
+    spec.stderr_path = (dir / "version.err").string();
+    spec.timeout_ms = timeout_ms;
+    spec.env = {{"PYTHONNOUSERSITE", "1"}};
+    const ProcessOutcome po = run_process(spec);
+    std::string out = po.started && !po.timed_out ? read_file(dir / "version.out") : std::string();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    return out;
+}
 
 std::optional<std::string> locate_tblite(std::string_view explicit_path, std::string_view xtb_path) {
     std::error_code ec;

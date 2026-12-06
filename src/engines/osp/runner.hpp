@@ -22,8 +22,12 @@
 // saves its own token (owner-only file). Tokens are never announced or logged.
 #pragma once
 
+#include <chrono>
+#include <cstdlib>
+#include <thread>
 #include <atomic>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -77,6 +81,44 @@ struct RunnerProbeOptions {
 // retried on the CPU,
 // and after two such failures in a row the GPU is no longer used.
 [[nodiscard]] EngineRun make_pyscf_engine_run(const ResearchRunOptions& opt, bool gpu_usable);
+
+// How many jobs of one runner may use its GPU at the same time. A lone
+// 25-atom gradient leaves an A4000 mostly idle; three together finish 2.3 times
+// faster per job. OSP_GPU_JOBS overrides the default of 3 (1 = one at a time).
+class GpuPlaces {
+public:
+    explicit GpuPlaces(int places = default_places()) : free_(places) {}
+    bool try_lock() {
+        std::lock_guard<std::mutex> l(mu_);
+        if (free_ <= 0) return false;
+        --free_;
+        return true;
+    }
+    void lock() {   // BasicLockable; the runner itself only uses try_lock
+        while (!try_lock()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    void unlock() {
+        std::lock_guard<std::mutex> l(mu_);
+        ++free_;
+    }
+    static int default_places() {
+        const char* e = std::getenv("OSP_GPU_JOBS");
+        const int n = e ? std::atoi(e) : 3;
+        return n < 1 ? 1 : n > 16 ? 16 : n;
+    }
+
+private:
+    std::mutex mu_;
+    int free_;
+};
+
+// OSP-COMPUTE-10: PySCF single points (with gradient for "+grad" methods) and
+// properties for submitted structures; the result's per-species properties
+// are the PySCF runner's JSON document (energy, homo_ev, lumo_ev,
+// dipole_debye, mulliken, mayer [[i,j,order]], gradient in Eh/bohr).
+[[nodiscard]] CalcResult run_pyscfprops(const CalcRequest& req, const ResearchRunOptions& opt,
+                                        bool gpu_usable, GpuPlaces& gpu_lock,
+                                        std::atomic<int>& gpu_failures);
 
 // OSP-COMPUTE-09: parse an xtb --vfukui single point (stdout) and its
 // "charges" file into the xtbprops properties JSON; nullopt with `why`.

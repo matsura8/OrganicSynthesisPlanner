@@ -126,6 +126,13 @@ struct ResearchRunOptions {
     bool keep_scratch{false};
 };
 
+// OSP-COMPUTE-10: the PySCF runner's "--version" JSON, launched like real jobs
+// (also for "wsl:<distro>:<python>"); empty when it could not be run.
+[[nodiscard]] std::string pyscf_runner_version_json(const std::string& python,
+                                                    const std::string& runner_script,
+                                                    const std::string& scratch_root,
+                                                    long long timeout_ms);
+
 struct ResearchResult {
     bool ok{false};
     std::string engine;
@@ -146,6 +153,7 @@ struct ResearchResult {
     std::string device_reason;     // PySCF device=auto: why
     double wall_seconds{0.0};
     std::string log_tail;          // last lines of the program output
+    std::string raw_json;          // PySCF: the runner's full result document (OSP-COMPUTE-10)
 };
 
 // tblite argv after the program name ("run", options..., xyz file).

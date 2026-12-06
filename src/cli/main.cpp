@@ -125,9 +125,11 @@ void print_usage() {
         "                 (--split divides up to 64 species across the runner pool by speed;\n"
         "                 engine pyscf takes methods like B3LYP/def2-SVP or MP2/cc-pVDZ)\n"
         "       osp_cli --worker-submit-xyz <host> <port> <job> <molecules.json> [--split]\n"
+        "               [--engine xtbprops|pyscfprops] [--method M] [--solvent S] [--charge-spin \"q / mult\"]\n"
         "                 [--method gfn2|gfn1] [--solvent gas|alpb(water)]  (xtb optimisation +\n"
         "                 properties for 3D structures on the runner pool)\n"
-        "       osp_cli --worker-result <host> <port> <job>  (xtbprops results as JSON)\n"
+        "       osp_cli --worker-result <host> <port> <job>  (xtbprops/pyscfprops results as JSON)\n"
+        "       osp_cli --worker-cancel <host> <port> <job>  (cancel a job or the unfinished parts of a batch)\n"
         "       osp_cli --worker-pair <host> <port> list|approve CODE|reject CODE|pin|revoke ID\n"
         "                 [--token-file F]  (runner pairing: join requests, one-time PINs)\n"
         "       osp_cli --worker-clients <host> <port> [--token-file F]  (roster + discovered\n"
@@ -1564,11 +1566,46 @@ int run_worker_status(const std::string& host, int port, const std::string& job_
     return 0;
 }
 
+// Cancel one job, or every unfinished part of a divided batch. Finished parts
+// keep their results; a runner still computing a cancelled part has its
+// result rejected.
+int run_worker_cancel(const std::string& host, int port, const std::string& job_id) {
+    auto tc = remote_cfg(host, port);
+    tc.io_timeout = std::chrono::seconds(30);
+    osp::WorkerTcpTransport transport(tc);
+    auto client = remote_client(transport, "cli-submitter");
+    const auto top = client.status(job_id);
+    if (top.type != osp::MessageType::Ack) {
+        std::cout << "cancel rejected: " << reply_detail(top) << "\n";
+        return 1;
+    }
+    std::vector<std::string> parts;
+    const auto it = top.fields.find("batch_part_ids");
+    if (it != top.fields.end() && !it->second.empty()) {
+        std::istringstream is(it->second);
+        for (std::string id; std::getline(is, id, ',');)
+            if (!id.empty()) parts.push_back(id);
+    } else {
+        parts.push_back(job_id);
+    }
+    int cancelled = 0, kept = 0;
+    for (const auto& pid : parts) {
+        if (client.cancel(pid).type == osp::MessageType::Ack) ++cancelled;
+        else ++kept;
+    }
+    std::cout << job_id << ": cancelled " << cancelled << " part(s), " << kept
+              << " already finished or refused\n";
+    return 0;
+}
+
 // OSP-COMPUTE-09: submit 3D structures for xtb properties. The file is JSON:
 // {"molecules": [{"id": "m-<hex>", "xyz": "<XYZ block>"}, ...]} (1..64).
+// OSP-COMPUTE-10: --engine pyscfprops runs PySCF on them instead (method
+// "<functional|HF>/<basis>[/d3bj][+grad]", solvent "gas" or "pcm(<name>)").
 int run_worker_submit_xyz(const std::string& host, int port, const std::string& job_id,
                           const std::string& file, bool split, const std::string& method,
-                          const std::string& solvent) {
+                          const std::string& solvent, const std::string& engine,
+                          const std::string& charge_spin) {
     std::ifstream f(file, std::ios::binary);
     std::ostringstream os;
     os << f.rdbuf();
@@ -1578,10 +1615,14 @@ int run_worker_submit_xyz(const std::string& host, int port, const std::string& 
         std::cerr << "expected {\"molecules\": [{\"id\": ..., \"xyz\": ...}]} in " << file << "\n";
         return 2;
     }
+    if (engine != "xtbprops" && engine != "pyscfprops") {
+        std::cerr << "--engine must be xtbprops or pyscfprops\n";
+        return 2;
+    }
     osp::CalcRequest req;
-    req.engine = osp::EngineKind::XtbProps;
+    req.engine = engine == "pyscfprops" ? osp::EngineKind::PyscfProps : osp::EngineKind::XtbProps;
     req.method = method;
-    req.charge_spin = "0 / singlet";
+    req.charge_spin = charge_spin;
     req.solvent_model = solvent;
     req.request_id = job_id + "-req";
     for (const auto& m : mols->items) {
@@ -2640,7 +2681,7 @@ int main(int argc, char** argv) {
             }
             return run_worker_clients(host, std::atoi(port.c_str()));
         }
-        if (a == "--worker-submit-xyz" || a == "--worker-result") {
+        if (a == "--worker-submit-xyz" || a == "--worker-result" || a == "--worker-cancel") {
             // OSP-COMPUTE-09: xtb properties for submitted structures.
             std::string host, port, job;
             if (!next(host) || !next(port) || !next(job)) return 2;
@@ -2651,23 +2692,27 @@ int main(int argc, char** argv) {
                 return 2;
             }
             if (a == "--worker-result") return run_worker_result(host, p, job);
+            if (a == "--worker-cancel") return run_worker_cancel(host, p, job);
             std::string file;
             if (!next(file)) return 2;
             bool split = false;
-            std::string method = "gfn2", solvent = "gas";
+            std::string method, solvent = "gas", engine = "xtbprops", charge_spin = "0 / singlet";
             while (i + 1 < argc) {
                 const std::string_view o = argv[i + 1];
                 if (o == "--split") {
                     split = true;
                     ++i;
-                } else if ((o == "--method" || o == "--solvent") && i + 2 < argc) {
-                    (o == "--method" ? method : solvent) = argv[i + 2];
+                } else if ((o == "--method" || o == "--solvent" || o == "--engine" || o == "--charge-spin") &&
+                           i + 2 < argc) {
+                    (o == "--method" ? method : o == "--solvent" ? solvent : o == "--engine" ? engine
+                                                                                       : charge_spin) = argv[i + 2];
                     i += 2;
                 } else {
                     break;
                 }
             }
-            return run_worker_submit_xyz(host, p, job, file, split, method, solvent);
+            if (method.empty()) method = engine == "pyscfprops" ? "wB97X/def2-SVP/d3bj" : "gfn2";
+            return run_worker_submit_xyz(host, p, job, file, split, method, solvent, engine, charge_spin);
         }
         if (a == "--worker-submit" || a == "--worker-status") {
             std::string host, port, job;

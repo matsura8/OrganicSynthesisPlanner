@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -201,8 +202,9 @@ CapabilityMap detect_runner_capabilities(const RunnerProbeOptions& opt) {
     if (!opt.xtb_path.empty()) engines.push_back("xtb");
     if (!opt.tblite_path.empty()) engines.push_back("tblite");
     if (!opt.pyscf_python.empty() && !opt.pyscf_runner.empty()) {
-        const std::string out = capture(opt.pyscf_python, {opt.pyscf_python, opt.pyscf_runner, "--version"},
-                                        opt.scratch_root, 120000);
+        // OSP-COMPUTE-10: same launcher as the jobs, so wsl: interpreters work.
+        const std::string out =
+            pyscf_runner_version_json(opt.pyscf_python, opt.pyscf_runner, opt.scratch_root, 120000);
         if (const auto j = parse_json(out); j && j->is(JsonValue::Kind::Object) && !j->str("pyscf").empty()) {
             engines.push_back("pyscf");
             const JsonValue* usable = j->get("gpu4pyscf_usable");
@@ -333,10 +335,116 @@ std::optional<ParamSet> pyscf_params_for_job(const CalcRequest& req, bool gpu, i
     return p;
 }
 
+
+// ---------- PySCF properties for submitted structures (OSP-COMPUTE-10) ----------
+
+namespace {
+std::optional<ParamSet> pyscfprops_params(const CalcRequest& req, bool gpu, int threads, std::string& why) {
+    const auto m = parse_pyscfprops_method(req.method);
+    if (!m) {
+        why = "method '" + req.method + "' is not an allowlisted pyscfprops method";
+        return std::nullopt;
+    }
+    const auto solvent = pyscfprops_solvent(req.solvent_model);
+    if (!solvent) {
+        why = "solvent '" + req.solvent_model + "' is not supported for pyscfprops";
+        return std::nullopt;
+    }
+    ParamSet p;
+    p["task"] = m->gradient ? "gradient" : "energy";
+    p["method"] = m->method;
+    if (m->method == "DFT") p["xc"] = m->xc;
+    p["basis"] = m->basis;
+    if (!m->dispersion.empty()) p["dispersion"] = m->dispersion;
+    p["density_fit"] = "true";
+    p["mayer"] = "true";
+    p["conv_tol"] = "1e-9";
+    p["max_cycle"] = "200";
+    if (*solvent != "gas") {
+        p["solvent_model"] = "IEF-PCM";
+        p["solvent"] = *solvent;
+    }
+    p["device"] = gpu ? "auto" : "cpu";
+    p["threads"] = std::to_string(std::clamp(threads, 1, 256));
+    return p;
+}
+}  // namespace
+
+// One structure at a time, each with the job's whole thread budget (DFT is
+// far heavier than xtb, so structures are not run side by side).
+CalcResult run_pyscfprops(const CalcRequest& req, const ResearchRunOptions& opt, bool gpu_usable,
+                          GpuPlaces& gpu_lock, std::atomic<int>& gpu_failures) {
+    CalcResult out;
+    out.request_id = req.request_id;
+    out.engine = req.engine;
+    auto refuse = [&](std::string why) {
+        out.status = CalcStatus::EngineUnavailable;
+        out.detail = std::move(why);
+        return out;
+    };
+    std::string why;
+    if (!pyscfprops_params(req, false, opt.threads, why)) return refuse(why);
+    if (req.structures.size() != req.species_ids.size()) return refuse("one structure per species is required");
+    int charge = 0, mult = 1;
+    if (!parse_charge_spin(req.charge_spin, charge, mult))
+        return refuse("charge/spin '" + req.charge_spin + "' not understood");
+    for (std::size_t k = 0; k < req.structures.size(); ++k) {
+        const std::string v = validate_worker_xyz(req.structures[k], true);
+        if (!v.empty()) return refuse(req.species_ids[k] + ": " + v);
+    }
+    double wall = 0.0;
+    int on_gpu = 0;
+    for (std::size_t k = 0; k < req.structures.size(); ++k) {
+        const ResearchInput in{req.structures[k], charge, mult, req.species_ids[k]};
+        std::unique_lock<GpuPlaces> gpu(gpu_lock, std::defer_lock);
+        const bool use_gpu = gpu_usable && gpu_failures.load() < 2 && gpu.try_lock();
+        ResearchResult r = run_pyscf(in, *pyscfprops_params(req, use_gpu, opt.threads, why), opt);
+        if (use_gpu && !r.ok && r.device != "cpu") {
+            gpu.unlock();
+            const double gpu_wall = r.wall_seconds;
+            r = run_pyscf(in, *pyscfprops_params(req, false, opt.threads, why), opt);
+            r.wall_seconds += gpu_wall;
+            if (r.ok) ++gpu_failures;
+        } else if (use_gpu && r.device == "gpu") {
+            ++on_gpu;
+            gpu_failures.store(0);
+        }
+        wall += r.wall_seconds;
+        if (!r.ok || !r.energy_eh) {
+            out.status = CalcStatus::Failed;
+            out.detail = "pyscfprops failed for " + req.species_ids[k] + ": " + r.detail;
+            out.energies.clear();
+            out.wall_seconds = wall;
+            return out;
+        }
+        if (r.raw_json.empty() || r.raw_json.front() != '{' || r.raw_json.size() > kWorkerMaxPropertiesBytes) {
+            out.status = CalcStatus::InvalidOutput;
+            out.detail = "pyscfprops result for " + req.species_ids[k] + " is missing or too large";
+            out.energies.clear();
+            out.wall_seconds = wall;
+            return out;
+        }
+        out.engine_version = "pyscf " + r.program_version;
+        CalcEnergy e;
+        e.species_id = req.species_ids[k];
+        e.energy_kj_per_mol.value = *r.energy_eh * kHartreeToKj;
+        e.energy_kj_per_mol.source = "engine:" + out.engine_version;
+        e.convergence = r.converged ? "scf-converged" : "not-converged";
+        e.properties = r.raw_json;
+        out.energies.push_back(std::move(e));
+    }
+    out.status = CalcStatus::Completed;
+    out.wall_seconds = wall;
+    out.detail = out.engine_version + " " + req.method + "/" + req.solvent_model + " for " +
+                 std::to_string(req.structures.size()) + " structure(s), " + std::to_string(on_gpu) +
+                 " on the GPU";
+    return out;
+}
+
 EngineRun make_pyscf_engine_run(const ResearchRunOptions& opt, bool gpu_usable) {
-    // One GPU per runner: the first slot to find it free runs on the GPU,
-    // the others run on the CPU at the same time.
-    auto gpu_lock = std::make_shared<std::mutex>();
+    // One GPU per runner, shared by up to GpuPlaces jobs; further slots run on
+    // the CPU at the same time.
+    auto gpu_lock = std::make_shared<GpuPlaces>();
     // GPU failures in a row whose CPU repeat worked: after two the GPU is
     // treated as unusable (e.g. no kernels for its architecture).
     auto gpu_failures = std::make_shared<std::atomic<int>>(0);
@@ -349,9 +457,12 @@ EngineRun make_pyscf_engine_run(const ResearchRunOptions& opt, bool gpu_usable) 
             out.detail = std::move(why);
             return out;
         };
-        if (req.engine != EngineKind::Pyscf) return refuse("not a pyscf request");
+        if (req.engine != EngineKind::Pyscf && req.engine != EngineKind::PyscfProps)
+            return refuse("not a pyscf request");
         if (opt.program.empty() || opt.runner_script.empty())
             return refuse("PySCF is not installed on this runner");
+        if (req.engine == EngineKind::PyscfProps)
+            return run_pyscfprops(req, opt, gpu_usable, *gpu_lock, *gpu_failures);
         std::string why;
         if (!pyscf_params_for_job(req, false, opt.threads, why)) return refuse(why);
         int charge = 0, mult = 1;
@@ -363,7 +474,7 @@ EngineRun make_pyscf_engine_run(const ResearchRunOptions& opt, bool gpu_usable) 
             const auto xyz = species_xyz(sp);
             if (!xyz) return refuse("no reference geometry for species '" + sp + "' on this runner");
             const ResearchInput in{*xyz, charge, mult, sp};
-            std::unique_lock<std::mutex> gpu(*gpu_lock, std::defer_lock);
+            std::unique_lock<GpuPlaces> gpu(*gpu_lock, std::defer_lock);
             const bool use_gpu = gpu_usable && gpu_failures->load() < 2 && gpu.try_lock();
             ResearchResult r = run_pyscf(in, *pyscf_params_for_job(req, use_gpu, opt.threads, why), opt);
             if (use_gpu && !r.ok && r.device != "cpu") {
@@ -647,7 +758,8 @@ EngineRun make_runner_engine_run(const XtbRunnerOptions& xtb, const ResearchRunO
         if (req.engine == EngineKind::XtbProps && props_run) return props_run(req);
         if (req.engine == EngineKind::Xtb && xtb_run) return xtb_run(req);
         if (req.engine == EngineKind::Tblite && tblite_run) return tblite_run(req);
-        if (req.engine == EngineKind::Pyscf && pyscf) return pyscf(req);
+        if ((req.engine == EngineKind::Pyscf || req.engine == EngineKind::PyscfProps) && pyscf)
+            return pyscf(req);
         CalcResult out;
         out.request_id = req.request_id;
         out.engine = req.engine;
@@ -732,7 +844,10 @@ int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& lo
             add("xtbprops");   // OSP-COMPUTE-09
         }
         if (!cfg.tblite.program.empty()) add("tblite");
-        if (pyscf_run) add("pyscf");
+        if (pyscf_run) {
+            add("pyscf");
+            add("pyscfprops");   // OSP-COMPUTE-10
+        }
         caps["jobs"] = jobs;
     }
     if (cfg.benchmark) {
@@ -916,6 +1031,18 @@ int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& lo
                     }
                 }
             });
+        // Heartbeats from their own thread: the loop below also runs jobs, and a
+        // runner silent for 30 s drops out of the pool and its planning.
+        std::atomic<bool> heartbeat_on{false};
+        std::thread heartbeat([&] {
+            auto last = std::chrono::steady_clock::now();
+            while (!session_stop) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                if (!heartbeat_on || std::chrono::steady_clock::now() - last < std::chrono::seconds(10)) continue;
+                (void)transport.send(hello);
+                last = std::chrono::steady_clock::now();
+            }
+        });
         auto last_hello = std::chrono::steady_clock::time_point{};
         while (more()) {
             ++cycles;
@@ -924,6 +1051,7 @@ int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& lo
                 const WorkerMessage r = transport.send(hello);
                 if (r.type == MessageType::Ack) {
                     failures = 0;
+                    heartbeat_on = true;
                     if (!joined_now) {
                         joined_now = true;
                         std::lock_guard<std::mutex> l(mu);
@@ -948,6 +1076,7 @@ int run_runner(RunnerConfig cfg, const std::atomic<bool>& stop, std::ostream& lo
             if (!out.had_work) nap(cfg.idle_sleep_ms);
         }
         session_stop = true;
+        heartbeat.join();
         for (auto& th : slot_threads) th.join();
         {
             std::lock_guard<std::mutex> l(mu);

@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "core/osp/worker_net.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <condition_variable>
+#include <cstdlib>
+#include <mutex>
 #include <thread>
 #include <utility>
 
@@ -685,6 +689,43 @@ WorkerAgent::Outcome WorkerAgent::poll_once() {
                      " allowlisted but no EngineRun hook injected (offline "
                      "build) - not executed, lease left to expire";
         return out;
+    }
+    // Keep the lease alive while the engine runs: a part can take longer than
+    // one lease, and an expired lease requeues it and discards the result. If
+    // this process dies the renewals stop and the lease still expires.
+    struct LeaseKeeper {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool stop = false;
+        std::thread th;
+        ~LeaseKeeper() {
+            {
+                std::lock_guard<std::mutex> l(mu);
+                stop = true;
+            }
+            cv.notify_all();
+            if (th.joinable()) th.join();
+        }
+    } keeper;
+    const long long lease_ms = std::atoll(lookup_field(reply, "lease_ms", "0").c_str());
+    if (lease_ms > 0) {
+        const auto every = std::chrono::milliseconds(std::clamp<long long>(lease_ms / 3, 200, 60000));
+        keeper.th = std::thread([this, &keeper, every, job_id, lease_id] {
+            std::unique_lock<std::mutex> l(keeper.mu);
+            while (!keeper.cv.wait_for(l, every, [&] { return keeper.stop; })) {
+                l.unlock();
+                WorkerMessage m = base(MessageType::Renew);
+                m.fields["job_id"] = job_id;
+                m.fields["lease_id"] = lease_id;
+                const WorkerMessage r = send_fn_(m);
+                l.lock();
+                // Cancelled or lost lease: nothing left to renew. A transport
+                // failure (coordinator busy) is tried again next time.
+                if (r.type == MessageType::Rejected &&
+                    lookup_detail(r).rfind("transport:", 0) != 0)
+                    return;
+            }
+        });
     }
     CalcResult raw;
     try {

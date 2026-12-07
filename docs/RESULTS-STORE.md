@@ -54,13 +54,14 @@ they behave as before. A store error is printed and never stops a run.
 | `sizetransfer.py` | Size-transfer test | MAE by heavy-atom bin and signed-error trend per 10 heavy atoms; pass if the largest bin is within 1.5× the calibration MAE and the trend within 2 kJ/mol; otherwise reports the size limit |
 | `contrib.py` | OSP-LEARN-05 | Checks a contributed bundle: provenance fields, file hashes, license allow-list, UMA/fairchem exclusion, one imaginary frequency for verified TSs, converged points, atom counts, secrets and personal data, protected paths; flags disagreement with the store. `spot-sample` picks about 1 bundle in 10 for a rerun |
 | `spotcheck.py` | OSP-LEARN-05 | Recomputes the reactants and TS of a bundle at its stated level with local PySCF and compares the electronic barrier (default tolerance 1 kJ/mol). Offline, for the isolated CI container |
+| `progress.py` | Progress reports | Copies the store to a snapshot (SHA-256 recorded) and writes one Markdown and JSON report with ten sections: calibration error per family and level; blind held-out error with abstention rate; accuracy against cost; solvent spread against measured; molecule shortening; size transfer; ORD checks and uncertainty against yield; prospective set hash; spot-check reproducibility; compute used against estimate, with later stages rescaled from completed ones. Optional inputs are JSON-lines files; the budget file is kept outside the repository. A section without data says so |
 | `ci/osp-results-checks.yml` | OSP-LEARN-05 | Workflow template for the shared results repository: hosted checks on every PR; spot checks on one self-hosted runner only after the `spotcheck-approved` label, in a container without network |
 
 First real spot check (men_benzene, wB97X-D3BJ/def2-SVP, CPU): stored 67.0, recomputed 67.0 kJ/mol, 534 s.
 
 Not built yet: seeding new searches from `similar` (needs atom mapping between template and new reaction), DeePEST-OS fine-tuning (OSP-LEARN-03), the product-side yield model inputs (P1), and the shared repository itself.
 
-Tests: `cd tools/results && python -m unittest test_store test_learning` (28 tests; one needs RDKit).
+Tests: `cd tools/results && python -m unittest test_store test_learning test_progress` (30 tests with `test_progress`; one needs RDKit).
 
 ## Rules
 

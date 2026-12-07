@@ -81,9 +81,47 @@ class AnalysisTest(unittest.TestCase):
         self.assertTrue(m["verdict"].startswith("stepwise"), m["verdict"])
         self.assertEqual(m["n_steps"], 2)
         self.assertEqual([i["frame"] for i in m["intermediates"]], [2])
+        self.assertEqual(m["intermediates"][0]["status"], "candidate")
         self.assertEqual(m["steps"][0]["formed"], ["N1-C2"])
         self.assertEqual(m["steps"][1]["broken"], ["C2-Br3"])
         self.assertAlmostEqual(m["steps"][1]["barrier_kj"], 35.0)
+
+    def test_persistence_ignores_one_frame_contact(self):
+        prof = [frame(0, 0.0, 0.95), frame(10, 0.7, 0.95), frame(9, 0.1, 0.95)]
+        for f in prof:
+            f["xyz"] = [(0, 0, 0), (2, 0, 0), (3, 0, 0), (4, 0, 0)]
+        m = analyze.mechanism(prof, SYM, formed=((0, 1),), broken=((1, 2),))
+        self.assertEqual(m["n_steps"], 0)
+        self.assertEqual(m["pathway_tracking"]["frames"][1]["bonds"]["N1-C2"],
+                         {"bond_order": 0.7, "state": "partial", "distance_angstrom": 2.0})
+
+    def test_unexpected_persistent_bond_flags_drift(self):
+        prof = [frame(i, 0.1, 0.95) for i in range(4)]
+        for f in prof[1:]:
+            f["wbo"][(0, 3)] = 0.9
+        m = analyze.mechanism(prof, SYM, formed=((0, 1),), broken=((1, 2),))
+        self.assertEqual(m["pathway_tracking"]["possible_drift"],
+                         [{"frame": 1, "unexpected_formed": ["N1-O4"]}])
+
+    def test_intermediate_checks_formal_valence_and_minimum(self):
+        try:
+            import rdkit  # noqa: F401
+        except ImportError:
+            self.skipTest("RDKit not installed")
+        xyz = [(0, 0, 0), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, 0, 1), (0, -1, 0)]
+        orders = {(0, i): 1.0 for i in range(1, 5)}
+        assess = analyze.intermediate_check
+        kwargs = {"converged": True, "minimum_verified": True}
+        self.assertEqual(assess(["N"] + ["H"] * 4, xyz[:5], orders, 1, **kwargs)["status"],
+                         "verified-minimum")
+        self.assertEqual(assess(["N"] + ["H"] * 4, xyz[:5], orders, 0, **kwargs)["status"], "candidate")
+        orders[(0, 5)] = 1.0
+        self.assertEqual(assess(["C"] + ["H"] * 5, xyz, orders, 0, **kwargs)["status"], "candidate")
+        orders[(0, 5)] = 0.51
+        self.assertEqual(assess(["C"] + ["H"] * 5, xyz, orders, 0, **kwargs)["reason"],
+                         "ambiguous-bond-orders")
+        self.assertEqual(assess(["N"] + ["H"] * 4, xyz[:5], {}, 1, converged=False,
+                                minimum_verified=True)["reason"], "minimum-not-verified")
 
     def test_no_change(self):
         prof = [frame(0, 0.0, 0.95), frame(5, 0.05, 0.95), frame(9, 0.1, 0.94)]
@@ -147,6 +185,9 @@ class RefineParseTest(unittest.TestCase):
         s2 = step(-20.0, 20.0, [-300.0, -25.0], True, {"C-Cl": True}, {"C-Cl": False}, [], ["C-Cl"])
         res = refine.summarise(tempfile.mkdtemp(), "dmso", {}, [s1, s2])
         self.assertEqual(res["step_status"], ["barrierless", "verified"])
+        self.assertEqual(res["intermediates"], [])
+        self.assertEqual(res["intermediate_candidates"],
+                         [{"after_step": 1, "status": "candidate", "reason": "legacy-result"}])
         self.assertEqual(res["dG_span_kj"], 20.0)
         self.assertEqual(res["highest_dG_from_separated_kj"], -20.0)
         self.assertTrue(res["all_verified"])

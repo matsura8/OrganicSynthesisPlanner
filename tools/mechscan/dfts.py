@@ -122,7 +122,24 @@ def fd_hessian_ev(sym, xyz, charge, solvent, basis):
     return hes * EV / BOHR ** 2
 
 
-def optimise(sym, xyz, charge, solvent, basis, order, fmax=0.02, steps=80, log=None):
+def _mayer_orders(props):
+    return {(min(i, j), max(i, j)): value for i, j, value in (props or {}).get("mayer") or []}
+
+
+def _track_dft_frames(frames, sym, step):
+    if not frames:
+        return {"frames": [], "possible_drift": [], "status": "bond-orders-unavailable"}
+    pairs = set().union(*(frame["wbo"] for frame in frames))
+    for frame, state in zip(frames, analyze.persistent_bonds(frames, pairs)):
+        frame["bonds"] = state
+    formed, broken = [
+        [tuple(sorted((i, j))) for _, i, j in dft._pairs(step[key])]
+        for key in ("formed", "broken")
+    ]
+    return analyze.pathway_tracking(frames, sym, formed, broken)
+
+
+def optimise(sym, xyz, charge, solvent, basis, order, fmax=0.02, steps=80, log=None, step=None):
     traj = log[:-4] + ".traj" if log and log.endswith(".log") else None
     if traj and os.path.exists(traj) and os.path.getsize(traj) > 0:
         try:   # resume from the last geometry of an interrupted run
@@ -143,14 +160,28 @@ def optimise(sym, xyz, charge, solvent, basis, order, fmax=0.02, steps=80, log=N
         kw = {"hessian_function": lambda at: fd_hessian_ev(at.get_chemical_symbols(), at.positions,
                                                            charge, solvent, basis),
               "diag_every_n": None}
+    frames = []
+
+    def observe():
+        orders = _mayer_orders(a.calc.last)
+        if orders and not a.calc.check_state(a):
+            frames.append({"wbo": orders, "xyz": a.positions.copy()})
+
     for internal in (True, False):
         try:
-            conv = bool(Sella(a, order=order, internal=internal, logfile=log, trajectory=traj,
-                              append_trajectory=True, **kw).run(fmax=fmax, steps=steps))
+            opt = Sella(a, order=order, internal=internal, logfile=log, trajectory=traj,
+                        append_trajectory=True, **kw)
+            if step is not None and pool.enabled():
+                opt.attach(observe)
+            conv = bool(opt.run(fmax=fmax, steps=steps))
             break
         except Exception:  # noqa: BLE001 - retry in Cartesian coordinates
+            frames.clear()
             a.positions = np.asarray(xyz, float)
-    return a.positions.copy(), conv, a.calc.calls, a.calc.last
+    last = a.calc.last
+    if step is not None:
+        last = {**(last or {}), "pathway_tracking": _track_dft_frames(frames, sym, step)}
+    return a.positions.copy(), conv, a.calc.calls, last
 
 
 def thermo(sym, xyz, charge, solvent, basis):
@@ -183,7 +214,7 @@ def thermo(sym, xyz, charge, solvent, basis):
 
 
 def _bonds_present(props, names):
-    bo = {(i, j): b for i, j, b in (props or {}).get("mayer", [])}
+    bo = _mayer_orders(props)
     out = {}
     for name in names:
         a, b = name.split("-")
@@ -225,10 +256,12 @@ def verify_connection(sym, ts_xyz, mode, charge, solvent, basis, step, out):
     def down(sign):
         x0 = np.asarray(ts_xyz) + sign * kicks[sign] * np.asarray(mode)
         x, conv, calls, last = optimise(sym, x0, charge, solvent, basis, 0, fmax=0.02, steps=100,
-                                        log=os.path.join(out, f"sella_down{'+' if sign > 0 else '-'}.log"))
+                                        log=os.path.join(out, f"sella_down{'+' if sign > 0 else '-'}.log"),
+                                        step=step)
         bonds = _bonds_present(last, names) if pool.enabled() else None
         return {"converged": conv, "force_calls": calls, "bonds": bonds, "kick_ang": kicks[sign],
-                "energy_eh": (last or {}).get("energy"), "xyz": x.tolist()}
+                "energy_eh": (last or {}).get("energy"), "xyz": x.tolist(),
+                "pathway_tracking": (last or {}).get("pathway_tracking")}
     with ThreadPoolExecutor(2) as ex:
         plus, minus = ex.map(down, (1.0, -1.0))
     if plus["bonds"] is None:
@@ -302,12 +335,15 @@ def run(scan_dir, threads=8, step_index=None, step=None, tag=None):
             return key, th
         o = saved(geom)
         if not (o and o["converged"]):
-            xo, conv, calls, _ = optimise(s, x, c, solvent, basis, order,
-                                          log=os.path.join(out, f"sella_{key}.log"))
+            xo, conv, calls, last = optimise(s, x, c, solvent, basis, order,
+                                             log=os.path.join(out, f"sella_{key}.log"),
+                                             step=step if key == "ts" else None)
             o = {"converged": conv, "force_calls": calls, "xyz": xo.tolist()}
+            if key == "ts":
+                o["pathway_tracking"] = (last or {}).get("pathway_tracking")
             save(geom, o)             # before the long Hessian batch
         th = thermo(s, o["xyz"], c, solvent, basis)
-        th.update({k: o[k] for k in ("converged", "force_calls", "xyz")})
+        th.update({k: o[k] for k in ("converged", "force_calls", "xyz", "pathway_tracking") if k in o})
         save(point, th)
         return key, th
     with ThreadPoolExecutor(4) as ex:
@@ -330,6 +366,14 @@ def run(scan_dir, threads=8, step_index=None, step=None, tag=None):
         b = _bonds_present(pts["reactant_complex"], step["formed"] + step["broken"])
         rc_ok = not any(b[x] for x in step["formed"]) and all(b[x] for x in step["broken"])
     res["reactant_complex_has_reactant_bonds"] = rc_ok
+    if step_index is not None and step_index > 0:
+        point = pts["reactant_complex"]
+        res["intermediate_check"] = analyze.intermediate_check(
+            sym, point["xyz"], _mayer_orders(point), q, converged=point["converged"],
+            minimum_verified=bool(point["freqs_cm1"]) and not point["imaginary_cm1"]
+            and not point["small_imaginary_cm1"])
+        if rc_ok is not True and res["intermediate_check"]["status"] == "verified-minimum":
+            res["intermediate_check"] = {"status": "candidate", "reason": "reactant-connectivity-unresolved"}
     res.update({
         "points": pts,
         "ts_from_separated_kj": round(g_ts, 1), "complex_from_separated_kj": None if rc_ok is False else round(g_rc, 1),

@@ -52,19 +52,122 @@ def local_minima(e, prominence=PROMINENCE_KJ):
     return out
 
 
+def persistent_bonds(frames, active):
+    """Confirm a bond change in two consecutive sampled frames."""
+    states = [set() for _ in frames]
+    for pair in active:
+        present = frames[0]["wbo"].get(pair, 0.0) >= BOND
+        pending = False
+        for i, frame in enumerate(frames):
+            observed = frame["wbo"].get(pair, 0.0) >= BOND
+            if observed == present:
+                pending = False
+            elif pending:
+                present, pending = observed, False
+                if present:
+                    states[i - 1].add(pair)
+                else:
+                    states[i - 1].discard(pair)
+            else:
+                pending = True
+            if present:
+                states[i].add(pair)
+    return states
+
+
+def pathway_tracking(frames, sym, formed=(), broken=()):
+    """Track expected edits and flag persistent unexpected formation during a stall."""
+    expected = dict.fromkeys(formed, 1) | dict.fromkeys(broken, -1)
+    pairs = set(expected)
+    drift = []
+    for i in range(1, len(frames)):
+        previous, current = frames[i - 1:i + 1]
+        surprise = current["bonds"] - previous["bonds"] - pairs
+        if not expected or not surprise:
+            continue
+        before = frames[max(0, i - 2)]["wbo"]
+        progressed = any(direction * (current["wbo"].get(p, 0.0) - before.get(p, 0.0))
+                         >= CHANGE / 2 for p, direction in expected.items())
+        if not progressed:
+            drift.append({"frame": i, "unexpected_formed": [bond_name(p, sym) for p in sorted(surprise)]})
+
+    trace = []
+    for i, frame in enumerate(frames):
+        observations = {}
+        for p in sorted(pairs):
+            order = frame["wbo"].get(p, 0.0)
+            item = {"bond_order": round(order, 3),
+                    "state": "partial" if PARTIAL[0] <= order <= PARTIAL[1]
+                    else "bonded" if p in frame["bonds"] else "unbonded"}
+            if "xyz" in frame:
+                a, b = p
+                dist = sum((u - v) ** 2 for u, v in zip(frame["xyz"][a], frame["xyz"][b])) ** 0.5
+                item["distance_angstrom"] = round(float(dist), 3)
+            observations[bond_name(p, sym)] = item
+        trace.append({"frame": i, "bonds": observations})
+    return {"frames": trace, "possible_drift": drift}
+
+
+def bond_name(pair, sym):
+    return "-".join(f"{sym[i]}{i + 1}" for i in pair)
+
+
+def intermediate_check(sym, xyz, bond_orders, charge, *, converged, minimum_verified):
+    """Check a proposed stable graph with RDKit's charge-aware valence rules."""
+    if not converged or not minimum_verified:
+        return {"status": "candidate", "reason": "minimum-not-verified"}
+    if not bond_orders:
+        return {"status": "candidate", "reason": "bond-orders-unavailable"}
+    # The graph reconstruction is for conventional organic species. Metals and
+    # other unsupported bonding models remain candidates for manual review.
+    if set(sym) - {"H", "B", "C", "N", "O", "F", "Si", "P", "S", "Cl", "Br", "I"}:
+        return {"status": "candidate", "reason": "unsupported-valence-model"}
+    ambiguous = [bond_name(p, sym) for p, v in sorted(bond_orders.items()) if 0.45 <= v <= 0.55]
+    if ambiguous:
+        return {"status": "candidate", "reason": "ambiguous-bond-orders", "bonds": ambiguous}
+    try:
+        from rdkit import Chem
+        from rdkit.Chem import rdDetermineBonds
+    except ImportError:
+        return {"status": "candidate", "reason": "valence-check-unavailable"}
+    graph = Chem.RWMol()
+    conf = Chem.Conformer(len(sym))
+    for i, (element, position) in enumerate(zip(sym, xyz)):
+        atom = Chem.Atom(element)
+        atom.SetNoImplicit(True)
+        graph.AddAtom(atom)
+        conf.SetAtomPosition(i, tuple(float(x) for x in position))
+    graph.AddConformer(conf)
+    for a, b in sorted(bonds(bond_orders)):
+        graph.AddBond(a, b, Chem.BondType.SINGLE)
+    try:
+        # Use formal charges inferred for the complete graph and known total
+        # charge. Fractional electronic populations are not formal charges.
+        rdDetermineBonds.DetermineBondOrders(graph, charge=charge, embedChiral=False,
+                                            maxIterations=1000)
+        Chem.SanitizeMol(graph)
+    except TypeError:
+        return {"status": "candidate", "reason": "bounded-valence-check-unavailable"}
+    except (RuntimeError, ValueError):
+        return {"status": "candidate", "reason": "valence-or-charge-unresolved"}
+    return {"status": "verified-minimum", "reason": "minimum-and-valence-checked",
+            "bond_graph": [{"bond": bond_name(tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))), sym),
+                            "order": b.GetBondTypeAsDouble()} for b in graph.GetBonds()],
+            "formal_charges": [a.GetFormalCharge() for a in graph.GetAtoms()]}
+
+
 def events(frames, sym):
     """Changes of the bond graph between consecutive frames."""
     ev = []
     for k in range(1, len(frames)):
         a, b = frames[k - 1]["bonds"], frames[k]["bonds"]
         if a != b:
-            name = lambda p: f"{sym[p[0]]}{p[0] + 1}-{sym[p[1]]}{p[1] + 1}"  # noqa: E731
-            ev.append({"frame": k, "formed": sorted(name(p) for p in b - a),
-                       "broken": sorted(name(p) for p in a - b)})
+            ev.append({"frame": k, "formed": sorted(bond_name(p, sym) for p in b - a),
+                       "broken": sorted(bond_name(p, sym) for p in a - b)})
     return ev
 
 
-def mechanism(frames, sym, intermediate_frames=()):
+def mechanism(frames, sym, intermediate_frames=(), *, formed=(), broken=()):
     """frames: dicts with e_kj (relative energy) and wbo. Returns steps,
     intermediates and a one-line verdict."""
     # Only bonds whose order swings by CHANGE or more along the path count,
@@ -72,8 +175,8 @@ def mechanism(frames, sym, intermediate_frames=()):
     keys = set().union(*(f["wbo"] for f in frames))
     active = {k for k in keys if max(f["wbo"].get(k, 0.0) for f in frames)
               - min(f["wbo"].get(k, 0.0) for f in frames) >= CHANGE}
-    for f in frames:
-        f["bonds"] = frozenset(b for b in bonds(f["wbo"]) if b in active)
+    for f, state in zip(frames, persistent_bonds(frames, active)):
+        f["bonds"] = state
     e = [f["e_kj"] for f in frames]
     ev = events(frames, sym)
     minima = sorted(set(local_minima(e)) | set(intermediate_frames))
@@ -104,11 +207,13 @@ def mechanism(frames, sym, intermediate_frames=()):
     elif len(steps) == 1:
         verdict = "concerted, one step, no intermediate"
     else:
-        verdict = f"stepwise, {len(steps)} steps, {len(inter)} intermediate(s)"
+        verdict = f"stepwise, {len(steps)} steps, {len(inter)} intermediate candidate(s)"
     rate = max(steps, key=lambda s: e[s["ts_frame"]]) if steps else None
     return {
         "verdict": verdict, "n_steps": len(steps), "steps": steps,
-        "intermediates": [{"frame": i, "e_kj": round(e[i], 1)} for i in inter],
+        "intermediates": [{"frame": i, "e_kj": round(e[i], 1),
+                           "status": "candidate", "reason": "scan-minimum-only"} for i in inter],
+        "pathway_tracking": pathway_tracking(frames, sym, formed, broken),
         "encounter_frame": start,
         "highest_ts_frame": rate["ts_frame"] if rate else None,
         "overall_barrier_kj": round(e[rate["ts_frame"]] - e[start], 1) if rate else None,

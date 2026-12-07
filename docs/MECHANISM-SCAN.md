@@ -103,9 +103,9 @@ It needs xtb plus a Python with RDKit and NumPy (the rxnmodel environment).
 ## Reference mechanisms
 
 `refs.py` queries the Strata chemistry search:
-`POST $OSP_STRATA_SEARCH` with
-`{"query", "limit"}`. It is LAN only and needs no credentials; set
-`OSP_STRATA_SEARCH` to its address (no default; without it citations are reported as unavailable).
+`POST http://127.0.0.1:18402/search` with
+`{"query", "limit"}`. The default targets a local Strata service. Set
+`OSP_STRATA_SEARCH` to override the address.
 
 Each expectation states what a textbook says in words, the query that finds
 the passage, and the required source. The benchmark re-runs the query and
@@ -376,6 +376,8 @@ bond forms):
 
 ## M2b: anions, DFT on the pool, curated kinetics (in progress, 2026-12-02)
 
+See the [development plan](../PLAN.md#mechanism-search-refinements-m2b-and-m3) for the M2b search-mode and starting-Hessian comparisons and the M3 pathway benchmarks.
+
 ### DFT on the runner pool (OSP-COMPUTE-10)
 
 - **The `pyscfprops` pool job** carries its own structures and runs PySCF
@@ -426,6 +428,21 @@ bond forms):
 - **Resume.** Sella trajectories are saved (`*.traj`), and a rerun
   continues from the last geometry.
 - **Anions** use def2-SVPD (diffuse functions) automatically.
+
+### Pathway bond tracking and intermediate checks
+
+The scan records distances and Wiberg orders for the expected bond changes.
+Two consecutive frames confirm a change in the bond graph. Partial contacts
+remain visible, and persistent unexpected formation during a stall is flagged
+as possible drift. An already evaluated clean path that completes the expected
+edits takes precedence over a drifting candidate. Pooled DFT records the same
+diagnostics from the Mayer orders already returned at optimizer steps.
+
+A scan minimum is a candidate. To list an intermediate as verified, the xTB
+endpoint must converge, pass the frequency minimum check and admit a valid
+charge-consistent bond graph. Ambiguous or unsupported connectivity remains a
+candidate. DFT reports a corresponding check for optimized and frequency-tested
+intermediate starting complexes where their Mayer data are available.
 
 ### CCSD(T) check (`ccsdt.py`)
 

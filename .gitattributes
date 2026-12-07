@@ -1,2 +1,5 @@
 # Large data files go through Git LFS (git lfs install; git lfs pull).
 data/ord/*.tar.zst filter=lfs diff=lfs merge=lfs -text
+
+# The Linux container must receive an LF shebang from Windows checkouts.
+docker/runner/entrypoint.sh text eol=lf

@@ -17,7 +17,7 @@ import json
 import os
 import urllib.request
 
-SEARCH = os.environ.get("OSP_STRATA_SEARCH", "")
+SEARCH = os.environ.get("OSP_STRATA_SEARCH", "http://127.0.0.1:18402/search")
 
 DMA, PHENOL, MEA = "CNC", "Oc1ccccc1", "CN"
 NO2 = "[N+](=O)[O-]"

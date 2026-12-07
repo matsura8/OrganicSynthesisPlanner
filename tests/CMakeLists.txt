@@ -29,6 +29,7 @@ add_executable(osp_tests
   test_accounting.cpp
   test_compute_dispatch.cpp
   test_worker_net.cpp
+  test_slurm.cpp
   test_model_eval.cpp
   test_release.cpp
   test_geometry.cpp

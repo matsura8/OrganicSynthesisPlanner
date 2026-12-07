@@ -78,7 +78,7 @@ def _sequential(out, c, m, solvent, threads):
         hold = None
         if _wbo(os.path.join(out, "chk2"), sym, xr, q, solvent, threads, iN, iC) >= analyze.BOND:
             geoms.append(xr)          # a stable adduct: intermediate
-            stage.append("intermediate")
+            stage.append("intermediate_candidate")
             inter.append(len(geoms) - 1)
             x = xr
         else:                         # adduct falls apart: hold the forming bond
@@ -136,7 +136,13 @@ def _analyse(out, tag, c, nu_charge, geoms, stage, inter, e_sep, solvent, thread
             "fminus_nu_atom": r["f_minus"][iN] if r["fukui"] else None,
             "wbo": r["wbo"],
         })
-    mech = analyze.mechanism(frames, sym, inter)
+    if not frames:
+        raise RuntimeError("no successful single points along the scan")
+    for f, xyz in zip(frames, geoms):
+        f["xyz"] = xyz
+    mech = analyze.mechanism(frames, sym, inter,
+                             formed=(tuple(sorted((iN, iC))),),
+                             broken=(tuple(sorted((iC, iL))),))
     info = {"frames_dropped": dropped,
             "frames_without_fukui": sum(1 for r in res if not r["fukui"])}
     return frames, geoms, mech, info
@@ -147,7 +153,7 @@ def _write(out, sym, frames, geoms):
         for fr, g in zip(frames, geoms):
             xtbio.write_xyz_stream(f, sym, g, f"frame {fr['frame']} {fr['stage']} "
                                               f"E={fr['e_kj']:.2f} kJ/mol")
-    cols = [k for k in frames[0] if k not in ("wbo", "bonds")]
+    cols = [k for k in frames[0] if k not in ("wbo", "bonds", "xyz")]
     with open(os.path.join(out, "profile.csv"), "w", newline="", encoding="ascii") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
@@ -187,7 +193,15 @@ def run_reaction(cls, el_smiles, nu_smiles, out, threads=2, workers=4, start=3.2
     ok = {t: p for t, p in paths.items() if not isinstance(p, Exception)}
     if not ok:
         raise RuntimeError("; ".join(f"{t}: {p}" for t, p in paths.items()))
-    best = min(ok, key=lambda t: _peak(ok[t][0], ok[t][2]))
+    # An already evaluated alternative can replace a drifting seed.
+    c0 = placed[next(iter(ok))]
+    formed_pair = tuple(sorted((c0["nu_atom"], c0["el_atom"])))
+    broken_pair = tuple(sorted((c0["el_atom"], c0["leaving"])))
+    clean = {t: p for t, p in ok.items()
+             if not p[2]["pathway_tracking"]["possible_drift"]
+             and formed_pair in p[0][-1]["bonds"] - p[0][0]["bonds"]
+             and broken_pair in p[0][0]["bonds"] - p[0][-1]["bonds"]}
+    best = min(clean or ok, key=lambda t: _peak(ok[t][0], ok[t][2]))
     frames, geoms, mech, info = ok[best]
     c = placed[best]
     sym = c["sym"]
@@ -206,7 +220,8 @@ def run_reaction(cls, el_smiles, nu_smiles, out, threads=2, workers=4, start=3.2
         "path": best,
         "paths": {t: ({"error": str(p)} if isinstance(p, Exception) else
                       {"verdict": p[2]["verdict"], "overall_barrier_kj": p[2]["overall_barrier_kj"],
-                       "peak_e_kj": round(_peak(p[0], p[2]), 1)})
+                       "peak_e_kj": round(_peak(p[0], p[2]), 1),
+                       "possible_drift": p[2]["pathway_tracking"]["possible_drift"]})
                   for t, p in paths.items()},
         "n_frames": len(frames), **info, "mechanism": mech,
         "ts_guess": {k: frames[ts][k] for k in

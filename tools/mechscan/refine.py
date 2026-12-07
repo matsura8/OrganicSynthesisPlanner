@@ -96,6 +96,8 @@ def hessian(work, sym, xyz, charge, solvent, threads, optimise=False):
         raise RuntimeError("xtb hessian failed: " + out[-300:].replace("\n", " "))
     res = parse_hess(out, open(vib).read())
     opt = os.path.join(work, "xtbopt.xyz")
+    res["optimized"] = bool(optimise and os.path.exists(opt)
+                            and "GEOMETRY OPTIMIZATION CONVERGED" in out.upper())
     res["xyz"] = xtbio.read_frames(opt)[-1][2] if optimise and os.path.exists(opt) else xyz
     return res
 
@@ -143,8 +145,11 @@ def refine_step(work, sym, guess, step, charge, solvent, threads=4):
             pass
         m = hessian(os.path.join(work, f"min_{direction}"), sym, a.positions, charge, solvent,
                     t, optimise=True)
-        m["bonds"] = _has(_wbo(os.path.join(work, f"wbo_{direction}"), sym, m["xyz"], charge,
-                               solvent, t), step["formed"] + step["broken"], sym)
+        orders = _wbo(os.path.join(work, f"wbo_{direction}"), sym, m["xyz"], charge, solvent, t)
+        m["bonds"] = _has(orders, step["formed"] + step["broken"], sym)
+        m["intermediate_check"] = analyze.intermediate_check(
+            sym, m["xyz"], orders, charge, converged=m["optimized"],
+            minimum_verified=bool(m["freqs_cm1"]) and not m["imaginary_cm1"])
         return m
     with ThreadPoolExecutor(2) as pool:
         ends = dict(zip(("forward", "reverse"), pool.map(down, ("forward", "reverse"))))
@@ -205,10 +210,21 @@ def summarise(out, solvent, sep, steps):
             # Energetic span: this TS above the lowest state before it.
             lowest = min(lowest, s["dG_from_separated_kj"] - s["dG_barrier_kj"])
             s["dG_span_kj"] = round(s["dG_from_separated_kj"] - lowest, 1)
+    intermediates = []
+    for n, s in enumerate(steps[:-1], 1):
+        end = s.get("product_side", {})
+        if not end:
+            continue
+        check = end.get("intermediate_check", {"status": "candidate", "reason": "legacy-result"})
+        if check["status"] == "verified-minimum" and s["status"] not in ("verified", "barrierless"):
+            check = {"status": "candidate", "reason": "incoming-path-not-verified"}
+        intermediates.append({"after_step": n, **check})
     ok = [s for s in steps if s["status"] == "verified"]
     res = {"method": f"GFN2-xTB/ALPB({solvent}); Sella TS + IRC; RRHO 298.15 K",
            "separated": {p: {k: v for k, v in d.items() if k != "xyz"} for p, d in sep.items()},
            "steps": steps,
+           "intermediates": [x for x in intermediates if x["status"] == "verified-minimum"],
+           "intermediate_candidates": [x for x in intermediates if x["status"] != "verified-minimum"],
            "all_verified": bool(steps) and all(s["status"] in ("verified", "barrierless")
                                                for s in steps) and bool(ok),
            "step_status": [s["status"] for s in steps],
@@ -232,5 +248,8 @@ def irc_end_geometries(refined):
             pts.append(("reactant_complex", np.array(s["reactant_side"]["xyz"])))
         pts.append((f"ts{n + 1}", np.array(s["ts_xyz"])))
         label = "product_complex" if n == len(refined["steps"]) - 1 else f"intermediate{n + 1}"
-        pts.append((label, np.array(s["product_side"]["xyz"])))
+        check = s["product_side"].get("intermediate_check")
+        if label == "product_complex" or check is None or (
+                check["status"] == "verified-minimum" and status(s) in ("verified", "barrierless")):
+            pts.append((label, np.array(s["product_side"]["xyz"])))
     return pts

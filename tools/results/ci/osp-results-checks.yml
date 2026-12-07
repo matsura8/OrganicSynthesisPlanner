@@ -1,0 +1,52 @@
+# Template for the shared results repository (OSP-LEARN-05), to be copied to
+# .github/workflows/ there. Not active in the OSP code repository.
+# See docs/RESULTS-STORE.md.
+#
+# Hosted job: format, provenance, license, UMA exclusion, physics, secrets and
+# protected paths on every pull request. Spot-check job: reruns sampled DFT
+# single points on one designated self-hosted runner, only after a maintainer
+# adds the "spotcheck-approved" label. It gets no secrets, read-only
+# permissions, and runs in a container without network access to the LAN.
+name: result checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Changed files
+        run: git diff --name-only "origin/${{ github.base_ref }}...HEAD" > changed.txt
+      - name: Bundles changed in this pull request
+        run: |
+          grep '^bundles/' changed.txt | cut -d/ -f1-2 | sort -u > bundles.txt || true
+          cat bundles.txt
+      - name: Check bundles
+        run: |
+          python tools/contrib.py check $(cat bundles.txt) --changed changed.txt --store store/osp-results.sqlite
+
+  spotcheck:
+    needs: checks
+    if: contains(github.event.pull_request.labels.*.name, 'spotcheck-approved')
+    runs-on: [self-hosted, osp-spotcheck]
+    container:
+      image: ghcr.io/OWNER/osp-runner-cpu:pinned   # pinned digest in the real repository
+      options: --network none
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rerun sampled single points and compare
+        run: |
+          git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep '^bundles/' | cut -d/ -f1-2 | sort -u > bundles.txt
+          python tools/contrib.py spot-sample $(cat bundles.txt) > sample.txt
+          python tools/spotcheck.py $(cat sample.txt)

@@ -19,6 +19,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 import pool
+import store_hook
 import xtbio
 
 KJ = xtbio.HARTREE_KJ
@@ -155,6 +156,8 @@ def main():
             e = measured(rid)
             print(f"{rid}/{os.path.basename(os.path.dirname(f))}: {r.get('error') or r['barrier_kj']}"
                   + (f"  measured {e}" if e else ""), flush=True)
+            if "error" not in r:
+                store_hook.ingest(d)
 
 
 if __name__ == "__main__":
